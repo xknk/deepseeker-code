@@ -390,6 +390,31 @@ export const buildScopedAllowRule = (toolName: string, args: any, primaryArg?: s
     return `${toolName}(${val})`;
 };
 
+/**
+ * 审批记忆白名单：允许落【裸名 allow 规则】的工具集（2026-12-01 对齐 CC「always allow = 记住该工具」）。
+ *
+ * 背景：buildScopedAllowRule 依赖主参数生成保守作用域，无 primaryArg / 参数天然逐次不同的工具
+ * 恒返回 null → 「本会话内不再问」与「总是允许」静默降级 allow-once、逐次弹审（实锤：playwright
+ * 手抄报会话 46 次调用 46 次审批；git_commit 每次提交都问且 message 精确串规则永不复用）。
+ * 本白名单收录「工具身份本身就是足够信任作用域」的工具，审批记忆落裸名规则（仅该工具免审、参数不限）：
+ *  - mcp__<server>__<tool>：审批链传入的已是合成名（toolExecution 经 resolveMcpPermissionName 统一合成；
+ *    逐工具暴露模式下工具名本身就是该形态），loader sanitize 后仅 [a-zA-Z0-9_]，落在 compileRule
+ *    裸名 charset 内。per-tool 刻意窄于 server 级通配 mcp__server__*，与用户手写同一条规则等价。
+ *  - git_commit：本地可回退操作；message 逐次不同使精确串作用域失去意义，对标 CC 的 Bash(git commit:*)。
+ *  - enter_worktree / exit_worktree / undo_restore：无可作用域参数的本地状态操作，裸名是唯一合理作用域。
+ *
+ * 刻意不收录 read_mcp_resource / get_mcp_prompt：二者把外部内容拉入模型上下文（注入面），
+ * 审批文案明确要求逐次确认来源可信——每次拉取都是新注入面，逐次审批是对的设计（且低频无摩擦痛点）。
+ * 其余未映射 DANGER 工具维持 M5 宁窄勿宽现状（不在此名单 → 返回 null → 降级 allow-once）。
+ */
+const BARE_ALLOW_TOOLS = new Set(["git_commit", "enter_worktree", "exit_worktree", "undo_restore"]);
+
+export const buildBareAllowRule = (toolName: string): string | null => {
+    if (BARE_ALLOW_TOOLS.has(toolName)) return toolName;
+    if (/^mcp__[a-zA-Z0-9_]+$/.test(toolName)) return toolName;
+    return null;
+};
+
 /** 解析 settings.json 路径：global=~/.deepseeker-code，project=<cwd>/.deepseeker-code */
 const resolveSettingsPath = (scope: 'global' | 'project'): string =>
     scope === 'global'

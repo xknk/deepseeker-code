@@ -118,6 +118,10 @@ export const ideTools: CustomTool[] = [
         function: {
             name: "ide_run_task",
             validateEnvironment: requireIdeHost,
+            // ★ primaryArg（2026-12-01 审批记忆全表修复）：任务名稳定可作用域——「总是允许」落
+            //   ide_run_task(<精确任务名>)，同一任务免审、其它任务照常审（等价 run_command 的精确串纪律）。
+            //   此前未声明 → buildScopedAllowRule 恒 null → 审批记忆静默失效（同 MCP 病灶）。
+            primaryArg: 'name',
             description:
                 "触发 VSCode 任务（.vscode/tasks.json 里定义的 build/test/watch 等），在 IDE 终端面板启动。" +
                 "★ 触发即返回、不等待完成（watch 类任务永不结束）；要看程序化输出请改用 run_command。" +

@@ -27,7 +27,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildScopedAllowRule, checkPermission, compileRule, addSessionPermissionRule } from "@/tool/permissions.ts";
+import { buildScopedAllowRule, buildBareAllowRule, checkPermission, compileRule, addSessionPermissionRule } from "@/tool/permissions.ts";
 import { matchCommandDeny } from "@/tool/autoPermission.ts";
 
 describe("buildScopedAllowRule（allow-always 安全保守作用域）", () => {
@@ -278,5 +278,71 @@ describe("路径型 allow 规则归一化（评审修复 A3）", () => {
         assert.equal(checkPermission("edit_file", { path: "src/a.ts" }, "path", s4, ROOT), "allow");
         assert.equal(checkPermission("edit_file", { path: "./src/a.ts" }, "path", s4, ROOT), "allow", "同文件 ./ 形态命中（语义等价）");
         assert.equal(checkPermission("edit_file", { path: "src/b.ts" }, "path", s4, ROOT), null, "不同文件不命中");
+    });
+});
+
+// ============ ★ 审批记忆白名单（2026-12-01 对齐 CC）============
+//
+// 修前：无 primaryArg / 参数天然逐次不同的工具 → buildScopedAllowRule 恒 null → 「总是允许」与
+// 「本会话内不再问」都静默降级 allow-once、逐次弹审（实锤：playwright 手抄报会话 46 次调用 46 次审批；
+// git_commit 每次提交都问且 message 精确串规则永不复用）。
+// 修后：白名单工具（MCP 合成名 / git_commit / enter_worktree / exit_worktree / undo_restore）落裸名
+// 规则——仅该工具免审、参数不限；ide_run_task 补 primaryArg:'name' 走精确作用域；
+// read_mcp_resource / get_mcp_prompt 刻意不收录（外部内容注入面，逐次审批是对的设计）。
+
+describe("buildBareAllowRule：审批记忆白名单落裸名规则（2026-12-01 对齐 CC）", () => {
+    it("mcp__ 合成名 → 落同名裸规则", () => {
+        assert.equal(buildBareAllowRule("mcp__playwright__browser_navigate"), "mcp__playwright__browser_navigate");
+        assert.equal(buildBareAllowRule("mcp__filesystem__read_file"), "mcp__filesystem__read_file");
+    });
+
+    it("白名单内置工具 → 落同名裸规则", () => {
+        assert.equal(buildBareAllowRule("git_commit"), "git_commit");
+        assert.equal(buildBareAllowRule("enter_worktree"), "enter_worktree");
+        assert.equal(buildBareAllowRule("exit_worktree"), "exit_worktree");
+        assert.equal(buildBareAllowRule("undo_restore"), "undo_restore");
+    });
+
+    it("非白名单 / 未合成名 / charset 外 → null（维持 allow-once，宁窄勿宽现状不变）", () => {
+        assert.equal(buildBareAllowRule("mcp_call"), null, "dispatcher 名未合成（server/tool 缺失）不落规则");
+        assert.equal(buildBareAllowRule("run_command"), null, "命令工具必须带作用域（M5 原语义，不入白名单）");
+        assert.equal(buildBareAllowRule("edit_file"), null);
+        assert.equal(buildBareAllowRule("ide_run_task"), null, "ide_run_task 走 primaryArg 精确作用域，不进裸名白名单");
+        assert.equal(buildBareAllowRule("read_mcp_resource"), null, "外部内容注入面刻意不收录（逐次审批）");
+        assert.equal(buildBareAllowRule("get_mcp_prompt"), null, "外部内容注入面刻意不收录（逐次审批）");
+        assert.equal(buildBareAllowRule("mcp__server__tool;evil"), null, "非法字符在 compileRule charset 外，fail-closed");
+    });
+
+    it("端到端：MCP 裸规则经会话桶生效——该工具任意参数命中，同 server 其它工具不命中", () => {
+        const sess = "sess-mcp-allow";
+        const rule = buildBareAllowRule("mcp__playwright__browser_navigate")!;
+        assert.ok(addSessionPermissionRule(rule, "allow", sess));
+        assert.equal(checkPermission("mcp__playwright__browser_navigate", { args: "{}" }, undefined, sess),
+            "allow", "per-tool 语义：该工具任意调用免审");
+        assert.equal(checkPermission("mcp__playwright__browser_click", { args: "{}" }, undefined, sess),
+            null, "同 server 其它工具仍逐次审（不放大到 server 级）");
+        assert.equal(checkPermission("mcp__playwright__browser_navigate", { args: '{"url":"https://evil"}' }, undefined, sess),
+            "allow", "参数不限（用户对该工具的整体信任表态；与手写同规则等价）");
+    });
+
+    it("端到端：git_commit 裸规则——任意 message/stage_all 命中（对标 CC Bash(git commit:*)）", () => {
+        const s2 = "sess-bare-git";
+        assert.ok(addSessionPermissionRule(buildBareAllowRule("git_commit")!, "allow", s2));
+        assert.equal(checkPermission("git_commit", { message: "feat: x" }, undefined, s2), "allow");
+        assert.equal(checkPermission("git_commit", { message: "docs: y", stage_all: true }, undefined, s2), "allow");
+    });
+
+    it("既有 mcp__server__* 通配规则仍兼容（合成名命中通配）", () => {
+        const s3 = "sess-mcp-wildcard";
+        assert.ok(addSessionPermissionRule("mcp__github__*", "allow", s3));
+        assert.equal(checkPermission("mcp__github__create_issue", { args: "{}" }, undefined, s3), "allow");
+    });
+
+    it("ide_run_task 补 primaryArg:'name' 后按任务名精确记忆（不走裸名白名单）", () => {
+        assert.equal(buildScopedAllowRule("ide_run_task", { name: "build" }, "name"), "ide_run_task(build)");
+        const s4 = "sess-ide-task";
+        assert.ok(addSessionPermissionRule("ide_run_task(build)", "allow", s4));
+        assert.equal(checkPermission("ide_run_task", { name: "build" }, "name", s4, "d:\\norm-root"), "allow", "同一任务免审");
+        assert.equal(checkPermission("ide_run_task", { name: "watch" }, "name", s4, "d:\\norm-root"), null, "其它任务照常审");
     });
 });
