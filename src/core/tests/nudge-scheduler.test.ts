@@ -27,7 +27,8 @@ const FENCE = {
 } as const;
 
 const readCall = (path: string) => ({ function: { name: "read_file", arguments: JSON.stringify({ path }) } });
-const grepCall = (query: string) => ({ function: { name: "search_grep", arguments: JSON.stringify({ query }) } });
+const grepCall = (query: string, path?: string) => ({ function: { name: "search_grep", arguments: JSON.stringify(path ? { query, path } : { query }) } });
+const globCall = (pattern: string, path?: string) => ({ function: { name: "glob", arguments: JSON.stringify(path ? { pattern, path } : { pattern }) } });
 const editCall = (path: string) => ({ function: { name: "edit_file", arguments: JSON.stringify({ path }) } });
 const todoCall = (todos: Array<{ content: string; status: string }>) =>
     ({ function: { name: "todo_write", arguments: JSON.stringify({ todos }) } });
@@ -345,6 +346,27 @@ describe("REPEAT_RETRIEVAL（重复检索检测）", () => {
         const m = s.pickNudge(3)!;
         assert.ok(m.content.startsWith(FENCE.REPEAT));
         assert.ok(m.content.includes("foo bar"));
+    });
+
+    it("grep 同词不同路径不算重复（未中扩围合法，2026-12-02 trace 审计修）", () => {
+        const s = createNudgeScheduler();
+        s.noteToolCall(1, [grepCall("buildReplayRows", "src/cli")]);
+        s.noteToolCall(2, [grepCall("buildReplayRows", "src/vscode")]);
+        assert.equal(s.pickNudge(3), null, "扩到另一目录搜同一词：合法扩围，不推");
+        s.noteToolCall(3, [grepCall("buildReplayRows", "src/cli/")]);   // 尾斜杠归一后与 r1 同键 → 第 2 次即推
+        const m = s.pickNudge(4)!;
+        assert.ok(m.content.startsWith(FENCE.REPEAT));
+        assert.ok(m.content.includes("src/cli"), "文案带路径定位重复范围");
+    });
+
+    it("glob 同 pattern 不同路径不算重复（目录枚举扫描同根修）", () => {
+        const s = createNudgeScheduler();
+        s.noteToolCall(1, [globCall("*.test.ts", "src/core")]);
+        s.noteToolCall(2, [globCall("*.test.ts", "src/cli")]);
+        s.noteToolCall(3, [globCall("*.test.ts", "src/vscode")]);
+        assert.equal(s.pickNudge(4), null);
+        s.noteToolCall(4, [globCall("*.test.ts", "src/core")]);
+        assert.ok(s.pickNudge(5)!.content.startsWith(FENCE.REPEAT));
     });
 
     it("同一路径整个 run 只 nudge 一次", () => {

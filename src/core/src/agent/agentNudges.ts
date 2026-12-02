@@ -61,7 +61,7 @@ const PLAN_FIRST_FENCE = "⟦DSC:PLAN_FIRST⟧";
 //   提示词管「检索风格」，nudge 拦「已发生的重复循环」。预算全局计次（REPEAT_NUDGE_MAX），防模型无视 nudge 仍重复时无限堆积。
 const REPEAT_FENCE = "⟦DSC:REPEAT_RETRIEVAL⟧";
 const READ_REPEAT_THRESHOLD = 3;     // 同一路径第 3 次读取 → nudge（前两次可能是先浏览后细读，属正常）
-const GREP_REPEAT_THRESHOLD = 2;     // 同一检索第 2 次即 nudge（grep 重复几乎必为浪费）
+const GREP_REPEAT_THRESHOLD = 2;     // 同一检索（同词+同路径）第 2 次即 nudge（grep 重复几乎必为浪费；跨目录扩围不算）
 const REPEAT_NUDGE_MAX = 3;          // 整个 run 最多推 3 次重复检索 nudge（推满即停，避免与无效模型无限拉扯）
 
 // —— todo 完成度守卫（TODO_INCOMPLETE）——
@@ -240,10 +240,10 @@ export const createNudgeScheduler = (opts: {
     let planFirstSent = false;
     // —— 重复检索检测跨轮状态（per-run，createNudgeScheduler 每 run 一实例）——
     const readCounts = new Map<string, number>();    // normPath -> 本 run 读取次数
-    const grepCounts = new Map<string, number>();    // normQuery -> 本 run 检索次数（search_grep/glob）
+    const grepCounts = new Map<string, number>();    // normQuery+"\n"+normPath -> 本 run 检索次数（search_grep/glob，键带路径）
     const editedPaths = new Set<string>();           // 本 run 改过的路径：改后一次性重读合法，计数重置
     const nudgedReads = new Set<string>();           // 已 nudge 过的读路径（同一路径不重复 nudge，除非其间被改动重置）
-    const nudgedGreps = new Set<string>();           // 已 nudge 过的检索词
+    const nudgedGreps = new Set<string>();           // 已 nudge 过的检索键（词+路径）
     let repeatNudges = 0;                            // 本 run 已注入的重复检索 nudge 次数（受 REPEAT_NUDGE_MAX 约束）
     let repeatRetrievalPending: NudgeMsg | null = null;
     // —— todo 完成度守卫状态（per-run）——
@@ -386,7 +386,7 @@ export const createNudgeScheduler = (opts: {
             phantomRetries = 0;
             toolDigestNudges = 0;
             lastToolCallRound = round;
-            // ★ 重复检索检测：遍历本轮 tool_calls，对 read_file 计路径、对 search_grep/glob 计检索词，
+            // ★ 重复检索检测：遍历本轮 tool_calls，对 read_file 计路径、对 search_grep/glob 计检索词+路径，
             //   命中阈值且未达预算/无待消费 nudge 时设入 repeatRetrievalPending（下一轮 pickNudge 消费）。
             //   edit_file/write_file/create_file 标记「刚改过」并重置该路径读计数——改后一次性重读是合法核验，不判重复。
             //   统计始终更新（即便已超预算/有待消费 nudge），保持 editedPaths 边界与计数随轮推进，避免漏判后续重复。
@@ -420,13 +420,18 @@ export const createNudgeScheduler = (opts: {
                 if (name === "search_grep" || name === "glob") {
                     const q = normQuery(args?.query ?? args?.pattern);
                     if (!q) continue;
-                    const n = (grepCounts.get(q) ?? 0) + 1;
-                    grepCounts.set(q, n);
-                    if (n >= GREP_REPEAT_THRESHOLD && !nudgedGreps.has(q)
+                    // ★ 归一键带 path（2026-12-02 trace 轻推审计修）：同词先搜窄目录、未中再扩宽目录是合法扩围，
+                    //   只看检索词会把第 2 次扩围误判成重复（12 会话 37 次真注入中 3~4 例实锤）；
+                    //   键=词+路径后，跨目录扩围各计各的，真重复（同词同路径第 2 次）仍照推。
+                    const scope = normPath(args?.path);
+                    const key = `${q}\n${scope}`;
+                    const n = (grepCounts.get(key) ?? 0) + 1;
+                    grepCounts.set(key, n);
+                    if (n >= GREP_REPEAT_THRESHOLD && !nudgedGreps.has(key)
                         && repeatNudges < REPEAT_NUDGE_MAX && !repeatRetrievalPending) {
-                        nudgedGreps.add(q);
+                        nudgedGreps.add(key);
                         repeatNudges++;
-                        repeatRetrievalPending = { role: "system", content: `${REPEAT_FENCE}\n${REPEAT_GREP_TEXT(q, n)}` };
+                        repeatRetrievalPending = { role: "system", content: `${REPEAT_FENCE}\n${REPEAT_GREP_TEXT(scope ? `${q}（${scope}）` : q, n)}` };
                     }
                     continue;
                 }
