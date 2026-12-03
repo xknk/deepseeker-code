@@ -23,6 +23,7 @@ import { readStore, writeStore } from "@/session/store.ts"
 import { forkSession } from "@/session/fork.ts";
 import { pushSessionInbox } from "@/agent/inbox.ts";
 import { appConfig } from "@/config/index.ts";
+import { serveT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 import { dumpEffectiveConfig } from "@/config/dump.ts";
 import { createUUID, isSafeSessionId } from "@/common/index.ts";
 import { handleWebhook } from "@/batch/webhook.ts";
@@ -59,7 +60,7 @@ export const createServer = () => {
         // ★ content 类型校验：缺失/非字符串会污染下游（expandSlashCommand(undefined) 静默返回 undefined →
         //   {role:'user', content:undefined} 进入 buildContextMessages + appendMessage → 落盘缺键坏行 + 模型收到非法消息体）
         if (typeof raw?.content !== "string") {
-            res.status(400).json({ error: "content 必须为字符串" });
+            res.status(400).json({ error: serveT().errContentNotString });
             return;
         }
 
@@ -70,7 +71,7 @@ export const createServer = () => {
                 && raw.attachments.every((a: any) => a && typeof a === "object"
                     && typeof a.mime === "string" && typeof a.base64 === "string");
             if (!ok) {
-                res.status(400).json({ error: "attachments 必须为 {name?, mime, base64} 对象数组" });
+                res.status(400).json({ error: serveT().errAttachmentsShape });
                 return;
             }
         }
@@ -153,12 +154,12 @@ export const createServer = () => {
     app.post("/api/abort", (req, res) => {
         const { sessionId } = (req.body || {}) as { sessionId?: string };
         if (!isSafeSessionId(sessionId)) {
-            res.status(400).json({ ok: false, error: "需要 { sessionId: string }" });
+            res.status(400).json({ ok: false, error: serveT().errNeedSessionId });
             return;
         }
         const ac = activeControllers.get(sessionId);
         if (!ac) {
-            res.status(404).json({ ok: false, error: "未找到该会话的活跃任务（可能已结束）" });
+            res.status(404).json({ ok: false, error: serveT().errNoActiveTask });
             return;
         }
         ac.abort();                         // 触发中断：审批判拒绝、工具执行终止
@@ -171,20 +172,20 @@ export const createServer = () => {
     app.post("/api/sessions/inbox", (req, res) => {
         const { sessionId, content } = (req.body || {}) as { sessionId?: string; content?: string };
         if (!isSafeSessionId(sessionId) || typeof content !== "string" || !content.trim()) {
-            res.status(400).json({ ok: false, error: "需要 { sessionId: string, content: string }" });
+            res.status(400).json({ ok: false, error: serveT().errNeedSessionIdContent });
             return;
         }
         // 子会话（spawn_agent 内部会话）不开放排队：用户只知道主 sessionId，防误用护栏
         if (sessionId.includes("__sub__")) {
-            res.status(400).json({ ok: false, error: "不支持向子会话排队" });
+            res.status(400).json({ ok: false, error: serveT().errSubsessionQueueUnsupported });
             return;
         }
         if (!appConfig.inboxSteering) {
-            res.status(501).json({ ok: false, error: "inbox steering 已禁用（DEEP_SEEK_INBOX=0）" });
+            res.status(501).json({ ok: false, error: serveT().errInboxDisabled });
             return;
         }
         if (!activeControllers.has(sessionId)) {
-            res.status(409).json({ ok: false, queued: false, error: "会话不在运行中（请直接 /api/chat 发送）" });
+            res.status(409).json({ ok: false, queued: false, error: serveT().errSessionNotRunning });
             return;
         }
         const queued = pushSessionInbox(sessionId, content);
@@ -197,7 +198,7 @@ export const createServer = () => {
     app.post("/api/sessions/fork", async (req, res) => {
         const { sessionId, upToLineId } = (req.body || {}) as { sessionId?: string; upToLineId?: string };
         if (!isSafeSessionId(sessionId) || (upToLineId !== undefined && typeof upToLineId !== "string")) {
-            res.status(400).json({ ok: false, error: "需要 { sessionId: string, upToLineId?: string }" });
+            res.status(400).json({ ok: false, error: serveT().errNeedSessionIdUpTo });
             return;
         }
         try {
@@ -231,8 +232,8 @@ export const createServer = () => {
                 res.status(r.http).json({ ok: false, error: r.error });
             }
         } catch (e) {
-            console.error("[express] /hooks 处理异常:", e);
-            if (!res.writableEnded) res.status(500).json({ ok: false, error: "服务器内部错误" });
+            console.error(serveT().hooksHandlerCrash, e);
+            if (!res.writableEnded) res.status(500).json({ ok: false, error: serveT().errInternalServer });
         }
     });
 
@@ -262,15 +263,15 @@ export const createServer = () => {
             }
             res.status(200).json({ status: "ok", sessionId, data });
         } catch (error) {
-            console.error("接口执行崩溃:", error);
-            res.status(500).json({ status: "error", message: "服务器内部错误" });
+            console.error(serveT().apiCrashLog, error);
+            res.status(500).json({ status: "error", message: serveT().errApiInternal });
         }
     });
     // ★ 统一错误中间件：Express 4 不会自动捕获 async handler 的 rejected promise，
     //   兜底防止未处理异常导致请求挂起或进程级 unhandledRejection。须放在所有路由之后、return app 之前。
     app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-        console.error("[express] 未处理路由异常:", err);
-        if (!res.writableEnded) res.status(500).json({ error: "服务器内部错误" });
+        console.error(serveT().unhandledRouteLog, err);
+        if (!res.writableEnded) res.status(500).json({ error: serveT().errInternalServer });
     });
 
     return app;

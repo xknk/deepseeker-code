@@ -13,6 +13,7 @@
  *   但云元数据端点 169.254.169.254 仍由 pinnedMetadataGuardDispatcher 硬拦（防凭证窃取）。
  */
 import { toolFailure, CustomTool, ToolSafetyLevel, ToolContext } from "../type.ts";
+import { httpT } from "./strings/httpStrings.ts";   // ★ #15 屏显串双语（2026-12-03）：结果/审批/进度串查词表，description 保持模型面中文
 import { safeFetchFollow, readBodyCapped } from "./web.ts";
 import { sliceHeadNoSplit } from "@/session/content.ts";   // 截断防劈代理对（2026-11-13 事故同款）
 
@@ -72,18 +73,18 @@ export const httpTools: CustomTool[] = [
             maxOutputCharacters: DEFAULT_MAX_CHARS,
             requireApproval: (args: any) => {
                 const m = (args?.method || "GET").toUpperCase();
-                const parts = [`⚠️【HTTP 请求审批】`, `${m} ${args?.url}`];
+                const parts = [httpT().approvalTitle, `${m} ${args?.url}`];
                 if (args?.body) {
                     const b = String(args.body);
                     parts.push(`body: ${b.length > 200 ? b.slice(0, 200) + "…" : b}`);
                 }
-                parts.push("（将发起网络请求；默认放行 localhost/内网便于联调，仍拦云元数据；响应会进入云端模型上下文，请确认不含敏感回传）");
+                parts.push(httpT().approvalFooter);
                 return parts.join("\n");
             },
             async execute(args: any, ctx?: ToolContext) {
                 const method = ((args.method as string) || "GET").toUpperCase();
                 if (!(ALLOWED_METHODS as readonly string[]).includes(method)) {
-                    return toolFailure(`[http_request] 不支持的方法：${args.method}（允许 ${ALLOWED_METHODS.join("/")})`);
+                    return toolFailure(httpT().badMethod(args.method, ALLOWED_METHODS.join("/")));
                 }
                 const maxChars = args.max_length && args.max_length > 0 ? args.max_length : DEFAULT_MAX_CHARS;
 
@@ -92,10 +93,10 @@ export const httpTools: CustomTool[] = [
                 try {
                     parsed = new URL(args.url);
                 } catch {
-                    return toolFailure(`[http_request] URL 不合法：${args.url}`);
+                    return toolFailure(httpT().badUrl(args.url));
                 }
                 if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-                    return toolFailure(`[http_request] 仅允许 http/https，拒绝 ${parsed.protocol}`);
+                    return toolFailure(httpT().protocolDenied(parsed.protocol));
                 }
 
                 // 2. 请求头：默认 UA + 用户自定义；带 body 但缺 Content-Type 时默认 JSON（联调常见）
@@ -128,28 +129,28 @@ export const httpTools: CustomTool[] = [
                     // 5. 格式化：状态行 + 关键响应头 + body 原文
                     const ct = res.headers.get("content-type") || "";
                     const cl = res.headers.get("content-length");
-                    const headerBits = [`content-type: ${ct || "(无)"}`];
+                    const headerBits = [`content-type: ${ct || httpT().noContentType}`];
                     if (cl) headerBits.push(`content-length: ${cl}`);
                     const body = sliceHeadNoSplit(text, maxChars);   // 防劈代理对（2026-11-13 事故同款）
                     const truncNote = truncated || text.length > maxChars
-                        ? `\n[... ⚠️ 响应体过大，已截断（原始约 ≥ ${MAX_RAW_BYTES} 字节或超出 max_length） ...]`
+                        ? httpT().bodyTruncated(MAX_RAW_BYTES)
                         : "";
-                    const statusMark = res.ok ? "" : "（非 2xx，请确认是否符合预期）";
+                    const statusMark = res.ok ? "" : httpT().non2xxMark;
                     return [
                         `[http_request | ${method} ${parsed.href} | ${res.status} ${res.statusText}]${statusMark}`,
-                        `[响应头] ${headerBits.join("，")}`,
+                        httpT().headersLine(headerBits.join(", ")),
                         "",
-                        body || "(空响应体)",
+                        body || httpT().emptyBody,
                         truncNote,
                     ].join("\n");
                 } catch (error: any) {
                     if (error?.name === "TimeoutError") {
-                        return toolFailure(`[http_request 超时]：${HTTP_TIMEOUT_MS / 1000}s 内未响应：${parsed.href}`);
+                        return toolFailure(httpT().httpTimeout(HTTP_TIMEOUT_MS / 1000, parsed.href));
                     }
                     if (error?.name === "AbortError") {
-                        return `⏹️ [http_request 已中止]：用户中断：${parsed.href}`;
+                        return httpT().httpAborted(parsed.href);
                     }
-                    return toolFailure(`[http_request 失败 | ${method}]：${error.message}`);
+                    return toolFailure(httpT().httpFail(method, error.message));
                 }
             }
         }
@@ -185,13 +186,13 @@ export const httpTools: CustomTool[] = [
                 try {
                     parsed = new URL(String(args?.url ?? ""));
                 } catch {
-                    return toolFailure(`[wait_http_ready] URL 不合法：${args?.url}`);
+                    return toolFailure(httpT().waitBadUrl(args?.url));
                 }
                 if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-                    return toolFailure(`[wait_http_ready] 仅允许 http/https，拒绝 ${parsed.protocol}`);
+                    return toolFailure(httpT().waitProtocolDenied(parsed.protocol));
                 }
                 if (!isLoopbackHost(parsed.hostname)) {
-                    return toolFailure(`[wait_http_ready] 仅支持本地地址（localhost/127.x/[::1]），拒绝 ${parsed.hostname}。外部 URL 请用 http_request（DANGER 审批）发起。`, 'permission');
+                    return toolFailure(httpT().waitLoopbackDenied(parsed.hostname), 'permission');
                 }
                 const timeoutS = Math.min(Math.max(args?.timeout_seconds && args.timeout_seconds > 0 ? args.timeout_seconds : READY_DEFAULT_TIMEOUT_S, 1), READY_MAX_TIMEOUT_S);
                 const startedAt = Date.now();
@@ -199,12 +200,12 @@ export const httpTools: CustomTool[] = [
                 const elapsedS = () => Math.round((Date.now() - startedAt) / 1000);
 
                 // 1. 轮询：连接级失败（ECONNREFUSED）与状态不符都继续等；最后一次失败响应留 body 摘要当线索
-                let lastLine = "尚未发起探测";
+                let lastLine = httpT().waitNotStarted;
                 let lastClue = "";
                 let attempts = 0;
                 let nextProgressAt = startedAt + 5000;
                 while (Date.now() < deadline) {
-                    if (ctx?.abortSignal?.aborted) return `⏹️ [wait_http_ready 已中止]：用户中断（已等待 ${elapsedS()}s）`;
+                    if (ctx?.abortSignal?.aborted) return httpT().waitAborted(elapsedS());
                     attempts++;
                     let status: number | null = null;
                     try {
@@ -212,22 +213,22 @@ export const httpTools: CustomTool[] = [
                             [AbortSignal.timeout(READY_PROBE_TIMEOUT_MS)], true, { method: "GET" });
                         status = res.status;
                         if (args?.expect_status === undefined || status === args.expect_status) {
-                            return `✅ 服务就绪 ${parsed.href}（HTTP ${status}${res.statusText ? " " + res.statusText : ""}，第 ${attempts} 次探测，耗时 ${elapsedS()}s）`;
+                            return httpT().waitReady(parsed.href, status, res.statusText ? " " + res.statusText : "", attempts, elapsedS());
                         }
-                        lastLine = `HTTP ${status} ${res.statusText}（期望 ${args.expect_status}，继续等）`;
+                        lastLine = httpT().waitMismatch(status, res.statusText, args.expect_status);
                         try {
                             lastClue = sliceHeadNoSplit((await readBodyCapped(res, READY_CLUE_CHARS * 4)).text, READY_CLUE_CHARS);   // 防劈代理对（2026-11-13 事故同款：readBodyCapped 的 800 缘已防，外层 200 裸切会劈回来）
                         } catch { /* 线索拿不到就算了 */ }
                     } catch (e: any) {
-                        lastLine = e?.name === "TimeoutError" ? "探测超时（服务未响应）" : `连接失败：${e?.message ?? e}`;
+                        lastLine = e?.name === "TimeoutError" ? httpT().waitProbeTimeout : httpT().waitConnFail(e?.message ?? String(e));
                     }
                     if (ctx?.emitProgress && Date.now() >= nextProgressAt) {
-                        ctx.emitProgress(`仍在等待 ${parsed.href}（剩余 ${Math.max(Math.ceil((deadline - Date.now()) / 1000), 0)}s）：${lastLine}`);
+                        ctx.emitProgress(httpT().waitProgress(parsed.href, Math.max(Math.ceil((deadline - Date.now()) / 1000), 0), lastLine));
                         nextProgressAt = Date.now() + 5000;
                     }
                     await new Promise(r => setTimeout(r, READY_POLL_INTERVAL_MS));
                 }
-                return toolFailure(`[wait_http_ready 超时]：${timeoutS}s 内未就绪（共 ${attempts} 次探测）。最后状态：${lastLine}${lastClue ? `\n响应 body 摘要：${lastClue}` : ""}`);
+                return toolFailure(httpT().waitTimeout(timeoutS, attempts, lastLine) + (lastClue ? httpT().waitClue(lastClue) : ""));
             }
         }
     },

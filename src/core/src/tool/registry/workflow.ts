@@ -21,6 +21,8 @@
  *  - abort 响应：每步派生前检测 abortSignal；中止时已派生步骤各自经 runSubagent 内部中止通道收尾。
  */
 import { toolFailure, CustomTool, MAX_AGENT_DEPTH, ToolContext, ToolSafetyLevel } from "../type.ts";
+import { wfT } from "./strings/workflowStrings.ts";   // ★ #15 屏显串双语（2026-12-03）：结果/汇总串查词表，schema description 与子 agent 任务前置保持模型面中文
+import { toolT } from "../strings.ts";   // 跨域契约：worktree diff “无改动”标记与判断同键（tool/strings.ts wtNoDiff）
 import { runSubagent, SubagentResult } from "@/agent/subagent.ts";
 import { createSemaphore } from "@/common/index.ts";
 import { truncateToolResult } from "@/agent/truncate.ts";
@@ -106,7 +108,7 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
             //   完成后一条终态汇总经 agentWake.notifySubagentDone 回流（中间态不回流，防事件洪峰）。
             //   宿主中止时执行层 gen.return() 拦在 await 前 → 不产生中止后的唤醒（与 spawn_agent 同语义）。
             async *execute(args: any, ctx?: ToolContext) {
-                if (!ctx) { yield toolFailure("[工作流]：run_workflow 缺少必须的智能体运行上下文。"); return; }
+                if (!ctx) { yield toolFailure(wfT().missingCtx); return; }
 
                 const maxSteps = appConfig.workflowMaxSteps;
                 const validationError = validateWorkflowArgs(args, maxSteps);
@@ -118,7 +120,7 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
                 const isolation: "none" | "worktree" = args.isolation === "worktree" ? "worktree" : "none";
                 // worktree 隔离仅支持 parallel（pipeline 串行隔离收益小，v1 不开）
                 if (isolation === "worktree" && mode === "pipeline") {
-                    yield toolFailure("[工作流]：isolation=\"worktree\" 暂仅支持 parallel 模式（pipeline 串行无需隔离）。请改 mode=parallel 或 isolation=none。");
+                    yield toolFailure(wfT().worktreeNeedsParallel);
                     return;
                 }
                 const steps = (args.steps as WorkflowStep[]).map(s => ({
@@ -130,14 +132,14 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
 
                 // ★ 深度预检：当前 agent 已达 MAX_AGENT_DEPTH → 任何子 agent 都派不出去，一次性清晰报错
                 if (ctx.depth >= MAX_AGENT_DEPTH) {
-                    yield toolFailure(`[安全熔断]：已达到最大 Agent 嵌套深度（${MAX_AGENT_DEPTH}层），无法派生工作流子 agent。请在本层级自行消化任务。`);
+                    yield toolFailure(wfT().depthExceeded(MAX_AGENT_DEPTH));
                     return;
                 }
 
                 // ★ 首个 yield = 工具结果（立即返回；各步骤此后在 generator 挂起期间后台执行）
                 yield [
-                    `✅ 工作流已异步启动（mode=${mode}，共 ${steps.length} 步${isolation === "worktree" ? "，每步独立 git worktree 隔离" : ""}）。`,
-                    `全部步骤后台执行完毕后，一条终态汇总会自动送达本会话并唤醒你继续（中间态不回流）；期间无需等待——可继续派活 / 处理其他事务，无其他事务时简短告知用户即可收尾本轮。`,
+                    wfT().startedHeader(mode, steps.length, isolation === "worktree"),
+                    wfT().startedHint,
                 ].join("\n");
 
                 // ★ 并发子 agent 共享审批互斥锁：包裹 requestApproval，确保并行高危请求排队审批（CLI 单弹窗），
@@ -169,7 +171,7 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
                         label: stepLabel(step, index),
                     };
                     done++;
-                    ctx.emitProgress?.(`${mode === "pipeline" ? "流水线" : "并行"}编排：${done}/${total} 完成（${outcome.label}）`);
+                    ctx.emitProgress?.(wfT().progressLine(mode === "pipeline" ? wfT().labelPipeline : wfT().labelParallel, done, total, outcome.label));
                     return outcome;
                 };
                 /**
@@ -186,9 +188,9 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
                         wt = await createWorktree(ctx.sessionId, String(index));
                     } catch (e: any) {
                         // StepOutcome.output 为文本契约（#8b：步骤失败属信息性，聚合层不判失败），此处仅取文案
-                        const msg = toolFailure(`[worktree 创建失败]：${e?.message ?? e}（worktree 隔离需要主工作区是 git 仓库）。该步骤未执行。`).content;
+                        const msg = toolFailure(wfT().wtCreateFail(e?.message ?? String(e))).content;
                         done++;
-                        ctx.emitProgress?.(`并行编排：${done}/${total} worktree 创建失败（${stepLabel(step, index)}）`);
+                        ctx.emitProgress?.(wfT().wtCreateFailProgress(done, total, stepLabel(step, index)));
                         return { ok: false, output: msg, label: stepLabel(step, index) };
                     }
                     let cleanedUp = false;
@@ -198,7 +200,7 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
                         const subCtx: ToolContext = { ...ctx, cwd: wt.path, requestApproval: serializedApproval ?? ctx.requestApproval };
                         const outcome = await runWithWorkspaceRoot(wt.path, () => runStep(step, index, subCtx));
                         outcome.diff = await harvestDiff(wt);
-                        const hasChanges = !outcome.diff.includes("无改动");
+                        const hasChanges = !outcome.diff.includes(toolT().wtNoDiff);
                         keepBranch = hasChanges;
                         if (hasChanges) {
                             // ★ 卡 2 产物保全：补丁（绝对路径，含新文件/二进制）→ 快照提交（分支保底）→ 保留分支改名
@@ -206,13 +208,13 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
                             try {
                                 patchPath = await exportPatchArtifact(wt, ctx.sessionId, String(index));
                             } catch (e: any) {
-                                console.warn(`⚠️ [worktree] 步骤补丁导出失败（${stepLabel(step, index)}，产物只剩分支保底）: ${e?.message ?? e}`);
+                                console.warn(wfT().wtPatchExportFail(stepLabel(step, index), e?.message ?? String(e)));
                             }
-                            await commitWorktreeChanges(wt, `workflow 步骤产物快照（${stepLabel(step, index)}）`);
+                            await commitWorktreeChanges(wt, wfT().wtCommitMsg(stepLabel(step, index)));
                             const keep = await removeWorktree(wt, { keepBranch: true });
                             cleanedUp = true;
                             if (patchPath && keep) outcome.artifact = { patchPath, branch: keep };
-                            else if (keep) outcome.output += `\n（⚠️ 补丁导出失败，该步改动只经保留分支 ${keep} 保全，可 checkout 取回）`;
+                            else if (keep) outcome.output += wfT().patchExportFailedNote(keep);
                         } else {
                             await removeWorktree(wt);
                             cleanedUp = true;
@@ -220,7 +222,7 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
                         return outcome;
                     } finally {
                         if (!cleanedUp) {
-                            await removeWorktree(wt, { keepBranch }).catch((e: any) => console.warn(`⚠️ [worktree] 清理失败: ${e?.message ?? e}`));
+                            await removeWorktree(wt, { keepBranch }).catch((e: any) => console.warn(wfT().wtCleanupFail(e?.message ?? String(e))));
                         }
                     }
                 };
@@ -233,7 +235,7 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
                         let prior: StepOutcome | null = null;
                         for (let i = 0; i < steps.length; i++) {
                             if (ctx.abortSignal?.aborted) {
-                                outcomes.push({ ok: false, output: "（已中止，未执行）", label: stepLabel(steps[i], i) });
+                                outcomes.push({ ok: false, output: wfT().abortedNotExecuted, label: stepLabel(steps[i], i) });
                                 break;
                             }
                             const step = steps[i];
@@ -250,7 +252,7 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
                             await sem.acquire();
                             try {
                                 if (ctx.abortSignal?.aborted) {
-                                    return { ok: false, output: "（已中止，未执行）", label: stepLabel(step, i) } as StepOutcome;
+                                    return { ok: false, output: wfT().abortedNotExecuted, label: stepLabel(step, i) } as StepOutcome;
                                 }
                                 // worktree 隔离：每步独立 worktree（安全并行写）；否则共享工作区
                                 return isolation === "worktree"
@@ -262,17 +264,17 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
                         });
                         // 派生前再次校验中止（信号量等待期间可能已被用户中断）
                         if (ctx.abortSignal?.aborted) {
-                            ctx.emitProgress?.(`并行编排：检测到中止，已派生的子 agent 各自收尾`);
+                            ctx.emitProgress?.(wfT().abortProgress);
                         }
                         outcomes = await Promise.all(running);
                     }
                 } catch (err: any) {
                     // ★ 编排级异常同样走完成回调（status=error 定态）：主会话必有终态可收，不产生悬挂等待
                     await notifySubagentDone(ctx.sessionId, [
-                        `🤖 [工作流完成]（mode=${mode}，共 ${steps.length} 步）`,
-                        `状态：error（编排异常）`,
-                        `汇总：`,
-                        `⚠️ [工作流编排异常]：${err?.message ?? err}`,
+                        wfT().doneHeader(mode, steps.length),
+                        wfT().statusErrorLine,
+                        wfT().summaryLabel,
+                        wfT().orchestrationError(err?.message ?? String(err)),
                     ].join("\n"));
                     return;
                 }
@@ -280,19 +282,19 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
                 // ★ 终态汇总回调（§4.4）：全部步骤结束后一条聚合消息推入主会话 inbox 并编排唤醒。
                 //   宿主中止时执行层 gen.return() 拦在上一个 await 前——本段不执行。
                 const allOk = outcomes.every((o) => o.ok);
-                const abortedCount = outcomes.filter((o) => !o.ok && o.output.includes("已中止")).length;
+                const abortedCount = outcomes.filter((o) => !o.ok && o.output.includes(wfT().abortedNotExecuted)).length;
                 const status: "final" | "aborted" | "error" =
                     abortedCount === outcomes.length ? "aborted" : allOk ? "final" : "error";
                 const statusLabel =
-                    status === "final" ? "final（全部步骤正常完成）"
-                        : status === "aborted" ? "aborted（全部步骤被中止）"
-                            : "error（部分步骤失败/中止）";
+                    status === "final" ? wfT().statusFinal
+                        : status === "aborted" ? wfT().statusAborted
+                            : wfT().statusError;
                 // ★ 卡 2：产物清单拼在汇总之后——汇总受 18000 截断，清单必须单列在外，每条补丁路径/分支名完整可读
                 const artifactManifest = formatArtifactManifest(outcomes);
                 await notifySubagentDone(ctx.sessionId, [
-                    `🤖 [工作流完成]（mode=${mode}，共 ${steps.length} 步）`,
-                    `状态：${statusLabel}`,
-                    `汇总：`,
+                    wfT().doneHeader(mode, steps.length),
+                    wfT().statusLine(statusLabel),
+                    wfT().summaryLabel,
                     // 截断口径与原同步返回一致（maxOutputCharacters 18000）
                     truncateToolResult(formatWorkflowResult(mode, outcomes), 18000),
                     ...(artifactManifest ? ["", artifactManifest] : []),

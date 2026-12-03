@@ -12,6 +12,7 @@
 import { promises as dns } from "dns";
 import { lookup as dnsLookupCb } from "dns";    // 回调风格，供 undici connect.lookup 钉 IP
 import { Agent, fetch as undiciFetch } from "undici"; // 显式用 undici fetch：钉 IP dispatcher 选项有类型保证、不被静默吞掉
+import { webT } from "./strings/webStrings.ts";   // ★ #15 屏显串双语（2026-12-03）：结果/审批串查词表，schema description 保持模型面中文
 import { toolFailure, CustomTool, ToolSafetyLevel, ToolContext } from "../type.ts";
 import { appConfig } from "@/config/index.ts";
 import { sliceHeadNoSplit } from "@/session/content.ts";   // 截断防劈代理对（2026-11-13 事故：裸 slice 劈 emoji → 孤立代理 → DS 400）
@@ -127,18 +128,18 @@ const formatHostBlockMessage = (hostname: string, v: Extract<HostVerdict, { ok: 
     const h = `[${hostname}]`;
     switch (v.kind) {
         case 'metadata':
-            return `目标主机 ${h} 为云元数据端点，即便 allow_private 也拦截（防凭证窃取）`;
+            return webT().ssrfMetadataBlocked(h);
         case 'localhost':
-            return `目标主机 ${h} 为本地地址（localhost/.local），已阻断；如需抓取本地服务请传 allow_private=true`;
+            return webT().ssrfLocalBlocked(h);
         case 'private-literal':
         case 'suspicious-literal':
-            return `目标主机 ${h} 本身是内网/可疑 IP 字面量（${v.detail}），已阻断 SSRF；如为正当需求请传 allow_private=true`;
+            return webT().ssrfPrivateIpBlocked(h, v.detail);
         case 'private-resolved':
-            return `目标主机 ${h} DNS 解析到内网/回环/链路本地地址（${v.detail}），已阻断 SSRF；如为正当本地服务请传 allow_private=true（环境变量 WEB_FETCH_ALLOW_PRIVATE=1 可全局开启）`;
+            return webT().ssrfDnsPrivateBlocked(h, v.detail);
         case 'dns-empty':
-            return `目标主机 ${h} DNS 无解析记录（域名可能不存在或网络异常），非 SSRF 拦截；建议改用 web_search 或核对域名`;
+            return webT().ssrfDnsNoRecord(h);
         case 'dns-failed':
-            return `目标主机 ${h} DNS 解析失败（${v.detail || '未知错误'}），非 SSRF 拦截；建议检查网络/DNS 或改用 web_search`;
+            return webT().ssrfDnsFail(h, v.detail || webT().unknownError);
     }
 };
 
@@ -281,7 +282,7 @@ const dsApiKey = (): string => (process.env.DEEP_SEEK_API_KEY || "").trim();
 export const DS_SNIPPET_BUDGET_CHARS = 14000; // 留 ~2K 余量给标题/URL/编号/头尾标注
 export async function searchDeepseek(query: string, maxResults: number, signal: AbortSignal): Promise<SearchResponse> {
     const apiKey = dsApiKey();
-    if (!apiKey) throw new Error("未配置 DEEP_SEEK_API_KEY（与 LLM 调用同 key，DeepSeek 控制台申请）");
+    if (!apiKey) throw new Error(webT().errNoDeepSeekKey);
     const res = await fetch(`${dsToolsBase()}/tools/search`, {
         method: "POST",
         signal,
@@ -314,7 +315,7 @@ export async function searchDeepseek(query: string, maxResults: number, signal: 
 const DS_FETCH_TIMEOUT_MS = 30000; // 服务端自身失败语义 ~30s（504），本地超时放宽免得先掐掉响应
 async function fetchDeepseek(url: string, signal: AbortSignal): Promise<{ title: string; content: string }> {
     const apiKey = dsApiKey();
-    if (!apiKey) throw new Error("未配置 DEEP_SEEK_API_KEY（与 LLM 调用同 key，DeepSeek 控制台申请）");
+    if (!apiKey) throw new Error(webT().errNoDeepSeekKey);
     const res = await fetch(`${dsToolsBase()}/tools/fetch`, {
         method: "POST",
         signal,
@@ -350,7 +351,7 @@ function pickSearchProvider(): SearchProvider {
 /** Tavily 后端（需 key，结果干净、带摘要） */
 async function searchTavily(query: string, maxResults: number, signal: AbortSignal): Promise<SearchResponse> {
     const apiKey = appConfig.tavilyApiKey;
-    if (!apiKey) throw new Error("未配置 TAVILY_API_KEY");
+    if (!apiKey) throw new Error(webT().errNoTavilyKey);
     const res = await fetch(TAVILY_ENDPOINT, {
         method: "POST",
         signal,
@@ -365,7 +366,7 @@ async function searchTavily(query: string, maxResults: number, signal: AbortSign
     return {
         answer: (data?.answer ?? "").toString().trim(),
         results: (Array.isArray(data?.results) ? data.results : []).map((r: any) => ({
-            title: (r?.title ?? "(无标题)").toString().trim(),
+            title: (r?.title ?? webT().noTitle).toString().trim(),
             url: (r?.url ?? "").toString().trim(),
             snippet: (r?.content ?? "").toString().trim()
         }))
@@ -443,18 +444,18 @@ function formatSearchResults(query: string, provider: string, resp: SearchRespon
         const siteArg = query.match(/site:(\S+)/i)?.[1];
         if (siteArg?.includes("/")) {
             const host = siteArg.split("/")[0];
-            return `[web_search | "${query}" | ${provider}]：0 命中——site: 后带了路径（site: 只接域名，带路径恒 0 条）。改用：site:${host} 页面标题或主题关键词`;
+            return webT().searchSitePathHint(query, provider, host);
         }
-        return `[web_search | "${query}" | ${provider}]：未找到相关结果。`;
+        return webT().searchNoResults(query, provider);
     }
     const snippetCap = provider === "deepseek" ? DS_SUMMARY_SLICE_CHARS : 240;
     const lines = resp.results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet.slice(0, snippetCap)}`);
-    const body = (resp.answer ? `💡 摘要: ${resp.answer}\n\n` : "") + lines.join("\n\n");
+    const body = (resp.answer ? webT().searchAnswerPrefix(resp.answer) : "") + lines.join("\n\n");
     if (body.length > DEFAULT_MAX_CHARS) {
         return [
-            `[web_search | "${query}" | ${provider} | 已截断前 ${DEFAULT_MAX_CHARS} 字符]`,
+            webT().searchTruncated(query, provider, DEFAULT_MAX_CHARS),
             body.slice(0, DEFAULT_MAX_CHARS),
-            `\n[... ⚠️ 内容过长，已隐藏剩余部分，可调小 max_results ...]`
+            webT().searchHiddenTail
         ].join("\n");
     }
     return `[web_search | "${query}" | ${provider}]\n${body}`;
@@ -474,10 +475,10 @@ const pinnedSsrfDispatcher = new Agent({
             dnsLookupCb(hostname, { all: true, ...(opts || {}) }, (err: any, addrs: any) => {
                 if (err) return cb(err);
                 const list: Array<{ address: string; family: number }> = Array.isArray(addrs) ? addrs : [addrs];
-                if (list.length === 0) return cb(new Error("DNS 无解析结果"));
+                if (list.length === 0) return cb(new Error(webT().dnsNoResult));
                 for (const a of list) {
                     if (isPrivateIp(a.address)) {
-                        return cb(new Error(`DNS 解析到内网/保留地址 ${a.address}，已阻断 SSRF`));
+                        return cb(new Error(webT().dnsPrivateBlocked(a.address)));
                     }
                 }
                 // ★ undici 经 opts 传入 all:true，回调须返回地址数组 [{address,family}]；旧实现返回单值
@@ -501,11 +502,11 @@ const pinnedMetadataGuardDispatcher = new Agent({
             dnsLookupCb(hostname, { all: true, ...(opts || {}) }, (err: any, addrs: any) => {
                 if (err) return cb(err);
                 const list: Array<{ address: string; family: number }> = Array.isArray(addrs) ? addrs : [addrs];
-                if (list.length === 0) return cb(new Error("DNS 无解析结果"));
+                if (list.length === 0) return cb(new Error(webT().dnsNoResult));
                 for (const a of list) {
                     // 云元数据端点（含 IPv4-mapped IPv6 变体，经 extractIPv4 归一）即便 allow_private 也硬拦
                     if (extractIPv4(a.address) === "169.254.169.254") {
-                        return cb(new Error(`DNS 解析到云元数据端点 ${a.address}，allow_private 下仍拦截（防凭证窃取）`));
+                        return cb(new Error(webT().dnsMetadataBlocked(a.address)));
                     }
                 }
                 // ★ undici 经 opts 传入 all:true，回调须返回地址数组 [{address,family}]；旧实现返回单值
@@ -536,13 +537,13 @@ export async function safeFetchFollow(
     let url = startUrl;
     // 最多跟随 MAX_REDIRECTS 次重定向（Q-8：旧版 hop > MAX_REDIRECTS 多放一跳，改为 >= 对齐上限）
     for (let hop = 0; ; hop++) {
-        if (hop >= MAX_REDIRECTS) throw new Error("重定向次数超出上限（疑似重定向环）");
+        if (hop >= MAX_REDIRECTS) throw new Error(webT().redirectLoopExceeded);
         const parsed = new URL(url);
         if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-            throw new Error(`仅允许 http/https 协议，拒绝 ${parsed.protocol}`);
+            throw new Error(webT().protocolNotAllowed(parsed.protocol));
         }
         if (startProtocol === "https:" && parsed.protocol === "http:") {
-            throw new Error("拒绝 https→http 降级重定向");
+            throw new Error(webT().httpsDowngradeDenied);
         }
         const verdict = await checkHost(parsed.hostname, allowPrivate);
         if (!verdict.ok) {
@@ -561,7 +562,7 @@ export async function safeFetchFollow(
         });
         if (res.status >= 300 && res.status < 400) {
             const loc = res.headers.get("location");
-            if (!loc) throw new Error(`重定向 ${res.status} 缺少 Location 头`);
+            if (!loc) throw new Error(webT().redirectMissingLocation(res.status));
             url = new URL(loc, url).href; // 相对 Location 据当前 URL 解析
             continue;
         }
@@ -646,7 +647,7 @@ export const webTools: CustomTool[] = [
             isSync: true,
             maxOutputCharacters: DEFAULT_MAX_CHARS,
             requireApproval: (args: { url: string; allow_private?: boolean }) =>
-                `⚠️【联网抓取审批】\n目标 URL: ${args.url}${args.allow_private ? "\n🔓 allow_private=true：已放行内网/回环地址（云元数据端点仍拦）" : ""}\n（将发起对外网络请求，且抓取到的内容会进入云端模型上下文；请确认 URL 来源可信、不含敏感回传数据）`,
+                webT().approvalFetch(args.url, !!args.allow_private),
             async execute(args: { url: string; max_length?: number; allow_private?: boolean; backend?: string }, ctx?: ToolContext) {
                 const maxChars = args.max_length && args.max_length > 0 ? args.max_length : DEFAULT_MAX_CHARS;
 
@@ -656,10 +657,10 @@ export const webTools: CustomTool[] = [
                     try {
                         dsUrl = new URL(args.url);
                     } catch {
-                        return toolFailure(`[抓取失败]：URL 格式不合法：${args.url}`);
+                        return toolFailure(webT().fetchBadUrl(args.url));
                     }
                     if (dsUrl.protocol !== "http:" && dsUrl.protocol !== "https:") {
-                        return toolFailure(`[安全熔断]：仅允许 http/https 协议，拒绝 ${dsUrl.protocol}`);
+                        return toolFailure(webT().fetchProtocolDenied(dsUrl.protocol));
                     }
                     const dsSignals: AbortSignal[] = [AbortSignal.timeout(DS_FETCH_TIMEOUT_MS)];
                     if (ctx?.abortSignal) dsSignals.push(ctx.abortSignal);
@@ -669,23 +670,23 @@ export const webTools: CustomTool[] = [
                         const body = title ? `# ${title}\n\n${content}` : content;
                         if (body.length > maxChars) {
                             return [
-                                `[web_fetch | deepseek | ${dsUrl.href} | 已截断前 ${maxChars} 字符，原文共 ${body.length} 字符]`,
+                                webT().fetchTruncatedDeepseek(dsUrl.href, maxChars, body.length),
                                 sliceHeadNoSplit(body, maxChars),
-                                `\n[... ⚠️ 内容过长，已隐藏剩余 ${body.length - maxChars} 字符，可调大 max_length ...]`,
+                                webT().fetchHiddenTail(body.length - maxChars),
                             ].join("\n");
                         }
                         return `[web_fetch | deepseek | ${dsUrl.href}]\n${body}`;
                     } catch (error: any) {
                         if (error?.name === "TimeoutError") {
-                            return toolFailure(`[抓取超时]：${DS_FETCH_TIMEOUT_MS / 1000}s 内未响应：${dsUrl.href}`);
+                            return toolFailure(webT().fetchTimeout(DS_FETCH_TIMEOUT_MS / 1000, dsUrl.href));
                         }
                         if (error?.name === "AbortError") {
-                            return `⏹️ [已中止]：用户中断了抓取：${dsUrl.href}`;
+                            return webT().fetchAborted(dsUrl.href);
                         }
                         // ★ 引导必须带「可照抄的正确形态」示例（2026-10-19 A/B 实锤）：只写「用 site: 语法」
                         //   模型会把失败 URL 整条塞进 site:（site:域名/路径 → 0 命中 → 误判索引没有 → 连环空转）。
                         //   现场用失败 URL 的 hostname 拼好前缀，路径没机会进去；模型只需补标题/主题关键词。
-                        return toolFailure(`[抓取失败 | deepseek]：${error.message}（该后端对反爬/国际站点同样受限；可改用 web_search 从索引侧拿正文——site: 只接域名不带路径，例：site:${dsUrl.hostname} 页面标题或主题关键词）`);
+                        return toolFailure(webT().fetchFailDeepseek(error.message, dsUrl.hostname));
                     }
                 }
 
@@ -698,10 +699,10 @@ export const webTools: CustomTool[] = [
                 try {
                     parsed = new URL(args.url);
                 } catch {
-                    return toolFailure(`[抓取失败]：URL 格式不合法：${args.url}`);
+                    return toolFailure(webT().fetchBadUrl(args.url));
                 }
                 if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-                    return toolFailure(`[安全熔断]：仅允许 http/https 协议，拒绝 ${parsed.protocol}`);
+                    return toolFailure(webT().fetchProtocolDenied(parsed.protocol));
                 }
 
                 // 2. SSRF 防护 + 手动跟随重定向：每跳复检 checkHost + 协议白名单 + 拒绝降级；
@@ -715,14 +716,14 @@ export const webTools: CustomTool[] = [
                     }, signals, allowPrivate);
 
                     if (!res.ok) {
-                        return toolFailure(`[抓取失败]：HTTP ${res.status} ${res.statusText}（${parsed.href}）`);
+                        return toolFailure(webT().fetchFailHttp(res.status, res.statusText, parsed.href));
                     }
 
                     const contentType = res.headers.get("content-type") || "";
                     // 4. 二进制/非文本：按 header 前置判定，避免把整份二进制读入内存（OOM 防护）
                     if (!/(text|html|json|xml|plain|markdown)/i.test(contentType)) {
                         try { await (res.body as any)?.cancel?.(); } catch { /* ignore */ }
-                        return `⚠️ [内容类型不支持]：目标返回 ${contentType || "未知类型"}（非文本），web_fetch 仅处理文本/HTML/JSON，已跳过。`;
+                        return webT().contentTypeUnsupported(contentType || webT().unknownType);
                     }
 
                     // 5. 流式读取 + 字节熔断（OOM 防护）：原始响应逐块累计、超 MAX_RAW_BYTES 即 cancel，
@@ -730,7 +731,7 @@ export const webTools: CustomTool[] = [
                     const MAX_RAW_BYTES = Math.min(maxChars * 8, 2 * 1024 * 1024); // 留足 HTML→MD 膨胀余量，硬顶 2MB
                     const { text: raw, truncated: rawTruncated } = await readBodyCapped(res, MAX_RAW_BYTES);
                     const truncNote = rawTruncated
-                        ? `\n[... ⚠️ 原始响应超过 ${MAX_RAW_BYTES} 字节，已在抓取阶段截断，转换后内容可能不完整 ...]`
+                        ? webT().rawBytesTruncated(MAX_RAW_BYTES)
                         : "";
 
                     // 6. HTML → Markdown；纯文本/JSON 原样返回
@@ -740,21 +741,21 @@ export const webTools: CustomTool[] = [
                     // 7. 长度熔断（字符级，针对最终 Markdown）
                     if (body.length > maxChars) {
                         return [
-                            `[web_fetch | ${parsed.href} | 已截断前 ${maxChars} 字符，原文共 ${body.length} 字符]`,
+                            webT().fetchTruncated(parsed.href, maxChars, body.length),
                             sliceHeadNoSplit(body, maxChars),
-                            `\n[... ⚠️ 内容过长，已隐藏剩余 ${body.length - maxChars} 字符，可调大 max_length 或改用更精确的 URL ...]`,
+                            webT().fetchHiddenTailGeneric(body.length - maxChars),
                             truncNote,
                         ].join("\n");
                     }
                     return `[web_fetch | ${parsed.href}]\n${body}${truncNote}`;
                 } catch (error: any) {
                     if (error?.name === "TimeoutError") {
-                        return toolFailure(`[抓取超时]：${FETCH_TIMEOUT_MS / 1000}s 内未响应：${parsed.href}`);
+                        return toolFailure(webT().fetchTimeoutGeneric(FETCH_TIMEOUT_MS / 1000, parsed.href));
                     }
                     if (error?.name === "AbortError") {
-                        return `⏹️ [已中止]：用户中断了抓取：${parsed.href}`;
+                        return webT().fetchAborted(parsed.href);
                     }
-                    return toolFailure(`[抓取失败]：${error.message}`);
+                    return toolFailure(webT().fetchFail(error.message));
                 }
             }
         }
@@ -780,7 +781,7 @@ export const webTools: CustomTool[] = [
             isSync: true,
             maxOutputCharacters: DEFAULT_MAX_CHARS,
             requireApproval: (args: { query: string }) =>
-                `⚠️【联网搜索审批】\n搜索词: ${args.query}\n（将发起对外搜索请求，结果会进入云端模型上下文）`,
+                webT().approvalSearch(args.query),
             async execute(args: { query: string; max_results?: number }, ctx?: ToolContext) {
                 const provider = pickSearchProvider();
                 const maxResults = Math.max(1, Math.min(args.max_results ?? 5, 10));
@@ -802,14 +803,14 @@ export const webTools: CustomTool[] = [
                     return formatSearchResults(args.query, provider, resp);
                 } catch (error: any) {
                     if (error?.name === "TimeoutError") {
-                        return toolFailure(`[web_search 超时]：${SEARCH_TIMEOUT_MS / 1000}s 内未响应。`);
+                        return toolFailure(webT().searchTimeout(SEARCH_TIMEOUT_MS / 1000));
                     }
                     if (error?.name === "AbortError") {
-                        return `⏹️ [已中止]：用户中断了搜索。`;
+                        return webT().searchAborted;
                     }
                     // 失败不静默回退（静默 fallback 会掩盖端点劣化）：报错附切换指引
-                    const hint = provider === "deepseek" ? "（可设 SEARCH_PROVIDER=bing 临时切回本地爬虫后端）" : "";
-                    return toolFailure(`[web_search 失败 | ${provider}]：${error.message}${hint}`);
+                    const hint = provider === "deepseek" ? webT().searchBingHint : "";
+                    return toolFailure(webT().searchFail(provider, error.message, hint));
                 }
             }
         }

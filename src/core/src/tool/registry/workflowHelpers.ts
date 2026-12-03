@@ -1,5 +1,7 @@
 
 import { toolFailure, type ToolExecuteResult } from "@/tool/type.ts";
+import { wfT } from "./strings/workflowStrings.ts";   // ★ #15 屏显串双语（2026-12-03）：校验/汇总串查词表：buildPipelineTask 模型面保持中文
+import { toolT } from "../strings.ts";   // 跨域契约：diff “无改动”标记同键（tool/strings.ts wtNoDiff）
 
 /**
  * @file tool/registry/workflowHelpers.ts
@@ -43,15 +45,15 @@ export type StepOutcome = {
 export const validateWorkflowArgs = (args: any, maxSteps: number): ToolExecuteResult | null => {
     const steps = args?.steps;
     if (!Array.isArray(steps) || steps.length === 0) {
-        return toolFailure("[工作流] steps 必须是非空数组（至少 1 个步骤）。");
+        return toolFailure(wfT().stepsMustBeArray);
     }
     if (steps.length > maxSteps) {
-        return toolFailure(`[工作流] 步骤数 ${steps.length} 超过上限 ${maxSteps}（防失控派生烧 token）。请拆分为多次 run_workflow 调用，或精简步骤。`);
+        return toolFailure(wfT().stepsTooMany(steps.length, maxSteps));
     }
     for (let i = 0; i < steps.length; i++) {
         const s = steps[i];
         if (!s || typeof s.task !== "string" || !s.task.trim()) {
-            return toolFailure(`[工作流] steps[${i}].task 必须是非空字符串。`);
+            return toolFailure(wfT().taskMustBeString(i));
         }
     }
     return null;
@@ -62,7 +64,7 @@ export const stepLabel = (step: WorkflowStep, index: number): string => {
     if (step.key && step.key.trim()) return step.key.trim();
     if (step.name && step.name.trim()) return step.name.trim();
     const snippet = (step.task || "").replace(/\s+/g, " ").trim();
-    return snippet.length > 42 ? snippet.slice(0, 42) + "…" : snippet || `步骤${index + 1}`;
+    return snippet.length > 42 ? snippet.slice(0, 42) + "…" : snippet || wfT().stepFallbackLabel(index + 1);
 };
 
 /**
@@ -78,27 +80,27 @@ export const buildPipelineTask = (step: WorkflowStep, prior: StepOutcome): strin
 
 /** 聚合格式化（纯函数，可单测；输入为已截断的 StepOutcome 列表）。 */
 export const formatWorkflowResult = (mode: "parallel" | "pipeline", results: StepOutcome[]): string => {
-    if (results.length === 0) return "（工作流无结果）";
-    const hasAnyDiff = results.some(r => r.diff && r.diff.trim() && !r.diff.includes("无改动"));
+    if (results.length === 0) return wfT().noResults;
+    const hasAnyDiff = results.some(r => r.diff && r.diff.trim() && !r.diff.includes(toolT().wtNoDiff));
     const renderStep = (r: StepOutcome, i: number, prefix: string): string => {
         const head = `${prefix} ${r.label}${r.ok ? "" : " ❌"}\n${r.output}`;
         // worktree 模式：附该子 agent 的独立改动 diff 首尾摘要（无改动则略；完整产物见产物清单）
-        if (r.diff && r.diff.trim() && !r.diff.includes("无改动")) {
-            return `${head}\n\n📦 worktree 改动 diff 摘要（${r.label}）：\n----- diff -----\n${r.diff}\n----- end diff -----`;
+        if (r.diff && r.diff.trim() && !r.diff.includes(toolT().wtNoDiff)) {
+            return head + wfT().diffSection(r.label, r.diff);
         }
         return head;
     };
     if (mode === "pipeline") {
-        const parts = results.map((r, i) => renderStep(r, i, `### 阶段 [${i + 1}]`));
+        const parts = results.map((r, i) => renderStep(r, i, wfT().pipelineStageHead(i + 1)));
         const last = results[results.length - 1];
-        const tail = `\n\n**🔗 流水线最终产出（阶段 ${results.length}）：**\n${last.output}`;
-        return [`## 🔗 工作流·流水线结果（${results.length} 阶段）`, ...parts, tail].join("\n\n");
+        const tail = wfT().pipelineTail(results.length, last.output);
+        return [wfT().pipelineTitle(results.length), ...parts, tail].join("\n\n");
     }
     const parts = results.map((r, i) => renderStep(r, i, `### [${i + 1}]`));
     const failed = results.filter(r => !r.ok).length;
-    const summary = failed === 0 ? "全部成功" : `${failed} 个失败`;
-    const iso = hasAnyDiff ? "·worktree 隔离" : "";
-    return [`## 🌐 工作流·并行结果（${results.length} 个子 agent，${summary}${iso}）`, ...parts].join("\n\n");
+    const summary = failed === 0 ? wfT().allSuccess : wfT().nFailed(failed);
+    const iso = hasAnyDiff ? wfT().isoSuffix : "";
+    return [wfT().parallelTitle(results.length, summary, iso), ...parts].join("\n\n");
 };
 
 /**
@@ -107,13 +109,13 @@ export const formatWorkflowResult = (mode: "parallel" | "pipeline", results: Ste
  */
 export const formatArtifactManifest = (results: StepOutcome[]): string => {
     const lines = results
-        .map((r, i) => r.artifact ? `[${i + 1}] ${r.label} → 补丁: ${r.artifact.patchPath}｜分支: ${r.artifact.branch}` : null)
+        .map((r, i) => r.artifact ? wfT().artifactLine(i + 1, r.label, r.artifact.patchPath, r.artifact.branch) : null)
         .filter((l): l is string => l !== null);
     if (lines.length === 0) return "";
     return [
-        "📦 产物清单（本清单不受汇总截断，逐条完整可读）：",
+        wfT().artifactsTitle,
         ...lines,
-        "应用补丁：git apply --3way <补丁路径>——基座漂移遇冲突时退出码 1、工作区留冲突标记，需人工处理；应用前相应文件不应有未提交改动。",
-        "保留分支 7 天后启动期回收，期间可 checkout 对照。",
+        wfT().patchApplyHint,
+        wfT().keepBranchHint,
     ].join("\n");
 };

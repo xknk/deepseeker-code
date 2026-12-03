@@ -10,6 +10,7 @@ import { getActiveWorkspaceRoot, resolveSafePath, scrubCommandEnvEx, envDropHint
 import { maskSecretsInContent } from "../privacyMask.ts";
 import { adoptRunningProcess, killTree, resolveWinShell, makeTaskExitNotifier, StreamCodec } from "./background.ts";
 import { appConfig } from "@/config/index.ts";
+import { commandT } from "./strings/commandStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /**
  * 退出码哨兵：用罕用数学括号 ⟦⟧ 界定 + 私有前缀 DSC_EXIT，避免被 stdout 中的字面量 "[exit: 0]"
@@ -64,7 +65,7 @@ export const commandTools: CustomTool[] = [
             externalContent: true,
             isSync: true,
             requireApproval: (args: { command: string; cwd?: string }) =>
-                `⚠️【命令执行审批】\n目录: ${args.cwd || "（工作区根）"}\n命令: ${args.command}`,
+                commandT().approvalCommand(args.cwd || commandT().cwdWorkspaceRoot, args.command),
             maxOutputCharacters: RUN_COMMAND_MAX_CHARS, // 💡 我们将在 execute 内部真正落地这个长度限制
             // ★ 卡 4（评审修复 2026-11-24）：命令输出常带凭证（git remote -v / 连接串 / echo 误用）——
             //   与读类工具同一脱敏管线：finalizeOutcome 先脱敏后截断，模型视图/用户视图/transcript 三处同时打码。
@@ -83,16 +84,17 @@ export const commandTools: CustomTool[] = [
                     //   - 其余（generator 被 idle 熔断提前 return、进程被外力杀死未走 close 收尾、输出中断）：
                     //     结果不完整不可信 → 按 FAILED 呈现，逼模型正视「未验证成功」，不要乐观假设。
                     if (AUTO_BG_SENTINEL_RE.test(rawOutput.trimEnd())) return { status: ToolExecutionResultStatus.SUCCESS };
-                    return { status: ToolExecutionResultStatus.FAILED, summary: "输出中缺少退出码哨兵——进程被强制终止或输出不完整，结果不可信，按失败处理。" };
+                    return { status: ToolExecutionResultStatus.FAILED, summary: commandT().missingExitSentinel };
                 }
                 // 退出码语义提示：帮模型/用户定位（255 常为 Unix 命令在非 POSIX shell 缺失、或 exit(-1/255)）
+                const t = commandT();
                 const hint =
-                    code === 9009 ? "（Windows：命令未被识别——命令不存在或 PATH 缺失）"
-                    : code === 127 ? "（命令未找到——检查命令名/PATH）"
-                    : code === 255 ? "（255 常见于 Unix 命令在非 POSIX shell 下缺失，或进程显式 exit(-1/255)、连接失败）"
-                    : (code === 4294967295 || code === -1) ? "（进程退出码 -1/未捕获异常被杀）"
+                    code === 9009 ? t.exitHint9009
+                    : code === 127 ? t.exitHint127
+                    : code === 255 ? t.exitHint255
+                    : (code === 4294967295 || code === -1) ? t.exitHintNeg1
                     : "";
-                return { status: ToolExecutionResultStatus.FAILED, summary: `命令退出码非零：${code}${hint}` };
+                return { status: ToolExecutionResultStatus.FAILED, summary: t.exitNonZero(code, hint) };
             },
             // ★ outputFilter：长构建/测试日志分流——用户看全文，模型只看头尾摘要（省 token，保留 EXIT 哨兵与首尾报错）。
             //   verifyResult 在此之前执行（用完整 raw），退出码判定不受影响；写入 message 后不变，不破坏 DeepSeek 前缀缓存。
@@ -104,7 +106,7 @@ export const commandTools: CustomTool[] = [
                 const tail = lines.slice(-TAIL).join("\n");
                 const omitted = lines.length - HEAD - TAIL;
                 return {
-                    toModel: `${head}\n\n…(为模型精简：已省略中间约 ${omitted} 行，保留首 ${HEAD} 行 + 末 ${TAIL} 行含退出码与报错)…\n\n${tail}`,
+                    toModel: `${head}\n\n${commandT().elidedForModel(omitted, HEAD, TAIL)}\n\n${tail}`,
                     toUser: rawOutput,
                 };
             },
@@ -129,7 +131,7 @@ export const commandTools: CustomTool[] = [
                 if (ctx?.abortSignal?.aborted) {
                     // ★ #8b：流式 generator 协议保持纯 string（toolFailure().content 取 ❌ 文本），
                     //   失败语义由末尾 EXIT 失败哨兵 → verifyResult 判 FAILED 结构化表达
-                    yield toolFailure(`[已中止]：命令 [${args.command}] 未执行（用户已中断）。`).content;
+                    yield toolFailure(commandT().aborted(args.command)).content;
                     yield EXIT_SENTINEL(-1); // ★ H-2：中止也追加失败哨兵，避免 verifyResult 无哨兵时默认判 SUCCESS
                     return;
                 }
@@ -154,7 +156,7 @@ export const commandTools: CustomTool[] = [
                         //   pre-check 与 addEventListener 之间全同步无 await，无竞态窗口。
                     });
                 } catch (e: any) {
-                    yield toolFailure(`[启动失败]：spawn 抛出异常（signal 已中止或命令非法）: ${e?.message ?? e}`).content;
+                    yield toolFailure(commandT().spawnFail(e?.message ?? String(e))).content;
                     yield EXIT_SENTINEL(-1); // ★ H-2：启动失败追加失败哨兵，避免 verifyResult 默认判 SUCCESS
                     return;
                 }
@@ -280,7 +282,7 @@ export const commandTools: CustomTool[] = [
 
                             // 💡 优化 5：严格践行最大字符限制阻断，防止巨型依赖树构建日志撑爆大模型上下文
                             if (totalYieldedChars > maxChars) {
-                                yield `\n\n⚠️ [警告]：输出日志字符量已达上限 ${maxChars}，为保护大模型上下文，后续流已被强行截断。\n`;
+                                yield commandT().outputCapHit(maxChars);
                                 onAbort(); // 既然日志装不下了，顺便主动掐断子进程执行
                                 settled = true;
                                 overLimit = true; // ★ 命中上限后跳出外层，杜绝重复吐警告
@@ -302,11 +304,11 @@ export const commandTools: CustomTool[] = [
                             codec,
                         );
                         const why = degradeReason === "idle"
-                            ? `连续 ${Math.round(IDLE_TIMEOUT_MS / 1000)}s 无输出且未退出`
-                            : `已持续运行超过 ${Math.round(autoBgMs / 1000)}s`;
+                            ? commandT().degradeIdle(Math.round(IDLE_TIMEOUT_MS / 1000))
+                            : commandT().degradeLongRun(Math.round(autoBgMs / 1000));
                         // ★ 不 yield EXIT 哨兵：进程仍在运行，退出码未知（伪造 0/-1 都会误导 verifyResult）；
                         //   verifyResult 凭尾部 AUTO_BG_NOTICE 哨兵识别「仍在运行」语义不判失败，语义由本消息文本承载
-                        yield `\n\n⏳ [自动转后台]：命令 [${args.command}] ${why}，已自动转为后台任务（前台流式结束，未消费的剩余输出已并入后台缓冲）。\ntask_id: ${taskId}\n⚠️ 进程仍在运行，退出码未知（不判定成功/失败）——用 get_background_output(task_id="${taskId}", wait_seconds=…) 等待/查看结果；若确认无需继续，用 stop_background_task(task_id="${taskId}") 终止。\n${AUTO_BG_NOTICE}\n`;
+                        yield commandT().autoBgNotice(args.command, why, taskId) + `${AUTO_BG_NOTICE}\n`;
                     } else if (overLimit) {
                         // ★ 输出被截断视为失败：显式 yield 哨兵 exit:-1，让 verifyResult 判 FAILED，
                         //   避免模型对超长失败构建/测试产生"成功幻觉"（截断场景恰是失败高发区）

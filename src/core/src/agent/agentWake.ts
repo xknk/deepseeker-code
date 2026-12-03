@@ -22,6 +22,7 @@
 import { pushSessionInbox } from "./inbox.ts";
 import { appendMessage } from "@/session/transcript.ts";
 import { sliceHeadNoSplit } from "@/session/content.ts";
+import { bgToolT } from "./bgToolStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /** 唤醒哨兵：唤醒 run 的首条 user 消息（回放可读性准绳——transcript 里一眼看懂「主 agent 为何自己开始说话」）。
  *  ★ 措辞刻意避开 nudge 启发式的实现动词/对象词表（agentNudges.looksComplex）——哨兵不该诱导 PLAN_FIRST。 */
@@ -97,7 +98,7 @@ const pumpWake = (sessionId: string): void => {
         try {
             await driver();
         } catch (e: any) {
-            console.warn(`⚠️ [agentWake] 唤醒 run 异常（已忽略，链路继续收敛）: ${e?.message ?? e}`);
+            console.warn(bgToolT().wakeRunError(e?.message ?? String(e)));
         } finally {
             busyRuns.delete(sessionId);
             notifyQuiesceWaiters(sessionId);
@@ -138,7 +139,7 @@ export const notifySubagentDone = async (parentSessionId: string, report: string
         //   原写法的 try/catch 是死代码、「空 catch」注释与事实不符。落盘失败（返回 false）= 完成汇报
         //   无痕丢失（恢复后不可见），补告警留观测；「不击垮唤醒编排」的容错语义保持。
         const ok = await appendMessage({ sessionId: parentSessionId, role: "user", content: report } as any);
-        if (!ok) console.warn(`⚠️ [agentWake] 完成汇报直落 transcript 失败（唤醒照常，但本条汇报未落盘、恢复后不可见）：会话=${parentSessionId}`);
+        if (!ok) console.warn(bgToolT().wakeReportTranscriptFail(parentSessionId));
     }
     scheduleWake(parentSessionId);
 };

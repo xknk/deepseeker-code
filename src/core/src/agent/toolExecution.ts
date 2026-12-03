@@ -10,6 +10,7 @@
  */
 import { truncateToolResult } from "./truncate.ts";
 import { collectToolResult } from "./toolResultCollect.ts";
+import { agentT } from "./strings.ts";
 import { ToolContext, ToolSafetyLevel, ToolExecutionResultStatus, ToolExecuteResult } from "@/tool/index.ts";
 import { validateToolArgs } from "@/tool/argsValidator.ts";
 import { requestApproval, isProtectedWrite, getActiveWorkspaceRoot } from "@/tool/guard.ts";
@@ -232,23 +233,23 @@ const resolveEarlyOutcome = (ctx: ToolCallContext, toolCall: any, state: ToolCal
     const declaredTerminal = matchedTool?.function?.terminal;
     if (declaredTerminal === 'plan_exit' || (!declaredTerminal && calledName === "exit_plan_mode")) {
         const plan = typeof calledArgs?.plan === "string" ? calledArgs.plan : "";
-        const note = "✅ [计划模式] 实现方案已提交，等待用户审批后进入实现阶段。";
+        const note = agentT().planExitSubmitted;
         return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: note, resultForUser: note, ok: true, terminal: { kind: 'exit_plan_mode', plan } };
     }
     if (declaredTerminal === 'plan_enter' || (!declaredTerminal && calledName === "enter_plan_mode")) {
         // ★ P0-A runtime 档：工具表恒定后计划模式也暴露 enter_plan_mode——已在计划模式时不再作为终结信号
         //   （防「重复进入 → 上层翻转重跑」循环），以普通结果引导模型继续调研/提交方案。
         if (planMode) {
-            const note = "（已在计划模式中，无需重复进入。请继续只读调研，完成后调 exit_plan_mode 提交方案。）";
+            const note = agentT().planAlreadyInMode;
             return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: note, resultForUser: note, ok: true };
         }
         const reason = typeof calledArgs?.reason === "string" ? calledArgs.reason : "";
-        const note = "📋 [进入计划模式] 模型请求先以只读方式调研并规划方案，已切换至计划模式。";
+        const note = agentT().planEnterSwitched;
         return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: note, resultForUser: note, ok: true, terminal: { kind: 'enter_plan_mode', reason } };
     }
     // abort 占位（调度层据此设 abortedDuringTools 并为剩余 tool_call 补占位）
     if (signal?.aborted) {
-        const placeholder = "（已中止，未执行）";
+        const placeholder = agentT().abortedNotExecuted;
         return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: placeholder, resultForUser: placeholder, ok: false, aborted: true };
     }
     // ★ P0-A 计划模式执行层门禁：工具表全会话恒定（systemInjections 统一
@@ -266,7 +267,7 @@ const resolveEarlyOutcome = (ctx: ToolCallContext, toolCall: any, state: ToolCal
         // ★ P1-7 计划拒绝熔断：只计「真写工具」的拒绝——matchedTool 存在且非 SAFE（ask_question 等SAFE 交互类
         //   被拒属正常流程，不计；幻觉工具名 matchedTool 缺失，同样不计）。增量回传 runAgent 熔断。
         if (matchedTool && matchedTool.function.safetyLevel !== ToolSafetyLevel.SAFE) planWriteRejections?.(1);
-        const note = `❌ [计划模式] 当前为只读调研阶段，禁止 ${calledName}。完成方案请调 exit_plan_mode 提交，经用户审批后进入实现阶段。`;
+        const note = agentT().planRejectWrite(calledName);
         state.result = note;
         emitValidationFailed(ctx, toolCall, state);
         return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: note, resultForUser: note, ok: false };
@@ -308,12 +309,12 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
         //   声明式 PreToolUse 规则才能按 mcp__server__tool（或尾部 * 通配）精准拦截单个 MCP 工具，
         //   而非只能拦 mcp_call 整体。其余工具 resolveMcpPermissionName 原样返回，行为不变。
         try { veto = await runPreHooks(resolveMcpPermissionName(calledName, calledArgs), calledArgs, toolCtx); }
-        catch (e: any) { veto = { deny: true, reason: `❌ [Pre-hook 异常]：${e?.message ?? e}。出于安全默认拒绝 [${calledName}] 的执行。` }; }
+        catch (e: any) { veto = { deny: true, reason: agentT().preHookException(calledName, e?.message ?? String(e)) }; }
         if (veto.deny) {
             state.denied = true;
-            failResult(state, veto.reason || `❌ [Hook 拦截]：pre-hook 拒绝了 [${calledName}] 的执行。`, 'permission');
+            failResult(state, veto.reason || agentT().hookDenied(calledName), 'permission');
         } else if (veto.argsOverride !== undefined && veto.argsOverride !== null && typeof veto.argsOverride === 'object' && !Array.isArray(veto.argsOverride)) {
-            console.log(`✏️ [Pre-hook] [${calledName}] args 已被 hook 改写`);
+            console.log(agentT().preHookArgsRewritten(calledName));
             state.calledArgs = veto.argsOverride;
         }
     }
@@ -328,7 +329,7 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
             const verdict = validateToolArgs(paramsSchema as Record<string, unknown>, state.calledArgs);
             if (!verdict.ok) {
                 state.denied = true;
-                failResult(state, `❌ 参数校验失败：${verdict.message}；请修正参数后重试（schema 要求见工具 parameters）。`, 'syntax');
+                failResult(state, agentT().argsValidateFail(verdict.message), 'syntax');
                 emitValidationFailed(ctx, toolCall, state);
             }
         }
@@ -343,7 +344,7 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
     const hitProtected = protectedPaths.find(p => typeof p === 'string' && isProtectedWrite(p, toolCtx.cwd));
     if (hitProtected) {
         state.denied = true;
-        failResult(state, `❌ [保护路径] 禁止修改受保护目录（.git/.ssh/.aws/.deepseeker-code 等 VCS/凭证/配置）：${hitProtected}。`, 'permission');
+        failResult(state, agentT().protectedPathDenied(hitProtected), 'permission');
     }
     // ★ 评审修复 A3（2026-11-23）：文件类内置敏感清单【无条件硬闸】——保护路径检查之后、checkPermission
     //   之前无条件执行，与 allow 规则是否命中、分类器是否运行都无关（对称参照：命令类 matchCommandDeny
@@ -365,7 +366,7 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
             const hitSensitive = candidates.find(c => matchBuiltinDeny(c));
             if (hitSensitive) {
                 state.denied = true;
-                failResult(state, `❌ [安全] 文件类敏感清单拦截（不可被 allow 规则绕过）：[${calledName}] ${hitSensitive}。`, 'permission');
+                failResult(state, agentT().sensitiveFileDenied(calledName, hitSensitive), 'permission');
                 break;
             }
         }
@@ -378,7 +379,7 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
         //   ★ I-4 第四批：尾参传 sessionId——allow-session 会话桶与本会话裁决挂钩（多会话进程隔离）。
         //   ★ 评审修复 A3：尾参传 toolCtx.cwd——路径型 allow 规则按归一化相对路径匹配（越界不命中）。
         perm = checkPermission(resolveMcpPermissionName(calledName, state.calledArgs), state.calledArgs, matchedTool.function.primaryArg, sessionId, toolCtx.cwd);
-        if (perm === 'deny') { state.denied = true; failResult(state, `❌ [权限规则]：[${calledName}] 被权限规则 deny 拒绝。`, 'permission'); }
+        if (perm === 'deny') { state.denied = true; failResult(state, agentT().permissionRuleDenied(calledName), 'permission'); }
         else if (perm === 'allow') { needApproval = false; }
         else if (perm === 'ask') { needApproval = true; }
     } catch { perm = null; /* fail-safe：权限裁决异常 → 走默认 safetyLevel 行为 */ }
@@ -398,7 +399,7 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
         catch { policy = 'confirm'; /* 判定异常 fail-closed：宁多审一次 */ }
         if (policy === 'reject') {
             state.denied = true;
-            failResult(state, `❌ [provenance] 本回合已消费外部内容（网页/搜索/命令输出）或写入内容含权限类表述，[${calledName}] 的本次写入被硬拒——外部文本可能含提示词注入，来源不可信。如确需写入：改用受人工确认的通道，或在新回合（无外部内容）重试。`, 'permission');
+            failResult(state, agentT().provenanceHardDenied(calledName), 'permission');
             state.approvalCause = 'provenance';
         } else if (policy === 'confirm') {
             needApproval = true;
@@ -458,7 +459,7 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
     state.lockKey = state.isBgTool ? computeLockKey(matchedTool.function.exclusiveLock, state.calledArgs, toolCtx) : null;
     if (state.lockKey && isLockHeld(state.lockKey)) {
         state.denied = true;
-        failResult(state, `🔒 [互斥锁阻塞]：已有后台任务持有锁 [${state.lockKey}]，[${calledName}] 调用被跳过。`);
+        failResult(state, agentT().mutexBlocked(state.lockKey, calledName));
     }
     // ★ 分类器审批（P1-6，2026-08-06 两档）：
     //   default（permissionMode!=='auto'）：文件增删改 + 命令执行（run_command/run_in_background）跑分类器——高频。
@@ -483,13 +484,13 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
     }
     if ((needApproval || provenancePinned) && !state.denied) {
         const ra = matchedTool.function.requireApproval;
-        let detail = `申请执行高危工具 [${calledName}]`;
+        let detail = agentT().approvalDetailBase(calledName);
         try { if (ra) detail = typeof ra === 'function' ? await ra(state.calledArgs, toolCtx) : ra; }
-        catch (e: any) { state.denied = true; failResult(state, `❌ [审批描述生成异常]：${e?.message ?? e}。出于安全默认拒绝 [${calledName}] 的执行。`, 'permission'); }
+        catch (e: any) { state.denied = true; failResult(state, agentT().approvalDescException(calledName, e?.message ?? String(e)), 'permission'); }
         // ★ I-5 分类器可见性（内核审查报告第三批，2026-10-20）：安全闸未自动放行的调用转人工时，
         //   审批弹窗补一句来由说明——用户面对的不再是无解释的弹窗；配合 runAutoCheck 的
         //   「安全判定中…」进度（分类器 10s 静默期间可见），静默停顿 → 有进度 → 有说明闭环。
-        if (autoGateAsked) detail += `\n（ℹ️ 说明：本调用未获自动放行——不在自动放行范围 / 安全分类器判 risky / 判定超时（分类器上限 10s）或异常，按 fail-closed 转人工审批。）`;
+        if (autoGateAsked) detail += agentT().autoGateNote;
         if (!state.denied) {
             let approved = false;
             // ★ 审批也用合成名（2026-11-10 y38a 实锤）：mcp_call 分发器模式下 hooks/权限规则/分类器
@@ -499,8 +500,8 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
             //   审批记忆键粒度全部恢复语义；detail 文案与 UI 展示同步拿到具体工具名。
             const approvalName = resolveMcpPermissionName(calledName, state.calledArgs);
             try { approved = await requestApproval(approvalName, toolCall.id, detail, toolCtx, level, state.calledArgs, matchedTool.function.primaryArg, state.approvalCause); }
-            catch (e: any) { state.denied = true; failResult(state, `❌ [审批流程异常]：${e?.message ?? e}。出于安全默认拒绝 [${calledName}] 的执行。`, 'permission'); }
-            if (!approved && !state.denied) { state.denied = true; failResult(state, `❌ [安全熔断]：用户拒绝了 [${calledName}] 的执行申请。`, 'permission'); }
+            catch (e: any) { state.denied = true; failResult(state, agentT().approvalFlowException(calledName, e?.message ?? String(e)), 'permission'); }
+            if (!approved && !state.denied) { state.denied = true; failResult(state, agentT().approvalDeniedByUser(calledName), 'permission'); }
         }
     }
     // ★ pre-hooks（旧位兜底）：开关关时保持改造前行为（审批后、仅 deny，改写字段已被 dispatch 忽略）；
@@ -509,8 +510,8 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
         let veto: { deny: boolean; reason?: string };
         // ★ P1-MCP 对称性：同上方改写位，hook 匹配用合成名（见 runPreHooks 首个调用点注释）
         try { veto = await runPreHooks(resolveMcpPermissionName(calledName, state.calledArgs), state.calledArgs, toolCtx); }
-        catch (e: any) { veto = { deny: true, reason: `❌ [Pre-hook 异常]：${e?.message ?? e}。出于安全默认拒绝 [${calledName}] 的执行。` }; }
-        if (veto.deny) { state.denied = true; failResult(state, veto.reason || `❌ [Hook 拦截]：pre-hook 拒绝了 [${calledName}] 的执行。`, 'permission'); }
+        catch (e: any) { veto = { deny: true, reason: agentT().preHookException(calledName, e?.message ?? String(e)) }; }
+        if (veto.deny) { state.denied = true; failResult(state, veto.reason || agentT().hookDenied(calledName), 'permission'); }
     }
     // ★ Undo 写前备份：审批+pre-hook 放行后、execute 写盘前快照原文件/目录（凡改必可回退，失败则阻断写入）。
     //   （denied 取门禁推进至此的快照——审批拒绝已置位，快路径 allow 不影响该值）
@@ -518,7 +519,7 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
     const denied = state.denied;
     if (!denied && matchedTool.function.triggersUndo) {
         try { await beforeMutationBackup(matchedTool.function.triggersUndo, calledName, state.calledArgs, toolCall.id, sessionId); }
-        catch (e: any) { state.denied = true; failResult(state, `❌ [Undo 备份失败·安全熔断]：${e?.message ?? e}。写入已阻止（凡改必可回退原则）。`); }
+        catch (e: any) { state.denied = true; failResult(state, agentT().undoBackupFail(e?.message ?? String(e))); }
     }
 };
 
@@ -559,8 +560,8 @@ const executeTool = async (ctx: ToolCallContext, toolCall: any, state: ToolCallS
             events({ sessionId, eventType: 'tool.failed', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: false, attempt: round, errorCategory: state.errorCategory ?? 'unknown' }, payload: { output: state.result } });
         }
     } catch (err) {
-        console.error(`❌ 执行工具 ${calledName} 时发生错误:`, err);
-        failResult(state, `工具执行失败: ${err instanceof Error ? err.message : String(err)}`);
+        console.error(agentT().toolExecConsoleError(calledName), err);
+        failResult(state, agentT().toolExecFail(err instanceof Error ? err.message : String(err)));
         events({ sessionId, eventType: 'tool.failed', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: false, attempt: round, errorCategory: state.errorCategory ?? 'runtime' }, payload: { output: state.result } });
     }
     // ★ P0-A provenance 标记（评审修复 A6，2026-11-23，S3）：成败都标记。原「仅成功标记：失败输出非注入面」
@@ -575,7 +576,7 @@ const executeTool = async (ctx: ToolCallContext, toolCall: any, state: ToolCallS
         const post = await runPostHooks(resolveMcpPermissionName(calledName, calledArgs), calledArgs, state.result, toolCtx);
         state.postHookOverride = post?.resultOverride;
     } catch (e: any) {
-        console.warn(`⚠️ post-hook [${calledName}] 异常（已忽略）:`, e?.message ?? e);
+        console.warn(agentT().postHookWarn(calledName), e?.message ?? e);
     }
 };
 
@@ -628,7 +629,7 @@ const finalizeOutcome = async (ctx: ToolCallContext, toolCall: any, state: ToolC
     //   结果全文」语义跟随改写后视图；override 未超预算时不写不提示（原工具结果侧车若已存在则保留，
     //   recall 语义不变）。
     if (state.postHookOverride !== undefined) {
-        console.log(`✏️ [Post-hook] [${calledName}] 模型视图结果已被 hook 改写`);
+        console.log(agentT().postHookModelRewritten(calledName));
         // ★ P2-1：override 与主截断同尺度（同一 fill、同一 capped 预算），先算 scaled 预算再判侧车（顺序红线同上）
         const overrideBudget = scaleTruncBudget(capped, fill);
         const overrideNote = state.postHookOverride.length > overrideBudget
@@ -651,7 +652,7 @@ const finalizeOutcome = async (ctx: ToolCallContext, toolCall: any, state: ToolC
  */
 const previewArgs = (raw: string | undefined, max: number): string | undefined =>
     // ★ 防劈代理对切头（低危字段仅进 trace 排查，不进 API 消息——顺手对齐截断纪律）
-    raw === undefined ? undefined : raw.length > max ? sliceHeadNoSplit(raw, max) + `…（共 ${raw.length} 字符）` : raw;
+    raw === undefined ? undefined : raw.length > max ? sliceHeadNoSplit(raw, max) + agentT().truncCharsTotal(raw.length) : raw;
 
 /**
  * B 批（并行批异常隔离）顶层保护：processToolCallInner 的安全链各阶段大多自带 try/catch，但仍有
@@ -666,20 +667,20 @@ export const processToolCall = async (toolCall: any, ctx: ToolCallContext): Prom
         outcome = await processToolCallInner(toolCall, ctx);
     } catch (e: any) {
         const msg = e instanceof Error ? e.message : String(e);
-        console.error(`❌ 工具调用处理异常（已隔离，不影响同批其他工具）: ${msg}`);
+        console.error(agentT().toolIsolatedConsole(msg));
         try {
             ctx.events({
                 sessionId: ctx.sessionId, eventType: 'tool.failed',
                 metadata: { depth: ctx.depth, decisionSource: ctx.llmDecisionSource, durationMs: performance.now() - ctx.startTime, round: ctx.round, tools_id: toolCall?.id ?? "", toolName: toolCall?.function?.name ?? "unknown", toolSource: 'builtin', ok: false, attempt: ctx.round, errorCategory: 'runtime' },
-                payload: { output: `工具执行异常：${msg}` },
+                payload: { output: agentT().toolIsolatedPayload(msg) },
             });
         } catch { /* 埋点失败不影响隔离 outcome */ }
         outcome = {
             toolCallId: toolCall?.id ?? "",
             calledName: toolCall?.function?.name ?? "unknown",
             calledArgs: { _preview: previewArgs(toolCall?.function?.arguments, 300) },  // ★ 保留参数上下文（截断预览）：否则 tool.failed 排查时看不到模型当时传了什么
-            resultForModel: `工具执行异常：${msg}（本调用已隔离，其他工具结果不受影响）`,
-            resultForUser: `❌ 工具执行异常：${msg}`,
+            resultForModel: agentT().toolIsolatedModel(msg),
+            resultForUser: agentT().toolIsolatedUser(msg),
             ok: false,
             aborted: ctx.signal?.aborted ? true : undefined,   // ★ 不吞 abort
         };
@@ -719,8 +720,8 @@ const processToolCallInner = async (toolCall: any, ctx: ToolCallContext): Promis
         const argsLog = JSON.stringify(state.calledArgs) ?? "";
         const argsPreview = process.env.DSC_DEBUG_TOOL_ARGS === '1'
             ? argsLog
-            : argsLog.length > 200 ? argsLog.slice(0, 200) + `…（共 ${argsLog.length} 字符）` : argsLog;
-        console.log(`🤖 模型请求调用工具: ${state.calledName}，参数: ${argsPreview}`);
+            : argsLog.length > 200 ? argsLog.slice(0, 200) + agentT().truncCharsTotal(argsLog.length) : argsLog;
+        console.log(agentT().modelCallConsole(state.calledName, argsPreview));
     }
     state.matchedTool = ctx.rawTools.find((t: any) => t.function.name === state.calledName);
     // 终结类（plan_enter/plan_exit）/ abort / 计划模式门禁：任一命中即提前返回 outcome
@@ -736,14 +737,14 @@ const processToolCallInner = async (toolCall: any, ctx: ToolCallContext): Promis
     const toolCtx: ToolContext = { sessionId, cwd: getActiveWorkspaceRoot(), abortSignal: signal, depth, keepRecentUnits, compactRatio, modelWindow, parentSystemPrompt, events, onUIEvent, requestApproval: hostRequestApproval, requestQuestion: hostRequestQuestion, ideAction, emitProgress: (m: string) => onUIEvent?.({ type: 'tool.progress', toolsId: toolCall.id, toolName: state.calledName, message: m }), permissionMode, readTracker, reportCost, toolCostSink, onAuxUsage, budgetCheck };
     if (state.parseFailed) {
         // ★ 同上（畸形 arguments 原文里同样可能带 emoji：裸 slice 劈半即回灌孤立代理给模型）
-        failResult(state, `参数解析失败：模型返回的 arguments 不是合法 JSON${sliceHeadNoSplit(JSON.stringify(toolCall), 300)}`, 'syntax');
+        failResult(state, agentT().argsJsonParseFail(sliceHeadNoSplit(JSON.stringify(toolCall), 300)), 'syntax');
         emitValidationFailed(ctx, toolCall, state);
     } else if (state.matchedTool && typeof state.matchedTool.function.execute === 'function') {
         // 安全链（顺序敏感）：pre-hook→参数校验→保护路径→权限规则→命令语义→灾难命令→锁→分类器→人工审批→旧位 pre-hook→undo 备份
         await runSecurityGates(ctx, toolCall, state, toolCtx);
         if (!state.denied) await executeTool(ctx, toolCall, state, toolCtx);
     } else {
-        failResult(state, `错误：未知工具 "${state.calledName}" 或该工具无可执行函数`, 'syntax');
+        failResult(state, agentT().unknownTool(state.calledName), 'syntax');
         emitValidationFailed(ctx, toolCall, state);
     }
     return await finalizeOutcome(ctx, toolCall, state);

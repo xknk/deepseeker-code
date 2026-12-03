@@ -10,6 +10,7 @@ import { toolFailure, CustomTool, ToolSafetyLevel } from "../type.ts";
 import { resolveReadablePath } from "../guard.ts";
 import { assertReadable } from "./fs.ts";
 import { maskSecretsInContent } from "../privacyMask.ts";
+import { documentT } from "./strings/documentStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /** 动态加载 mammoth（CJS interop 兼容 default / namespace 两种导出形态）。 */
 const getMammoth = async (): Promise<any> => {
@@ -48,7 +49,7 @@ export const documentTools: CustomTool[] = [
                     if (readBlock) return readBlock;
 
                     if (!absPath.toLowerCase().endsWith(".docx")) {
-                        return toolFailure(`[格式不支持]：[${args.path}] 不是 .docx。read_docx 仅解析 Word 文档（.doc 老格式请先另存为 .docx）；其它文件用 read_file。`);
+                        return toolFailure(documentT().docxNotSupported(args.path));
                     }
 
                     const start = args.start_char ? Math.max(0, Math.floor(args.start_char)) : 0;
@@ -57,18 +58,18 @@ export const documentTools: CustomTool[] = [
                     const mammoth = await getMammoth();
                     const result = await mammoth.extractRawText({ path: absPath });
                     const full: string = result?.value ?? "";
-                    if (!full.trim()) return `[${args.path}] 文档正文为空（可能是纯图片/扫描页，mammoth 提取不到文字层）。`;
+                    if (!full.trim()) return documentT().docxEmpty(args.path);
 
                     const total = full.length;
                     const slice = full.slice(start, start + maxChars);
                     const lines = [
-                        `[File: ${args.path} | 字符: ${start}-${start + slice.length} / 共 ${total}]`,
+                        documentT().docxHeader(args.path, start, start + slice.length, total),
                         slice,
                     ];
-                    if (start + slice.length < total) lines.push(`\n[... 后面还有 ${total - (start + slice.length)} 字符，可把 start_char 设为 ${start + slice.length} 继续翻页。]`);
+                    if (start + slice.length < total) lines.push(documentT().pagerChars(total - (start + slice.length), start + slice.length));
                     return lines.join("\n");
                 } catch (error: any) {
-                    return toolFailure(`读取 Word 文档失败 [${args.path}]: ${error.message}`);
+                    return toolFailure(documentT().docxReadFail(args.path, error.message));
                 }
             },
         },
@@ -98,7 +99,7 @@ export const documentTools: CustomTool[] = [
                     if (readBlock) return readBlock;
 
                     if (!absPath.toLowerCase().endsWith(".pdf")) {
-                        return toolFailure(`[格式不支持]：[${args.path}] 不是 .pdf。read_pdf 仅解析 PDF 文档；其它文件用 read_file。`);
+                        return toolFailure(documentT().pdfNotSupported(args.path));
                     }
 
                     const start = args.start_char ? Math.max(0, Math.floor(args.start_char)) : 0;
@@ -110,18 +111,18 @@ export const documentTools: CustomTool[] = [
                     const pdf = await unpdf.getDocumentProxy(new Uint8Array(buf));
                     const { text, totalPages } = await unpdf.extractText(pdf, { mergePages: true });
                     const full: string = text ?? "";
-                    if (!full.trim()) return `[${args.path}] PDF 未提取到文字（疑似扫描件/图片型 PDF，无文字层，需 OCR）。总页数：${totalPages}。`;
+                    if (!full.trim()) return documentT().pdfNoText(args.path, totalPages);
 
                     const total = full.length;
                     const slice = full.slice(start, start + maxChars);
                     const lines = [
-                        `[File: ${args.path} | 页数: ${totalPages} | 字符: ${start}-${start + slice.length} / 共 ${total}]`,
+                        documentT().pdfHeader(args.path, totalPages, start, start + slice.length, total),
                         slice,
                     ];
-                    if (start + slice.length < total) lines.push(`\n[... 后面还有 ${total - (start + slice.length)} 字符，可把 start_char 设为 ${start + slice.length} 继续翻页。]`);
+                    if (start + slice.length < total) lines.push(documentT().pagerChars(total - (start + slice.length), start + slice.length));
                     return lines.join("\n");
                 } catch (error: any) {
-                    return toolFailure(`读取 PDF 失败 [${args.path}]: ${error.message}`);
+                    return toolFailure(documentT().pdfReadFail(args.path, error.message));
                 }
             },
         },

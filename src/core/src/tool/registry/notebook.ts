@@ -14,6 +14,7 @@ import { toolFailure, CustomTool, ToolSafetyLevel } from "../type.ts";
 import { resolveSafePath, assertWithinWorkspace } from "../guard.ts";
 import { makeTmpPath } from "./fs.ts";
 import { renameWithRetry } from "@/common/fsRetry.ts";
+import { notebookT } from "./strings/notebookStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 export type NotebookEditMode = "replace" | "insert" | "delete";
 export type NotebookCellType = "code" | "markdown" | "raw";
@@ -59,14 +60,14 @@ export const applyNotebookEdit = (nb: any, op: NotebookEditOp): string => {
     else if (hasIdx) idx = op.cell_index! < 0 || op.cell_index! >= cells.length ? -1 : op.cell_index!;
 
     if (op.edit_mode === "delete") {
-        if (idx < 0) throw new Error(hasId ? `未找到 cell_id="${op.cell_id}"` : "delete 需 cell_id 或有效 cell_index");
+        if (idx < 0) throw new Error(hasId ? notebookT().cellNotFound(String(op.cell_id)) : notebookT().deleteNeedLocator);
         const removed = cells[idx];
         cells.splice(idx, 1);
-        return `已删除 cell @${idx}（${removed.cell_type}）`;
+        return notebookT().deletedCell(idx, removed.cell_type);
     }
 
     if (op.edit_mode === "insert") {
-        if (op.new_source === undefined || op.new_source === null) throw new Error("insert 需 new_source");
+        if (op.new_source === undefined || op.new_source === null) throw new Error(notebookT().insertNeedSource);
         const cellType = op.cell_type ?? "code";
         const cell = makeCell(cellType, op.new_source);
         if (idx < 0) {
@@ -75,11 +76,11 @@ export const applyNotebookEdit = (nb: any, op: NotebookEditOp): string => {
         } else {
             cells.splice(idx, 0, cell);  // 插在目标 cell 之前
         }
-        return `已插入 ${cellType} cell @${idx}`;
+        return notebookT().insertedCell(cellType, idx);
     }
 
     // replace
-    if (idx < 0) throw new Error(hasId ? `未找到 cell_id="${op.cell_id}"` : "replace 需 cell_id 或有效 cell_index");
+    if (idx < 0) throw new Error(hasId ? notebookT().cellNotFound(String(op.cell_id)) : notebookT().replaceNeedLocator);
     const cell = cells[idx];
     if (op.new_source !== undefined && op.new_source !== null) {
         cell.source = encodeSource(op.new_source, Array.isArray(cell.source));
@@ -95,9 +96,9 @@ export const applyNotebookEdit = (nb: any, op: NotebookEditOp): string => {
             delete cell.execution_count;
             delete cell.outputs;
         }
-        return `已替换 cell @${idx} 内容并转类型 ${oldType}→${op.cell_type}`;
+        return notebookT().replacedWithType(idx, oldType, String(op.cell_type));
     }
-    return `已替换 cell @${idx} 内容（${cell.cell_type}）`;
+    return notebookT().replacedCell(idx, cell.cell_type);
 };
 
 export const notebookTools: CustomTool[] = [
@@ -123,24 +124,32 @@ export const notebookTools: CustomTool[] = [
             },
             safetyLevel: ToolSafetyLevel.MUTATION,
             isSync: true,
-            requireApproval: (args: any) =>
-                `⚠️【Notebook 编辑审批】\n文件：${args?.path}\n模式：${args?.edit_mode ?? "replace"}${args?.cell_id ? ` / cell_id=${args.cell_id}` : args?.cell_index !== undefined ? ` / cell_index=${args.cell_index}` : ""}${args?.cell_type ? ` / 类型=${args.cell_type}` : ""}${args?.new_source !== undefined ? `\n新内容：\n${String(args.new_source).slice(0, 500)}` : ""}`,
+            requireApproval: (args: any) => {
+                const t = notebookT();
+                return t.approvalNotebook(
+                    args?.path,
+                    args?.edit_mode ?? "replace",
+                    args?.cell_id ? t.locatorCellId(String(args.cell_id)) : args?.cell_index !== undefined ? t.locatorCellIndex(args.cell_index) : "",
+                    args?.cell_type ? t.locatorType(String(args.cell_type)) : "",
+                    args?.new_source !== undefined ? t.sourcePreview(String(args.new_source).slice(0, 500)) : "",
+                );
+            },
             async execute(args: any) {
                 const relPath = args?.path;
-                if (typeof relPath !== "string" || !relPath.trim()) return toolFailure("[notebook_edit] 缺少参数 path。");
-                if (!relPath.toLowerCase().endsWith(".ipynb")) return toolFailure(`[notebook_edit] 仅支持 .ipynb 文件：${relPath}`);
+                if (typeof relPath !== "string" || !relPath.trim()) return toolFailure(notebookT().missingPath);
+                if (!relPath.toLowerCase().endsWith(".ipynb")) return toolFailure(notebookT().notIpynb(relPath));
                 const edit_mode = (args?.edit_mode === "insert" || args?.edit_mode === "delete") ? args.edit_mode : "replace";
                 let absPath;
                 try { absPath = resolveSafePath(relPath); }
-                catch (e: any) { return toolFailure(`[notebook_edit] 路径解析失败：${e?.message ?? e}`); }
+                catch (e: any) { return toolFailure(notebookT().resolveFail(e?.message ?? String(e))); }
 
                 let raw: string;
                 try { raw = await fs.readFile(absPath, "utf-8"); }
-                catch (e: any) { return toolFailure(`[notebook_edit] 读取失败：${e?.message ?? e}`); }
+                catch (e: any) { return toolFailure(notebookT().readFail(e?.message ?? String(e))); }
                 let nb: any;
                 try { nb = JSON.parse(raw); }
-                catch (e: any) { return toolFailure(`[notebook_edit] JSON 解析失败（非合法 .ipynb）：${e?.message ?? e}`); }
-                if (!nb || !Array.isArray(nb.cells)) return toolFailure("[notebook_edit] 非合法 notebook（缺 cells 数组）。");
+                catch (e: any) { return toolFailure(notebookT().jsonParseFail(e?.message ?? String(e))); }
+                if (!nb || !Array.isArray(nb.cells)) return toolFailure(notebookT().invalidNotebook);
 
                 let summary: string;
                 try {
@@ -154,7 +163,7 @@ export const notebookTools: CustomTool[] = [
                 } catch (e: any) { return toolFailure(`[notebook_edit] ${e?.message ?? e}`); }
 
                 try { assertWithinWorkspace(absPath); }
-                catch (e: any) { return toolFailure(`[notebook_edit] 二次围栏复检失败：${e?.message ?? e}`); }
+                catch (e: any) { return toolFailure(notebookT().refenceCheckFail(e?.message ?? String(e))); }
 
                 // 原子写（tmp + rename，与 write_file 同款；EPERM 瞬时锁重试）
                 const tmpPath = makeTmpPath(absPath);
@@ -163,7 +172,7 @@ export const notebookTools: CustomTool[] = [
                     await renameWithRetry(tmpPath, absPath);
                 } catch (e: any) {
                     await fs.unlink(tmpPath).catch(() => { /* ignore */ });
-                    return toolFailure(`[notebook_edit] 写入失败：${e?.message ?? e}`);
+                    return toolFailure(notebookT().writeFail(e?.message ?? String(e)));
                 }
                 return `✅ [notebook_edit] ${summary}（${relPath}）`;
             },

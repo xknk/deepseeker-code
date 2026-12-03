@@ -41,36 +41,17 @@ const FAILURE_RE = /失败|无法|不存在|不支持|拒绝|越界|非法|缺�
  * 先问自己它是不是真的失败：是 → 用 toolFailure()；不是 → 说明它为何不带 ❌。
  */
 const ALLOWLIST = new Set([
-    // verifyResult.summary：执行层按结构化 status 判失败并注入「【系统判定」前缀（#8b），此处非裸文案
-    //（行号含 #8a 声明插入的偏移；75→80 为 P1-6 argKind/subagentAllowed/batchAllowed 三声明插入的偏移；
-    //  80→82：P0-A externalContent 声明 + 注释（+2 行）——2026-11-19；
-    //  82→86：评审修复卡 4 scrubCommandEnvEx 提示行块（+4 行）——2026-11-24）
-    "command.ts:86",
-    // 用户主动中止 ≠ 工具失败（⏹️ 通知；ok 语义刻意维持现状，勿顺手改成 ❌）
-    //（http.ts:123→142→149→150：wait_http_ready 入列与注释扩写顶到 142；196 为同语义新增中止分支；
-    //  A3 审批降噪给 http_request 加 primaryArg/autoApproval 声明（+7 行）后顶到 149/203——2026-11-09；
-    //  149/203→150/204：防劈代理对导入行（surrogateGuard 同批，+1 行）——2026-11-13；
-    //  204→207：评审修复 A5 给 wait_http_ready 加 planAllowed:false 声明 + 注释（+3 行）——2026-11-23）
-    //（web.ts 三个中止行：681=fetch deepseek 后端、753=fetch local 后端、805=search——2026-10-19 DeepSeek
-    //  Search/Fetch 后端接入 + 0 命中误用签名分支把 local 分支顶下移；
-    //  681/753/805→682/754/806：防劈代理对导入行（+1 行）——2026-11-13；
-    //  682/754/806→683/755/808：P0-A externalContent 声明（fetch/search 各 +1 行，806 在两行后=+2）——2026-11-19）
-    "http.ts:150", "http.ts:207", "web.ts:683", "web.ts:755", "web.ts:808",
     // recall 检索成功后的 staleness 标注（⚠️ 文件已变动提示，属信息性附注非工具失败）
     //（63→64：P1-C touchArchiveIndexOnQuery 导入行（+1 行）——2026-11-19；
     //  64→65：评审修复 B4 防劈代理对导入行（+1 行）——2026-11-23）
     "recall.ts:65",
-    // rg 退出码 1 = 检索成功但无匹配：正常空结果（带 ❌ 会诱导模型当成错误重试）
-    //（114/124→115/125：评审修复卡 4 maskSecretsInContent 迁 privacyMask + 注释扩行（+1 行）——2026-11-24）
-    "search.ts:115", "search.ts:125",
-    // 非文本内容类型按设计确定性跳过并引导换路（重试无益，非失败）
-    //（723→724：防劈代理对导入行（+1 行）——2026-11-13；724→725：P0-A externalContent（+1 行）——2026-11-19）
-    "web.ts:725",
-    // 工作流聚合报告内的步骤级中止标注（该步未执行，非工具调用失败）
-    //（192/209 → 206/223：2026-11 子代理异步化重写编排段（isSync:false + 完成回调）把两处中止分支顶下移；
-    //  206/223 → 209/226：评审修复 A5 给 run_workflow 加 planAllowed:false 声明 + 注释（+3 行）——2026-11-23；
-    //  209/226 → 236/253：评审修复卡 2 runStepIsolated 产物保全块（补丁/提交/保留分支，+27 行）——2026-11-24）
-    "workflow.ts:236", "workflow.ts:253",
+    //（#15 屏显串双语化，2026-12-03：以下 12 条历史白名单条目 conscious 移除——
+    //  command.ts:86（verifyResult.summary，86→87 且已词表化 commandT().missingExitSentinel）
+    //  + 它们守的「用户中止/空结果通知 ≠ 失败」现场原文已整体迁入双语词表
+    //  （commandStrings.aborted / httpStrings.httpAborted+waitAborted / webStrings.fetchAborted+
+    //   searchAborted+unsupportedType / searchStrings 无匹配 / workflowStrings 步骤中止标注），
+    //  语义逐字保留、本测试的中文关键词网不再看见它们；其语义守卫移交 tests/i18n-core-tables.test.ts
+    //  （zh/en 键集一致 + en 纯度）。将来这些串若新增裸中文变体，本网照常会抓。）
 ]);
 
 /** 取表达式的静态文本前缀（模板取 head；toolFailure/asToolFailure 及其 .content 取值视作已带 ❌ 前缀；动态返回 null） */

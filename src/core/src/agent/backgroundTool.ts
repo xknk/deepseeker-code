@@ -14,6 +14,7 @@
 import { acquireLock, releaseLock } from "@/tool/lockManager.ts";
 import { appConfig } from "@/config/index.ts";
 import { toolFailure, ToolExecuteResult } from "@/tool/type.ts";
+import { bgToolT } from "./bgToolStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /** 把首个 yield 值归一化为结构化结果（#8b）：string → success；{content,status} 合法形态
  *  （如 toolFailure 出品的启动失败）原样透传；其余 String() 兜底视为 success。 */
@@ -60,15 +61,15 @@ export async function runBackgroundTool(
     // 1. 抢锁（失败则不启动后台，generator 主动关闭防资源泄漏）
     if (lockKey && !acquireLock(lockKey)) {
         // generator 未被消费，主动关闭避免资源泄漏（未启动的 generator 关闭不应抛错，抛错属异常信号）
-        try { await gen.return(undefined as any); } catch (e) { console.warn('⚠️ 关闭未消费的后台 generator 失败:', e instanceof Error ? e.message : e); }
+        try { await gen.return(undefined as any); } catch (e) { console.warn(bgToolT().bgGeneratorCloseFail(e instanceof Error ? e.message : String(e))); }
         // ★ #8b：锁占用=结构化失败（原 🔒 前缀靠 FAILED_PREFIXES 嗅探判失败，已退役；文案不变）
-        return { content: `🔒 [互斥锁阻塞]：锁 [${lockKey}] 已被占用，[${toolName}] 未启动。`, status: 'failed', errorCategory: 'runtime' };
+        return { content: bgToolT().bgMutexBlocked(lockKey, toolName), status: 'failed', errorCategory: 'runtime' };
     }
 
     // ★ abort 已发生：直接收尾，不启动后台（避免脱离中止控制的任务继续占用资源/锁）
     if (signal?.aborted) {
         await finalize();
-        return toolFailure(`[已中止]：[${toolName}] 后台任务未启动（用户已中断）。`);
+        return toolFailure(bgToolT().bgAbortedNotStarted(toolName));
     }
     if (signal) signal.addEventListener("abort", onAbort, { once: true });
 
@@ -78,11 +79,11 @@ export async function runBackgroundTool(
         first = await gen.next();
     } catch (e: any) {
         await finalize();
-        return toolFailure(`[后台启动失败]：${e?.message ?? e}`);
+        return toolFailure(bgToolT().bgStartFail(e?.message ?? String(e)));
     }
 
     const immediate: ToolExecuteResult = first.done
-        ? { content: "(后台任务未产出即时结果，已直接结束)", status: 'success' }
+        ? { content: bgToolT().bgNoImmediateResult, status: 'success' }
         : normalizeYield(first.value);
 
     // 若 generator 已立即结束（无后台部分），直接收尾
@@ -94,7 +95,7 @@ export async function runBackgroundTool(
     // ★ 兜底超时：generator 卡死且无人 abort 时，强制 finalize 释放锁，防同 key 后台任务永久阻塞。
     //   abort 仍是主取消通道，此定时器仅作最后防线；默认 30min（appConfig.MAX_BACKGROUND_TOOL_MS）远超合理后台任务时长。
     bgTimer = setTimeout(() => {
-        console.warn(`⏰ [后台任务 ${toolName}] 超过兜底上限 ${appConfig.MAX_BACKGROUND_TOOL_MS}ms 未结束，强制释放锁 ${lockKey ?? "(无)"}`);
+        console.warn(bgToolT().bgTimeoutWarn(toolName, appConfig.MAX_BACKGROUND_TOOL_MS, lockKey ?? bgToolT().bgNoLock));
         aborted = true;
         void finalize();
     }, appConfig.MAX_BACKGROUND_TOOL_MS);
@@ -107,9 +108,9 @@ export async function runBackgroundTool(
                 if (r.done) break;
                 // 后续 yield 不进入模型上下文（仅作为后台存活期间的产出，如流式日志）
             }
-            console.log(`🔓 [后台任务 ${toolName}] ${aborted ? "已中止" : "正常结束"}，锁 ${lockKey ?? "(无)"} 已释放`);
+            console.log(bgToolT().bgFinishedLog(toolName, aborted ? bgToolT().bgFinishedAborted : bgToolT().bgFinishedNormal, lockKey ?? bgToolT().bgNoLock));
         } catch (e: any) {
-            console.warn(`⚠️ [后台任务 ${toolName}] 异常退出（锁已释放）: ${e?.message ?? e}`);
+            console.warn(bgToolT().bgErrorWarn(toolName, e?.message ?? String(e)));
         } finally {
             await finalize();
         }

@@ -12,6 +12,7 @@
  *  - 深度 / manifest / 崩溃 / 中止 / 外层异常均以 ok:false + 错误串表达，调用方据此决定如何呈现与聚合。
  */
 import { runAgent } from "@/agent/runAgent.ts";
+import { agentT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 import { resolveModelWindow } from "@/config/index.ts";
 import { buildContextMessages } from "@/session/content.ts";
 import { appendMessage, readTranscriptLines } from "@/session/transcript.ts";
@@ -179,24 +180,24 @@ export const prepareSubagent = async (
 
     // ★ 深度熔断：达到 MAX_AGENT_DEPTH 禁止继续向下嵌套（与原 spawn_agent 一致）
     if (ctx.depth >= MAX_AGENT_DEPTH) {
-        return { ok: false, error: failText(`[安全熔断]：已达到最大 Agent 嵌套深度（${MAX_AGENT_DEPTH}层）。禁止继续无限向下嵌套，请父层级 Agent 自行消化当前任务。`) };
+        return { ok: false, error: failText(agentT().subDepthFuseFail(MAX_AGENT_DEPTH)) };
     }
 
     // ★ 续跑前置校验（形态 / 归属 / 并发 / 存在性），全部通过才允许复用既有子会话；任一失败即拒，不静默降级为新建
     if (resuming) {
         const target = resumeSessionId!;
         if (!target.includes("__sub__")) {
-            return { ok: false, error: failText(`[续跑失败]：${target} 不是子 Agent 会话 ID（应形如 <会话>__sub__<uuid>，来自此前 spawn_agent 返回的 agent_id）。`) };
+            return { ok: false, error: failText(agentT().subResumeBadId(target)) };
         }
         if (!ownerCanApprove(target, ctx.sessionId)) {
-            return { ok: false, error: failText(`[续跑失败]：子会话 ${target} 不属于当前会话（及其 fork 血缘），禁止跨会话复活。请核对 agent_id 或改用新建派生。`) };
+            return { ok: false, error: failText(agentT().subResumeCrossSession(target)) };
         }
         if (activeSubagents.has(target)) {
-            return { ok: false, error: failText(`[续跑失败]：子 Agent ${target} 正在执行中，禁止并发续跑同一子会话（会交叉写坏转录）。请等待其完成后再试。`) };
+            return { ok: false, error: failText(agentT().subResumeConcurrent(target)) };
         }
         const existing = await readTranscriptLines(target);
         if (existing.length === 0) {
-            return { ok: false, error: failText(`[续跑失败]：子会话 ${target} 的转录不存在或为空，无法续跑。请改用新建派生。`) };
+            return { ok: false, error: failText(agentT().subResumeNoTranscript(target)) };
         }
     }
 
@@ -206,7 +207,7 @@ export const prepareSubagent = async (
     // ★ 声明式子 Agent：name 显式给出 → 按 manifest 声明加载；未命中 → 显式报错（不静默回退）
     const manifest = name ? getAgent(name) : undefined;
     if (name && !manifest) {
-        return { ok: false, error: failText(`[派生失败]：未找到声明式子 Agent "${name}"。请核对系统提示词中【可用子 Agent 目录】的名称拼写。`) };
+        return { ok: false, error: failText(agentT().subDeriveNameNotFound(name)) };
     }
 
     // ★ 子系统词：声明式 agent 用其 manifest.body；否则用精炼的默认模板（防上下文轰炸）。
@@ -250,7 +251,7 @@ export const prepareSubagent = async (
     const allTools = getGlobalTools();
     const toolSchemas = filterToolsForSubagent(allTools, manifest);
 
-    console.log(`${resuming ? "🔁 续跑" : "🐣 派生"}子 Agent [深度: ${ctx.depth + 1}/${MAX_AGENT_DEPTH}][${subSessionId}]${manifest ? ` 声明式=${manifest.name}` : ""} 任务: "${task.slice(0, 50)}..."`);
+    console.log(agentT().subSpawnConsole(resuming, ctx.depth + 1, MAX_AGENT_DEPTH, subSessionId, manifest?.name ?? "", task.slice(0, 50) + "..."));
 
     // ★ P1-8 SubagentStart/Stop hook 上下文（prepare 期组装——纯数据；dispatch 在 run 期）
     const startCtx = { sessionId: subSessionId, parentSessionId: ctx.sessionId, task, depth: ctx.depth + 1, name: manifest?.name, cwd: ctx.cwd };
@@ -319,7 +320,7 @@ export const runPreparedSubagent = async (prepared: PreparedSubagent, ctx: ToolC
         try {
             for await (const e of runAgent(subMessages, subOptions)) {
                 if (ctx.abortSignal?.aborted) {
-                    result = { ok: false, output: failText(`[子Agent中断]：执行已被用户主动发起的 AbortSignal 强行熔断。`), sessionId: subSessionId, manifestName: manifest?.name, status: "aborted" };
+                    result = { ok: false, output: failText(agentT().subAborted), sessionId: subSessionId, manifestName: manifest?.name, status: "aborted" };
                     break;
                 }
                 if (e.type === 'final') {
@@ -332,18 +333,18 @@ export const runPreparedSubagent = async (prepared: PreparedSubagent, ctx: ToolC
             if (result === undefined) {
                 // 生成器异常结束未返回 final 文本 → 抓取兜底摘要
                 if (!hasFinalResult || !subResult.trim()) {
-                    subResult = `（未能获取到结构化 final 回报。请检查该子 Session [${subSessionId}] 的执行历史）`;
+                    subResult = agentT().subNoStructuredFinal(subSessionId);
                 }
                 result = { ok: true, output: subResult, sessionId: subSessionId, manifestName: manifest?.name, status: "final" };
             }
         } catch (streamError: any) {
-            result = { ok: false, output: failText(`[子Agent崩溃]：子 Agent 在迭代推理主循环时遭遇底层异常: ${streamError.message}`), sessionId: subSessionId, manifestName: manifest?.name, status: "error" };
+            result = { ok: false, output: failText(agentT().subCrash(streamError.message)), sessionId: subSessionId, manifestName: manifest?.name, status: "error" };
         } finally {
             // ★ P3-7：子 agent 结束（正常/中止/崩溃均走此）→ 通知前端清瞬态进度行
             try { ctx.onUIEvent?.({ type: 'subagent.progress', text: "", done: true, agentKey: subSessionId }); } catch { /* 纯 UX 旁路不击垮收尾 */ }
             // ★ P1-8 SubagentStop：观察事件，best-effort（hook 异常不击垮子 agent）。output 截断防巨量回灌 hook
             if (result) {
-                await dispatch('SubagentStop', { ...startCtx, ok: result.ok, output: result.output.slice(0, 2000) }).catch((e: any) => console.warn(`⚠️ SubagentStop hook 异常（已忽略）: ${e?.message ?? e}`));
+                await dispatch('SubagentStop', { ...startCtx, ok: result.ok, output: result.output.slice(0, 2000) }).catch((e: any) => console.warn(agentT().subStopHookWarn(e?.message ?? String(e))));
             }
         }
         // ★ agentWake（异步化）：完成回调先于在飞释放——notify→pump 同步占 busyRuns，release 才触发
@@ -355,9 +356,9 @@ export const runPreparedSubagent = async (prepared: PreparedSubagent, ctx: ToolC
                 await notifySubagentDone(ctx.sessionId, buildSubagentDoneReport(subSessionId, prepared.taskBrief, { status: result.status, output: result.output }));
             } catch { /* 完成回调失败不影响子 run 交付 */ }
         }
-        return result ?? { ok: false, output: failText(`[派生执行失败]: 未知错误`), sessionId: subSessionId, manifestName: manifest?.name, status: "error" };
+        return result ?? { ok: false, output: failText(agentT().subDeriveFailUnknown), sessionId: subSessionId, manifestName: manifest?.name, status: "error" };
     } catch (error: any) {
-        return { ok: false, output: failText(`[派生执行失败]: ${error.message}`), sessionId: subSessionId, manifestName: manifest?.name, status: "error" };
+        return { ok: false, output: failText(agentT().subDeriveFail(error.message)), sessionId: subSessionId, manifestName: manifest?.name, status: "error" };
     } finally {
         activeSubagents.delete(subSessionId); // 释放并发护栏（正常/中止/崩溃均走此）
         releaseSubagentInFlight(ctx.sessionId, subSessionId); // ★ agentWake：撤在飞归属 + 唤醒 quiescence 等待者

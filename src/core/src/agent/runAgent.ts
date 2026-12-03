@@ -23,6 +23,7 @@ import { msgText } from "@/session/contentParts.ts";
 import { getCalibration, updateCalibration } from "@/session/store.ts";
 import { ensureFitsWindow } from "./truncate.ts";
 import { AgentEvent, RunAgentEvents, RunAgentOptions, WindowCheckInfo } from "./type.ts";
+import { agentT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 import { dispatch } from "@/tool/hooks.ts";
 import { resetExternalContent } from "@/tool/provenance.ts";
 import { ToolCallContext } from "./toolExecution.ts";
@@ -84,7 +85,7 @@ export const wrapRunEvents = (rawEvents: RunAgentEvents, runId: string, agentId:
     return async (base) => {
         try {
             await rawEvents({ ...base, metadata: { ...base.metadata, runId, agentId: base.metadata?.agentId ?? agentId } });
-        } catch (e) { console.warn('⚠️ 埋点失败（不影响推理）:', e instanceof Error ? e.message : e); }
+        } catch (e) { console.warn(agentT().traceEventWarn, e instanceof Error ? e.message : e); }
     };
 };
 
@@ -263,7 +264,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             round++;
             if (round > MAX_AGENT_ROUNDS) {
                 stopReason = 'limit';
-                yield { type: 'final', text: (lastContent || "") + `\n（已达防失控兜底上限 ${MAX_AGENT_ROUNDS} 轮，非任务错误——任务未完成直接回复"继续"即可接续。）` };
+                yield { type: 'final', text: (lastContent || "") + agentT().maxRoundsFinal(MAX_AGENT_ROUNDS) };
                 return;
             }
             // ★ P0-4 前缀稳定性：NUDGE 轮数自评已移至「推理时附加尾部副本」（见下方 inferenceMessages 构造），
@@ -285,7 +286,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                         output: lastContent,
                     }
                 })
-                yield { type: 'final', text: lastContent || "（已中止）" };
+                yield { type: 'final', text: lastContent || agentT().abortedFinal };
                 return;
 
             }
@@ -297,7 +298,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 const snap = ledger.budgetSnapshot()!; // 硬线命中蕴含已武装（depth=0 且 budget>0），必非 null
                 stopReason = 'limit';
                 budgetTruncated = true;
-                yield { type: 'final', text: (lastContent || "") + `\n（💰 预算截断：本 run 已花费 ¥${snap.spent.toFixed(3)} / 预算 ¥${snap.budget.toFixed(3)}。/budget 调整预算后回复"继续"即可接续。）` };
+                yield { type: 'final', text: (lastContent || "") + agentT().budgetTruncateFinal(snap.spent.toFixed(3), snap.budget.toFixed(3)) };
                 return;
             }
             // ★ P1-5 子任务预算熔断消费点（第五轮复核收尾，2026-10-20）：budgetCheck 闭包此前只被链式
@@ -308,7 +309,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             //   也不会被本分支截断）；inheritedBudgetCheck（含主 run 自武装闭包）仍经 toolCallCtx 下传孙代，链路不变。
             if (depth > 0 && options.budgetCheck?.()) {
                 stopReason = 'limit';
-                yield { type: 'final', text: (lastContent || "") + `\n（💰 预算中止：父级预算已耗尽，本子任务在轮边界被熔断收尾，任务未完成。已完成进展如上；请勿重试或继续派生子任务。）` };
+                yield { type: 'final', text: (lastContent || "") + agentT().budgetAbortFinal };
                 return;
             }
             // ★ inbox steering：回合边界认领运行中排队的补充输入。位于防失控上限/中止检查之后、round.start 之前——
@@ -364,7 +365,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 //   "Request was aborted"。此处优先判 signal.aborted 走安静收尾，避免污染错误日志
                 //   + 向用户显示"（Request was aborted）"误导性文案。
                 if (signal?.aborted) {
-                    yield { type: 'final', text: lastContent || "（已中止）" };
+                    yield { type: 'final', text: lastContent || agentT().abortedFinal };
                     return;
                 }
                 const msg = e instanceof Error ? e.message : String(e);
@@ -409,12 +410,12 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             });
             if (infResult.kind === 'aborted') {
                 // partialText 由 streamInference 在仅文本无半截 tool_call 时落盘后带回；异常路径中止则空，回落 lastContent
-                yield { type: 'final', text: infResult.partialText || lastContent || "（已中止）" };
+                yield { type: 'final', text: infResult.partialText || lastContent || agentT().abortedFinal };
                 return;
             }
             if (infResult.kind === 'error') {
                 stopReason = 'error';
-                yield { type: 'final', text: lastContent || "（发生错误）" };
+                yield { type: 'final', text: lastContent || agentT().errorFinal };
                 return;
             }
             // ★ 用本轮真实 usage 校准估算系数 + 记录缓存数据（供下一轮 ensureFitsWindow 缓存感知判定）。
@@ -519,14 +520,14 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 //   使「闭合 run 无孤儿」成为不变式。本路径不写 round.end——缺失即「异常收尾」取证信号。
                 //   P2-2：占位落盘合批一次写（顺序 = tool_calls 序，与逐条一致）。
                 for (const tc of assistantMessage.tool_calls) {
-                    const ph = "（重复调用熔断，未执行）";
+                    const ph = agentT().repeatFusePlaceholder;
                     message.push({ role: 'tool', tool_call_id: tc.id, content: ph });
                 }
                 // ★ D5 四轮：占位落盘失败可观测（与下方 round.end 同理）——占位行缺失会使恢复侧
                 //   repairOrphanToolCalls 下次启动补写，但会丢失“熔断而非真实结果”的语义。
                 try {
                     const phWrite = await appendMessages(sessionId, assistantMessage.tool_calls.map((tc: any) =>
-                        ({ sessionId, role: 'tool', tool_call_id: tc.id, content: "（重复调用熔断，未执行）" })));
+                        ({ sessionId, role: 'tool', tool_call_id: tc.id, content: agentT().repeatFusePlaceholder })));
                     if (phWrite.failed > 0) markDegraded('appendMessages(repeat-placeholder)');
                 } catch { markDegraded('appendMessages(repeat-placeholder)'); /* 兜底：违反吞错契约的异常信号 */ }
                 yield { type: 'final', text: repeatVerdict.text };
@@ -576,7 +577,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             //   占位，原始结果不可逆），是比边界事件更重的信号；aborted/terminal 提前 return 也要带上。
             if (scheduleResult.degraded) for (const name of scheduleResult.degraded) markDegraded(name);
             if (scheduleResult.kind === 'aborted') {
-                yield { type: 'final', text: lastContent || "（已中止）" };
+                yield { type: 'final', text: lastContent || agentT().abortedFinal };
                 return;
             }
             if (scheduleResult.kind === 'terminal') {
@@ -616,9 +617,9 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
         const errMsg = toolErr instanceof Error ? toolErr.message : String(toolErr);
         // round===0 = 尚未进入推理循环 → 初始化段（setup）异常，文案如实区分（排障一眼定位段位）
         const isSetupErr = round === 0;
-        console.error(isSetupErr ? '❌ agent 初始化段异常（兜底收尾）:' : '❌ agent 工具执行段异常（兜底收尾）:', errMsg);
+        console.error(agentT().agentCrashConsole(isSetupErr), errMsg);
         stopReason = 'error';
-        yield { type: 'final', text: (lastContent || "") + `\n（${isSetupErr ? '初始化失败' : '工具执行异常'}：${errMsg}）` };
+        yield { type: 'final', text: (lastContent || "") + agentT().agentCrashFinal(isSetupErr, errMsg) };
         return;
     } finally {
         // ★ D5 聚合健康信号（审查报告 2026-11-03）：收尾段 8 个旁路逐个容错（单点判断正确、任何依赖
@@ -694,7 +695,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
         //   使其降级能进 receipt 快照（8 项旁路中 6 项可进用户可见通道）。
         try {
             await updateCalibration(sessionId, effectiveModel, { calibRatio, lastRealPromptTokens, lastCachedTokens });
-        } catch (e) { markDegraded('updateCalibration'); console.warn('⚠️ 压缩校准状态落盘失败（下 run 校准重零，缓存感知压缩退化回缺省 1.4）:', e instanceof Error ? e.message : e); }
+        } catch (e) { markDegraded('updateCalibration'); console.warn(agentT().calibPersistWarn, e instanceof Error ? e.message : e); }
         // ★ 任务结算单（成本信任链第一环 D2）：run 收尾向用户展示本次花费。门禁照 compact.done——仅主 agent
         //   且 onUIEvent 出口存在；ledger.usageSummary() 缺失（未产生推理的空 run）不发零单。finally 内不能 yield（同 run.end
         //   事件行先例），经 onUIEvent 直发；旁路 UI 绝不击垮收尾链路。
@@ -722,7 +723,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             const reason = signal?.aborted ? 'aborted' : stopReason;
             // 与 SessionStart/SessionEnd 对齐：补 cwd，使声明式 Stop hook 的 shell 命令落在项目目录而非 process.cwd() 默认值
             await dispatch('Stop', { sessionId, cwd, lastText: lastContent || '', reason });
-        } catch (e) { markDegraded('Stop-hook'); console.warn('⚠️ Stop hook 外层兜底（dispatch 内部容错失效，属异常信号）:', e instanceof Error ? e.message : e); }
+        } catch (e) { markDegraded('Stop-hook'); console.warn(agentT().stopHookOuterWarn, e instanceof Error ? e.message : e); }
         // ★ D5 聚合兜底（末尾一句，不依赖 receipt 通道存在）：本 run 有旁路降级时聚合告警一次。
         //   限制：VSCode 宿主 console.warn 未必进用户面板（全库既有现状），此通道是开发者可见；
         //   用户可见通道 = run.receipt 的 degraded 字段。组件名可 grep 定位实现。

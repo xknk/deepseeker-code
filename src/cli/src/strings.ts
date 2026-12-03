@@ -5,6 +5,7 @@
  *  ★ 约束：禁止在模块加载期快照 S.x（如 const x = S.placeholder）——会脱离响应式；必须在 render/调用期读取。
  */
 import type { Locale } from "@/common/index.ts";
+import { setDefaultLocale } from "@/common/locale.ts";
 import { readLocalVersion } from "./updateCheck.ts";
 
 /** 版本号（运行时读 package.json：dev 与 bundle 布局均准确，见 updateCheck.readLocalVersion；手写常量会漂移成假版本）。 */
@@ -560,7 +561,12 @@ const STRINGS: Record<Locale, StringDict> = {
 
 let locale: Locale = "zh";
 export const getLocale = (): Locale => locale;
-export const setLocale = (l: Locale): void => { locale = l; };
+export const setLocale = (l: Locale): void => {
+    locale = l;
+    // ★ #15（2026-12-03）：同步 core 的 defaultLocale 兜底档——run ALS 作用域外的屏显串
+    //   （`!` bash 回显、loader 警告等）据此随 /lang 即时切换（ALS 优先级更高，见 common/locale.ts）。
+    setDefaultLocale(l);
+};
 
 /**
  * 文案分发 Proxy：S.xxx 在读取时按当前 locale 返回，调用点无需改动、随重渲染刷新。

@@ -23,6 +23,7 @@ import {
     checkIsPathIgnored
 } from "../guard.ts";
 import { isVisionEnabled, MAX_IMAGE_BYTES } from "@/session/contentParts.ts";
+import { fsT } from "./strings/fsStrings.ts";   // ★ #15 屏显串双语（2026-12-03）：结果/审批串查词表，schema description 保持模型面中文
 import { isSensitivePath } from "../sensitivePaths.ts";
 import { renameWithRetry } from "@/common/fsRetry.ts";
 import { maskSecretsInContent } from "../privacyMask.ts";
@@ -129,7 +130,7 @@ export const sweepStaleAtomicTmp = async (root?: string, staleSeconds = 60): Pro
  */
 export const assertReadable = async (absPath: string, displayPath: string): Promise<string | null> => {
     if (isSensitiveReadTarget(absPath)) {
-        return `🔒 [安全拦截]：[${displayPath}] 属于敏感凭证文件（.env / 私钥 / 密钥库 / 凭证），已拒绝读取以防机密外泄。如确需查看请人工处理。`;
+        return fsT().sensitiveReadBlocked(displayPath);
     }
     // ★ 不再按 .gitignore / 通用忽略拦截 read：gitignore 是 VCS 概念（不入库 ≠ agent 不能读）。
     //   agent 明确指定路径的文件即应可读——业务文档/配置常被 gitignore 本地保留，agent 需读以理解接口与上下文，
@@ -209,7 +210,7 @@ const diagnoseOldStr = (content: string, oldBlock: string): string => {
         if (line.trim().length === 0) continue; // 跳过空行
         if (!contentLines.some(cl => cl.includes(line))) {
             const preview = line.length > 60 ? line.slice(0, 60) + "…" : line;
-            return `诊断：old_str 第 ${i + 1} 行「${preview}」在文件中找不到逐字匹配（缩进 Tab/空格、尾空白、或字符本身可能不一致）。`;
+            return fsT().oldStrLineMiss(i, preview);
         }
     }
     return ""; // 各行单独都能找到 → 大概率是行序/上下文不连续或 old_str 非连续整段
@@ -313,9 +314,9 @@ export const applyOneEditToContent = (
     const lnStripped = stripReadFileLineNumbers(normalizedOldRaw);
     const candidates: Array<{ old: string; note: string }> = [
         { old: normalizedOldRaw, note: "" },
-        { old: stripEdgeBlankLines(normalizedOldRaw), note: "（已容错首尾空行）" },
+        { old: stripEdgeBlankLines(normalizedOldRaw), note: fsT().tolerateEdgeBlank },
     ];
-    if (lnStripped !== normalizedOldRaw) candidates.push({ old: lnStripped, note: "（已剥离 read_file 行号前缀）" });
+    if (lnStripped !== normalizedOldRaw) candidates.push({ old: lnStripped, note: fsT().tolerateLineNumPrefix });
 
     let normalizedOld: string | null = null;
     let note = "";
@@ -330,9 +331,9 @@ export const applyOneEditToContent = (
         const base = lnStripped !== normalizedOldRaw ? lnStripped : normalizedOldRaw;
         const norms: Array<{ norm: (l: string) => string; tag: string; anchor: boolean }> = [
             // 行尾空白归一：old_str 前导缩进与文件一致（可信）→ 只对齐基线（anchor=false）
-            { norm: (l: string): string => l.replace(/[ \t]+$/, ""), tag: "逐行尾空白容错", anchor: false },
+            { norm: (l: string): string => l.replace(/[ \t]+$/, ""), tag: fsT().tagTrailingWs, anchor: false },
             // 全空白归一：模型前导缩进已证明不符（不可信）→ 逐行锚定文件真实缩进（anchor=true）
-            { norm: (l: string): string => l.trim(), tag: "逐行全空白容错（前导 Tab/空格）", anchor: true },
+            { norm: (l: string): string => l.trim(), tag: fsT().tagFullTrim, anchor: true },
         ];
         for (const { norm, tag, anchor } of norms) {
             const lm = matchLineBlockWith(normalizedContent, base, normalizedNew, replaceAll, norm, anchor);
@@ -340,23 +341,23 @@ export const applyOneEditToContent = (
                 return {
                     ok: true,
                     content: lm.content,
-                    summary: replaceAll ? `已批量替换全部 ${lm.count} 处匹配（${tag}）。` : `已成功完成局部重构（${tag}）。`,
+                    summary: fsT().editOkSummary(replaceAll, lm.count, tag),
                 };
             }
             if (lm.reason === "conflict") {
-                return { ok: false, error: toolFailure(`[代码修补失败]：代码冲突！old_str（${tag}归一后）在全文中不唯一（共 ${lm.count} 处）。请多包裹几行上下文，或显式设 replace_all=true 批量替换。`) };
+                return { ok: false, error: toolFailure(fsT().editNotUniqueTagged(tag, lm.count)) };
             }
         }
         // ⑤ 全失败：逐行诊断，精确指出最先失配的行，让模型一次定位（避免盲目重读整文件反复试错）
         const diag = diagnoseOldStr(normalizedContent, normalizedOldRaw);
-        return { ok: false, error: toolFailure(`[代码修补失败]：未能在文件中找到指定的 old_str 旧代码块。${diag}常见原因：① 误带了 read_file 的「<行号>: 」前缀；② 缩进（Tab/空格）不一致；③ 行尾多余空格；④ 文件已被改动/old_str 非连续整段。请用 read_file 重新核对该处片段（去掉「<行号>: 」前缀、保留原始 Tab/空格缩进）后重试。⚠️ 严禁改用 run_command 调用 python/node/sed/awk 等脚本绕过本工具修改文件。`) };
+        return { ok: false, error: toolFailure(fsT().editNotFound(diag)) };
     }
 
     // 精确口径：子串替换
     const matchCount = normalizedContent.split(normalizedOld).length - 1;
     // replace_all=true：放行多匹配，全量替换；默认：要求唯一，否则报冲突
     if (!replaceAll && matchCount > 1) {
-        return { ok: false, error: toolFailure(`[代码修补失败]：代码冲突！old_str 在全文中不唯一（共发现了 ${matchCount} 处）。请向上或向下多包裹几行上下文再提请修改，或显式设 replace_all=true 批量替换。`) };
+        return { ok: false, error: toolFailure(fsT().editNotUnique(matchCount)) };
     }
     // ★ 缩进基线对齐：以 old_str 在文件里的真实缩进为基线重排 new_str，修模型丢基础缩进（顶格）。
     //   baseIndent = old_str 第一非空行的真实前导；为空（old 本身顶格）则跳过、原样写入。
@@ -369,7 +370,7 @@ export const applyOneEditToContent = (
     return {
         ok: true,
         content: updatedContent,
-        summary: replaceAll ? `已批量替换全部 ${matchCount} 处匹配。${note}` : `已成功完成唯一性局部重构。${note}`,
+        summary: fsT().editOkPlain(replaceAll, matchCount, note),
     };
 };
 
@@ -405,10 +406,10 @@ export const fsTools: CustomTool[] = [
                     // ★ 二进制文件拦截：xlsx/docx/pdf 有专用工具，read_file 强行 UTF-8 读会满屏乱码——
                     //   直接引导到专用工具，省一次无意义的乱码读取（agent 常误用 read_file 读表格/文档）。
                     const lowerExt = absPath.toLowerCase();
-                    if (IMAGE_MIME_BY_EXT[path.extname(lowerExt)]) return `🖼 [${args.path}] 是图片文件，read_file 读不出有用内容。请改用 read_image 读取（图像会以视觉附件直接提供给模型分析）。`;
-                    if (lowerExt.endsWith(".xlsx")) return `⚠️ [${args.path}] 是 Excel 二进制文件，read_file 读不了（UTF-8 解码满屏乱码）。请改用 read_xlsx（支持 sheet 选择 / 翻页 / Markdown 表格输出）。`;
-                    if (lowerExt.endsWith(".docx")) return `⚠️ [${args.path}] 是 Word 二进制文档，read_file 读不了。请改用 read_docx 提取正文文本。`;
-                    if (lowerExt.endsWith(".pdf")) return `⚠️ [${args.path}] 是 PDF 二进制文档，read_file 读不了。请改用 read_pdf 提取文字层。`;
+                    if (IMAGE_MIME_BY_EXT[path.extname(lowerExt)]) return fsT().imageUseReadImage(args.path);
+                    if (lowerExt.endsWith(".xlsx")) return fsT().xlsxUseReadXlsx(args.path);
+                    if (lowerExt.endsWith(".docx")) return fsT().docxUseReadDocx(args.path);
+                    if (lowerExt.endsWith(".pdf")) return fsT().pdfUseReadPdf(args.path);
 
                     // ★ 读保护闸（防密钥外泄到云端模型）：敏感凭证文件（.env/私钥/credentials）硬拒读。
                     //   注：不再按 .gitignore 拦截 read——gitignore 是 VCS 概念（不入库 ≠ agent 不能读），
@@ -451,7 +452,7 @@ export const fsTools: CustomTool[] = [
 
                     if (requestedLines.length === 0) {
                         // 请求区间完全在文件之外（如 start 超出总行数）：明确提示，避免 header 行号倒挂
-                        return `[File: ${args.path}] 请求的行区间 ${start}-${end} 无内容（文件总行数约 ${currentLineNum}）。`;
+                        return fsT().emptyLineRange(args.path, start, end, currentLineNum);
                     }
                     // ★ P3-8 读取戳（信息标注，非缓存）：run 级重复读同一文件时在结果头标「第 N 次读取 +
                     //   内容自上次读取未变更/已变更」，让模型自决是否还需整文件重读。跨 run 不记忆、
@@ -465,14 +466,14 @@ export const fsTools: CustomTool[] = [
                             const changed = prev !== undefined && prev.mtimeMs !== st.mtimeMs;
                             toolCtx.readTracker.set(absPath, { mtimeMs: st.mtimeMs, count });
                             if (count > 1) {
-                                readStamp = `[第 ${count} 次读取（本 run）· 内容自上次读取${changed ? "已变更" : "未变更"}]\n`;
+                                readStamp = fsT().readStamp(count, changed);
                             }
                         } catch { /* stat 失败：标注缺失无害，不影响读取本身 */ }
                     }
-                    return `${readStamp}[File: ${args.path} | Lines ${start}-${realEnd}]\n${formattedCode}${hasMore ? `\n\n[... 后面还有代码已被隐藏，你可以调整 start_line 继续分片读取。]` : ""}`;
+                    return `${readStamp}[File: ${args.path} | Lines ${start}-${realEnd}]\n${formattedCode}${hasMore ? fsT().readHasMore : ""}`;
 
                 } catch (error: any) {
-                    return toolFailure(`读取文件失败 [${args.path}]: ${error.message}`);
+                    return toolFailure(fsT().readFail(args.path, error.message));
                 }
             },
         },
@@ -507,7 +508,7 @@ export const fsTools: CustomTool[] = [
                     const activeRoot = getActiveWorkspaceRoot();
                     const root = args.path ? path.resolve(activeRoot, args.path) : activeRoot;
                     const rootStat = await fs.stat(root).catch(() => null);
-                    if (!rootStat?.isDirectory()) return toolFailure(`目录不存在或不是目录: ${root}`);
+                    if (!rootStat?.isDirectory()) return toolFailure(fsT().dirNotFound(root));
                     await initializeWorkspaceIgnore(root);
 
                     const buildTreeText = async (currentPath: string, currentDepth: number, prefix = ""): Promise<string> => {
@@ -530,7 +531,7 @@ export const fsTools: CustomTool[] = [
                             scannedEntries++;
                             if (scannedEntries > MAX_SCAN_ENTRIES) {
                                 hitScanLimit = true;
-                                output += `${prefix}└── …（已达扫描上限 ${MAX_SCAN_ENTRIES} 条目，已停止扫描更深层）\n`;
+                                output += `${prefix}${fsT().scanLimitReached(MAX_SCAN_ENTRIES)}\n`;
                                 break;
                             }
                             const entry = validEntries[index];
@@ -553,13 +554,13 @@ export const fsTools: CustomTool[] = [
                     // 🚨 关键修复：在此处调用递归函数，并直接 return 最终的树状字符串结果
                     const treeResult = await buildTreeText(root, 1);
 
-                    if (!treeResult.trim()) return `目录扫描完成，未发现可用源码文件（${root}）。`;
+                    if (!treeResult.trim()) return fsT().treeEmpty(root);
 
                     return `[${args.path ? `Dir Tree: ${root} | ` : "Workspace Universal Tree | "}Max Depth: ${maxDepth}]\n${treeResult}`;
 
                 } catch (error: any) {
                     // catch 块也严格返回 string，确保类型安全
-                    return toolFailure(`项目树扫描失败: ${error.message}`);
+                    return toolFailure(fsT().treeScanFail(error.message));
                 }
             }
         }
@@ -602,10 +603,12 @@ export const fsTools: CustomTool[] = [
                 const list = args.edits && args.edits.length > 0
                     ? args.edits
                     : [{ old_str: args.old_str ?? "", new_str: args.new_str ?? "", replace_all: args.replace_all }];
+                // ★ #15：`【减少】:`/`【增加】:` 是 CLI diffView.parseApprovalDiff 的解析锚点——字形跨语言固定，勿翻译
+                const t = fsT();
                 const patches = list
-                    .map((e, i) => `—— 第 ${i + 1} 处${e.replace_all ? "（🔥 批量替换全部匹配处）" : ""} ——\n【减少】:\n${e.old_str}\n【增加】:\n${e.new_str}`)
+                    .map((e, i) => `${t.editPatchHeader(i, !!e.replace_all)}\n${t.anchorRemoved}\n${e.old_str}\n${t.anchorAdded}\n${e.new_str}`)
                     .join("\n\n");
-                return `申请修改文件 [${args.path}]（共 ${list.length} 处修改，任一处失败将整体不写入）\n${patches}`;
+                return `${t.approvalEdit(args.path, list.length)}\n${patches}`;
             },
             async execute(args: EditFileArgs) {
                 try {
@@ -616,7 +619,7 @@ export const fsTools: CustomTool[] = [
                             ? args.edits
                             : [{ old_str: args.old_str ?? "", new_str: args.new_str ?? "", replace_all: args.replace_all }];
                     if (editList.length === 0 || editList.some(e => typeof e.old_str !== "string" || e.old_str.length === 0)) {
-                        return toolFailure(`[参数缺失]：请传入 edits 数组（每条含 old_str/new_str）一次完成多处修改，或顶层 old_str + new_str 修改单处。old_str 不能为空。`);
+                        return toolFailure(fsT().editsArrayRequired);
                     }
 
                     const absPath = resolveSafePath(args.path);
@@ -632,7 +635,7 @@ export const fsTools: CustomTool[] = [
                             // ★ #8b：r.error 已是结构化 ToolExecuteResult——单条直返透传结构；批量取 .content 剥内层前缀再工厂包装
                             return editList.length === 1
                                 ? r.error
-                                : toolFailure(`[代码修补失败]：edits 第 ${i + 1}/${editList.length} 条未命中，已整体放弃（文件未做任何改动，可修正该条后整组重试）。${r.error.content.replace(/^❌ \[代码修补失败\]：/, "")}`);
+                                : toolFailure(fsT().editApplyMiss(i, editList.length) + r.error.content.replace(/^❌ \[(?:代码修补失败|Edit failed)\][：:] ?/, ""));
                         }
                         content = r.content;
                         summaries.push(editList.length === 1 ? r.summary : `  ${i + 1}. ${r.summary}`);
@@ -642,10 +645,10 @@ export const fsTools: CustomTool[] = [
                     assertWithinWorkspace(absPath); // ★ TOCTOU 二次围栏复检（写前夕再 realpath）
                     await fs.writeFile(absPath, isCRLF ? content.replace(/\n/g, "\r\n") : content, "utf-8");
                     return editList.length === 1
-                        ? `✅ [代码修补成功]：文件 [${args.path}] ${summaries[0]}`
-                        : `✅ [代码修补成功]：文件 [${args.path}] 已按序完成 ${editList.length} 处修改（单次原子写入）：\n${summaries.join("\n")}`;
+                        ? fsT().editOkOne(args.path, summaries[0])
+                        : fsT().editOkMany(args.path, editList.length, summaries.join("\n"));
                 } catch (error: any) {
-                    return toolFailure(`操作失败: ${error.message}`);
+                    return toolFailure(fsT().opFail(error.message));
                 }
             }
         }
@@ -669,7 +672,7 @@ export const fsTools: CustomTool[] = [
             safetyLevel: ToolSafetyLevel.MUTATION,
             isSync: true,
             requireApproval: (args: { path: string; content?: string }) =>
-                `申请新建文件 [${args.path}]，初始长度: ${(args.content || "").length} 字符`,
+                fsT().approvalCreate(args.path, (args.content || "").length),
             async execute(args: { path: string; content?: string }) {
                 let tmpPath: string | null = null;
                 try {
@@ -679,7 +682,7 @@ export const fsTools: CustomTool[] = [
                     //   仅当 ENOENT（确实不存在）才继续；EACCES 等其它错误原样上抛，避免被误判为"不存在"
                     try {
                         await fs.access(absPath);
-                        return toolFailure(`[创建失败]：文件 [${args.path}] 已存在。create_file 仅用于新建文件；如需修改请用 edit_file，如需覆盖请用 write_file。`);
+                        return toolFailure(fsT().createAlreadyExists(args.path));
                     } catch (e: any) {
                         if (e?.code !== "ENOENT") throw e;
                     }
@@ -695,9 +698,9 @@ export const fsTools: CustomTool[] = [
                     await fs.writeFile(tmpPath, content, "utf-8");
                     await renameWithRetry(tmpPath, absPath); // 操作系统层面的原子覆盖（EPERM 瞬时锁重试）
 
-                    return `✅ [创建成功]：新文件 [${args.path}] 已创建，写入 ${content.length} 字符。`;
+                    return fsT().createOk(args.path, content.length);
                 } catch (error: any) {
-                    return toolFailure(`操作失败: ${error.message}`);
+                    return toolFailure(fsT().opFail(error.message));
                 } finally {
                     // ★ 残留 tmp 清理（rename 跨卷失败 / 被中断时兜底，与 write_file 对称）
                     if (tmpPath) {
@@ -732,21 +735,21 @@ export const fsTools: CustomTool[] = [
                 // 💡 优化 2：在审批拦截阶段就进行极其严格的路径边界检查，防止欺骗
                 const cleanPath = (args.path || "").trim();
                 if (!cleanPath || cleanPath === "." || cleanPath === "./" || cleanPath === "/") {
-                    return `🚨【高危路径警告】传入的是敏感根路径 [${args.path}]，execute 将拒绝执行。请指定更具体的子路径后再审批。`;
+                    return fsT().dangerRootPathWarn(args.path);
                 }
                 // 基于 resolveSafePath 后的规范化 rel 判定根/src（堵住 ./src 等变形绕过；与 execute 对称）
                 let rel = "";
                 try { rel = path.relative(getActiveWorkspaceRoot(), resolveSafePath(cleanPath)); } catch { /* 路径非法 */ }
                 if (rel === "" || rel === "src") {
-                    return `🚨【高危路径警告】[${args.path}] 规整后指向工作区根目录 / src 源码根，execute 将拒绝执行。请指定更具体的子路径后再审批。`;
+                    return fsT().dangerWorkspaceRootWarn(args.path);
                 }
 
-                let label = "文件或目录";
+                let label = fsT().labelFileOrDir;
                 try {
                     const stat = await fs.stat(resolveSafePath(cleanPath));
-                    label = stat.isDirectory() ? "一整个文件夹目录" : "纯物理文件";
+                    label = stat.isDirectory() ? fsT().labelDirectory : fsT().labelFile;
                 } catch { /* 目标不存在时用通用标签 */ }
-                return `⚠️【最高安全警报】申请永久销毁 [${cleanPath}]（目标物理属性为：${label}）。该操作完全不可逆！`;
+                return fsT().approvalDelete(cleanPath, label);
             },
             async execute(args: { path: string }) { // 💡 显式声明返回值，保证类型安全
                 try {
@@ -755,7 +758,7 @@ export const fsTools: CustomTool[] = [
                     // 💡 优化 3：空路径直接拒；根目录 / src 源码根的判定放到 resolveSafePath 之后用规范化 rel，
                     //   以堵住 "./src"、"src/"、"src/sub/.." 等字面量变形绕过（resolveSafePath + path.relative 会规整它们）
                     if (!cleanPath || cleanPath === "." || cleanPath === "./" || cleanPath === "/") {
-                        return toolFailure(`[安全熔断]：禁止通过本工具直接摧毁项目根目录或传入空路径！`);
+                        return toolFailure(fsT().deleteRootDenied);
                     }
 
                     const absPath = resolveSafePath(cleanPath);
@@ -764,14 +767,14 @@ export const fsTools: CustomTool[] = [
                     //   rel === "" → 工作区根；rel === "src" → 源码根；rel 以 ".." 开头或为绝对路径 → 越界
                     const rel = path.relative(getActiveWorkspaceRoot(), absPath);
                     if (!rel || rel === "" || rel === "src" || rel.startsWith("..") || path.isAbsolute(rel)) {
-                        return toolFailure(`[安全熔断]：拒绝销毁工作区根目录 / src 源码根 / 越界路径 [${cleanPath}]！`);
+                        return toolFailure(fsT().deleteBoundaryDenied(cleanPath));
                     }
 
                     let stat: Stats;
                     try {
                         stat = await fs.stat(absPath);
                     } catch {
-                        return toolFailure(`[销毁失败]：在工作区内未找到指定的路径 [${cleanPath}]。`);
+                        return toolFailure(fsT().deleteNotFound(cleanPath));
                     }
 
                     const isDirectory = stat.isDirectory();
@@ -786,10 +789,10 @@ export const fsTools: CustomTool[] = [
                         await fs.unlink(absPath);
                     }
 
-                    const targetTypeLabel = isDirectory ? "一整个文件夹目录" : "纯物理文件";
-                    return `✅ [路径销毁成功]：已成功永久销毁${targetTypeLabel} [${cleanPath}]。`;
+                    const targetTypeLabel = isDirectory ? fsT().labelDirectory : fsT().labelFile;
+                    return fsT().deleteOk(targetTypeLabel, cleanPath);
                 } catch (error: any) {
-                    return toolFailure(`操作失败: ${error.message}`);
+                    return toolFailure(fsT().opFail(error.message));
                 }
             }
         }
@@ -813,7 +816,7 @@ export const fsTools: CustomTool[] = [
             safetyLevel: ToolSafetyLevel.MUTATION,
             isSync: true,
             requireApproval: (args: { path: string; content: string }) =>
-                `申请全量写入文件 [${args.path}]（${args.content.length} 字符，若已存在将被整体覆盖）`,
+                fsT().approvalWrite(args.path, args.content.length),
             async execute(args: { path: string; content: string }) { // 💡 显式声明返回值，确保类型安全
                 // 建立一个需要手动清理的临时路径变量
                 let tmpPath: string | null = null;
@@ -834,7 +837,7 @@ export const fsTools: CustomTool[] = [
                     // 这一步在绝大多数现代操作系统中都是原子操作（Atomic Operation）
                     await renameWithRetry(tmpPath, absPath); // EPERM 瞬时锁重试
 
-                    return `✅ [文件写入成功]：已全量写入 [${args.path}]（${args.content.length} 字符）。`;
+                    return fsT().writeOk(args.path, args.content.length);
                 } catch (error: any) {
                     // 💡 优化 4：异常兜底，如果临时文件写到一半报错，立刻将其从磁盘上抹去，防止留下垃圾文件
                     if (tmpPath) {
@@ -842,7 +845,7 @@ export const fsTools: CustomTool[] = [
                             await fs.unlink(tmpPath);
                         } catch { /* 忽略删除失败 */ }
                     }
-                    return toolFailure(`操作失败: ${error.message}`);
+                    return toolFailure(fsT().opFail(error.message));
                 }
             }
         },
@@ -877,14 +880,14 @@ export const fsTools: CustomTool[] = [
                     //   read_file 已分片，本工具补同口径防护（1MB 上限）。
                     const statForSize = await fs.stat(absPath);
                     if (statForSize.size > 1024 * 1024) {
-                        return `⚠️ [文件过大]：[${args.path}] 约 ${Math.round(statForSize.size / 1024)}KB，超过符号大纲分析的 1MB 上限（防全量 readFile + AST 驻留吃内存）。请改用 read_file 分片查看，或缩小目标文件。`;
+                        return fsT().outlineTooLarge(args.path, Math.round(statForSize.size / 1024));
                     }
                     const fileContent = await fs.readFile(absPath, "utf-8");
 
                     // P0-1：typescript 惰性加载（CLI 发布版未内联 typescript）。缺失则降级提示，不阻塞模块加载。
                     const TS = await getTs();
                     if (!TS) {
-                        return `⚠️ [符号大纲不可用]：typescript 模块未安装（CLI 发布版未内联）。请改用 read_file 查看文件内容。`;
+                        return fsT().outlineTsMissing;
                     }
 
                     // 1. 创建内存中的 TypeScript 虚拟源文件
@@ -946,12 +949,12 @@ export const fsTools: CustomTool[] = [
                     visit(sourceFile);
 
                     if (outlineLines.length === 0) {
-                        return `[Outline: ${args.path}]\n文件内未检测到清晰的类、接口、或函数符号导出大纲。如果是纯文本或配置文件，建议改用 read_file。`;
+                        return fsT().outlineEmpty(args.path);
                     }
 
                     return `[File Symbol Outline: ${args.path}]\n` + outlineLines.join("\n");
                 } catch (error: any) {
-                    return toolFailure(`符号大纲分析失败 [${args.path}]: ${error.message}`);
+                    return toolFailure(fsT().outlineFail(args.path, error.message));
                 }
             }
         }
@@ -987,23 +990,23 @@ export const fsTools: CustomTool[] = [
             safetyLevel: ToolSafetyLevel.MUTATION,
             isSync: true,
             requireApproval: (args: { source: string; destination: string }) =>
-                `申请移动/重命名 [${args.source}] → [${args.destination}]`,
+                fsT().approvalMove(args.source, args.destination),
             async execute(args: { source: string; destination: string }) {
                 try {
                     const srcAbs = resolveSafePath(args.source);
                     const dstAbs = resolveSafePath(args.destination);
                     // 源必须存在
-                    try { await fs.access(srcAbs); } catch { return toolFailure(`[移动失败]：源路径 [${args.source}] 不存在。`); }
+                    try { await fs.access(srcAbs); } catch { return toolFailure(fsT().moveSrcMissing(args.source)); }
                     // 目标已存在则拒绝（防误覆盖）
-                    try { await fs.access(dstAbs); return toolFailure(`[移动失败]：目标 [${args.destination}] 已存在。如需覆盖请先 delete_path 再 move_file。`); } catch { /* 不存在，继续 */ }
+                    try { await fs.access(dstAbs); return toolFailure(fsT().moveDstExists(args.destination)); } catch { /* 不存在，继续 */ }
                     // TOCTOU 二次围栏复检（与 write/create 对称）+ 建父目录 + 原子 rename
                     assertWithinWorkspace(srcAbs);
                     assertWithinWorkspace(dstAbs);
                     await fs.mkdir(path.dirname(dstAbs), { recursive: true });
                     await renameWithRetry(srcAbs, dstAbs); // EPERM 瞬时锁重试
-                    return `✅ [移动成功]：[${args.source}] → [${args.destination}]。`;
+                    return fsT().moveOk(args.source, args.destination);
                 } catch (error: any) {
-                    return toolFailure(`操作失败: ${error.message}`);
+                    return toolFailure(fsT().opFail(error.message));
                 }
             }
         }
@@ -1033,28 +1036,28 @@ export const fsTools: CustomTool[] = [
                     if (readBlock) return readBlock;
 
                     const mime = IMAGE_MIME_BY_EXT[path.extname(absPath).toLowerCase()];
-                    if (!mime) return toolFailure(`[read_image] 不支持的图片格式 [${args.path}]：仅支持 png/jpg/jpeg/gif/webp/bmp。文本文件请用 read_file。`);
+                    if (!mime) return toolFailure(fsT().imageUnsupported(args.path));
 
                     const st = await fs.stat(absPath).catch(() => null);
-                    if (!st || !st.isFile()) return toolFailure(`[read_image] 图片不存在或不是文件：${args.path}`);
+                    if (!st || !st.isFile()) return toolFailure(fsT().imageNotFound(args.path));
                     if (st.size > MAX_IMAGE_BYTES) {
-                        return toolFailure(`[read_image] 图片 ${(st.size / 1024 / 1024).toFixed(1)}MB 超过 ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)}MB 上限：请压缩后重试，或裁剪到需要的区域。`);
+                        return toolFailure(fsT().imageTooLarge((st.size / 1024 / 1024).toFixed(1), Math.round(MAX_IMAGE_BYTES / 1024 / 1024)));
                     }
 
                     // vision 关闭时不发无谓的 400 探底：能力闸先拦（乐观直发 + 400 自学习降级仍兜底误判场景）
                     if (!isVisionEnabled()) {
-                        return toolFailure(`[read_image] 当前模型不支持图片输入（视觉能力按端点实测自动判定；可切换 vision 模型或设 DEEP_SEEK_VISION=1 强开后重试）。图片未读取：${args.path}`);
+                        return toolFailure(fsT().imageNoVision(args.path));
                     }
 
                     const buf = await fs.readFile(absPath);
                     // ★ base64 只进 images 字段（调度层转独立 user 附件消息），content 文本绝不内联
                     return {
-                        content: `🖼 [read_image] 已读取图片 ${args.path}（${mime}，${st.size} 字节）。图像内容见随后的附件消息，请直接对图片进行分析/对照。`,
+                        content: fsT().imageOk(args.path, mime, st.size),
                         status: 'success',
                         images: [{ name: path.basename(absPath), mime, base64: buf.toString("base64") }],
                     };
                 } catch (error: any) {
-                    return toolFailure(`读取图片失败 [${args.path}]: ${error.message}`);
+                    return toolFailure(fsT().imageReadFail(args.path, error.message));
                 }
             },
         }

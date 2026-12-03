@@ -10,6 +10,7 @@
  *  不参与 P0-1 并行调度（parallelizable:false 声明否决，canParallelize 读声明）——避免与审批模态并发弹窗。
  */
 import { toolFailure, CustomTool, ToolContext, ToolSafetyLevel } from "../type.ts";
+import { askT } from "./strings/askStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /** ask_question 工具集（当前仅 ask_question）。 */
 export const askTools: CustomTool[] = [
@@ -55,12 +56,12 @@ export const askTools: CustomTool[] = [
                 const cleanOptions = options
                     .map(o => ({ label: String(o?.label ?? "").trim(), description: o?.description ? String(o.description).trim() : undefined }))
                     .filter(o => o.label);
-                if (!question) return toolFailure("[提问失败]：question 不能为空。");
-                if (cleanOptions.length < 2 || cleanOptions.length > 4) return toolFailure("[提问失败]：options 须为 2-4 个非空选项。");
+                if (!question) return toolFailure(askT().questionRequired);
+                if (cleanOptions.length < 2 || cleanOptions.length > 4) return toolFailure(askT().optionsRange);
 
                 if (!ctx?.requestQuestion) {
                     // 工具未能履职（宿主无结构化提问通道）→ 按失败处理（ok=false），文案引导模型回退纯文本
-                    return toolFailure("[提问不支持]：当前宿主不支持结构化提问（多为非交互环境）。请改用纯文本直接向用户列出选项并提问。");
+                    return toolFailure(askT().notSupported);
                 }
 
                 let answer: { selected: string[]; freeText?: string };
@@ -71,23 +72,24 @@ export const askTools: CustomTool[] = [
                         multiSelect: !!args?.multiSelect,
                     });
                 } catch (e: any) {
-                    return toolFailure(`[提问异常]：${e?.message ?? e}。请改用纯文本向用户提问。`);
+                    return toolFailure(askT().askException(e?.message ?? String(e)));
                 }
 
+                const t = askT();
                 if (!answer.selected || answer.selected.length === 0) {
                     // Other 自由输入：selected 为空但 freeText 有值 = 用户经 Other 档键入的原文，不是取消
                     const free = (answer.freeText ?? "").trim();
-                    if (free) return `用户经「Other」补充输入：「${free}」`;
-                    return "（用户取消了本次提问，未作选择。可按默认继续，或重新组织问题再次询问。）";
+                    if (free) return t.freeTextOnly(free);
+                    return t.cancelled;
                 }
                 const free = (answer.freeText ?? "").trim();
                 if (free) {
-                    const selPart = answer.selected.map(s => `「${s}」`).join("、");
-                    return `用户选择了 ${selPart}，并经「Other」补充输入：「${free}」`;
+                    const selPart = answer.selected.map(s => t.quote(s)).join(t.joinMark);
+                    return t.selectedWithFree(selPart, free);
                 }
                 return args?.multiSelect
-                    ? `用户选择了 ${answer.selected.length} 项：${answer.selected.map(s => `「${s}」`).join("、")}`
-                    : `用户选择：「${answer.selected[0]}」`;
+                    ? t.selectedMulti(answer.selected.length, answer.selected.map(s => t.quote(s)).join(t.joinMark))
+                    : t.selectedOne(answer.selected[0]);
             },
         },
     },

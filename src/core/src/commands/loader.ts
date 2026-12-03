@@ -22,6 +22,7 @@ import { parseFrontmatter } from "@/skills/frontmatter.ts";
 import { sliceHeadNoSplit } from "@/session/content.ts";
 import { registerCommand, listCommands, CommandManifest, CommandSource } from "./registry.ts";
 import { LoadSource, filterSources, scanSources } from "@/common/registry.ts";
+import { loaderT } from "./loaderStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /** 内置命令目录：本文件所在目录下的 builtin/ */
 const BUILTIN_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "builtin");
@@ -46,7 +47,7 @@ const parseCommandAt = async (file: string, _dir: string, source: CommandSource)
     }
     const parsed = parseFrontmatter(raw);
     if (!parsed) {
-        console.warn(`⚠️ [commands] frontmatter 格式无效（${file}），已跳过`);
+        console.warn(loaderT().frontmatterInvalid(file));
         return null;
     }
     const name = parsed.frontmatter.name;
@@ -55,16 +56,16 @@ const parseCommandAt = async (file: string, _dir: string, source: CommandSource)
     const fallbackName = path.basename(file, ".md");
     const finalName = name || fallbackName;
     if (!description) {
-        console.warn(`⚠️ [commands] 缺少 description（${file}），已跳过`);
+        console.warn(loaderT().missingDescription(file));
         return null;
     }
     if (!/^[a-z0-9-]+$/.test(finalName)) {
-        console.warn(`⚠️ [commands] name "${finalName}" 不合法（仅允许小写字母/数字/连字符，${file}），已跳过`);
+        console.warn(loaderT().nameInvalid(finalName, file));
         return null;
     }
     // ★ 防劈代理对切头（2026-11-13 事故纪律：命令正文经 expand 进上下文=进 API 消息，裸 slice 即事故复发点）
     const body = parsed.body.length > MAX_COMMAND_BODY_BYTES
-        ? sliceHeadNoSplit(parsed.body, MAX_COMMAND_BODY_BYTES) + `\n\n…[命令正文超 ${MAX_COMMAND_BODY_BYTES} 字节，已截断]`
+        ? sliceHeadNoSplit(parsed.body, MAX_COMMAND_BODY_BYTES) + loaderT().bodyTruncated(MAX_COMMAND_BODY_BYTES)
         : parsed.body;
     return {
         name: finalName,
@@ -96,8 +97,8 @@ export const loadCommands = async (includeProject: boolean): Promise<number> => 
 export const initCommands = async (includeProject: boolean): Promise<void> => {
     try {
         const n = await loadCommands(includeProject);
-        if (n > 0) console.log(`⌘ [commands] 已加载 ${n} 个斜杠命令`);
+        if (n > 0) console.log(loaderT().loadedLog(n));
     } catch (e: any) {
-        console.warn(`⚠️ [commands] 加载失败（已跳过）: ${e?.message ?? e}`);
+        console.warn(loaderT().loadFail(e?.message ?? String(e)));
     }
 };

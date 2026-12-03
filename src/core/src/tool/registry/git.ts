@@ -10,6 +10,7 @@
 import { toolFailure, CustomTool, ToolSafetyLevel } from "../type.ts";
 import { getActiveWorkspaceRoot, resolveSafePath } from "../guard.ts";
 import { execFileSmart } from "@/common/index.ts";
+import { gitT } from "./strings/gitStrings.ts";   // ★ #15 屏显串双语（2026-12-03）：结果/审批串查词表，description 与 git stderr 透传保持原样
 
 /** 统一 git 执行入口：锚定工作区根，限制缓冲，返回 { stdout, stderr }。 */
 function runGit(args: string[], maxBuffer = 1024 * 1024 * 15) {
@@ -52,7 +53,7 @@ export const gitTools: CustomTool[] = [
                         else throw e;
                     }
                     if (!stdout.trim()) {
-                        return `[Git Diff]：当前工作区代码极其纯净，未发现任何相比于最新 Commit 的物理改动。`;
+                        return gitT().diffClean;
                     }
 
                     // 拦截机制：防止 Diff 文本过长撑爆大模型上下文（去中间留头尾，与 truncateToolResult 同口径）。
@@ -63,19 +64,19 @@ export const gitTools: CustomTool[] = [
                     if (lines.length > maxDiffLines) {
                         const omitted = lines.length - maxDiffLines;
                         return [
-                            `[Git Diff Summary | 变更行数较多，已省略中间约 ${omitted} 行，保留首 ${HEAD} 行 + 末 ${TAIL} 行]`,
+                            gitT().diffSummaryTruncated(omitted, HEAD, TAIL),
                             lines.slice(0, HEAD).join("\n"),
-                            `\n\n[... ⚠️ 提示：Diff 改动过长，已自动隐藏中间 ${omitted} 行改动 ...]`,
+                            gitT().diffHiddenMiddle(omitted),
                             lines.slice(-TAIL).join("\n"),
-                            `\n建议使用具体的文件路径参数 [path] 分文件精准核对差异。`
+                            gitT().diffPerFileHint
                         ].join("\n");
                     }
                     return `[Current Code Changes (Git Diff)]\n${stdout}`;
                 } catch (error: any) {
                     if (isNotARepoError(error)) {
-                        return toolFailure(`[Diff 失败]：当前工作区尚未初始化 Git 仓库，无法嗅探代码版本改动差异。`);
+                        return toolFailure(gitT().diffNotARepo);
                     }
-                    return toolFailure(`读取代码差异失败: ${error.message}`);
+                    return toolFailure(gitT().diffFail(error.message));
                 }
             }
         }
@@ -97,14 +98,14 @@ export const gitTools: CustomTool[] = [
                     // -sb：short + branch，首行给出分支与远端领先/落后，后续每行一个文件状态
                     const { stdout } = await runGit(["status", "-sb", "--no-column"]);
                     if (!stdout.trim()) {
-                        return `[Git Status]：工作区干净，无任何未提交改动。`;
+                        return gitT().statusClean;
                     }
                     return `[Git Status | ${getActiveWorkspaceRoot()}]\n${stdout.trim()}`;
                 } catch (error: any) {
                     if (isNotARepoError(error)) {
-                        return toolFailure(`[Git Status 失败]：当前工作区尚未初始化 Git 仓库。`);
+                        return toolFailure(gitT().statusNotARepo);
                     }
-                    return toolFailure(`读取 Git 状态失败: ${error.message}`);
+                    return toolFailure(gitT().statusFail(error.message));
                 }
             }
         }
@@ -133,14 +134,15 @@ export const gitTools: CustomTool[] = [
                         `--no-decorate`
                     ]);
                     if (!stdout.trim()) {
-                        return `[Git Log]：当前分支尚无任何提交记录。`;
+                        return gitT().logEmpty;
                     }
-                    return `[Git Log | 最近 ${limit} 条]\n${stdout.trim()}`;
+                    return `${gitT().logHeader(limit)}
+${stdout.trim()}`;
                 } catch (error: any) {
                     if (isNotARepoError(error)) {
-                        return toolFailure(`[Git Log 失败]：当前工作区尚未初始化 Git 仓库。`);
+                        return toolFailure(gitT().logNotARepo);
                     }
-                    return toolFailure(`读取 Git 历史失败: ${error.message}`);
+                    return toolFailure(gitT().logFail(error.message));
                 }
             }
         }
@@ -163,7 +165,7 @@ export const gitTools: CustomTool[] = [
             safetyLevel: ToolSafetyLevel.MUTATION,
             isSync: true,
             requireApproval: (args: { message: string; stage_all?: boolean }) =>
-                `申请 Git 提交${args.stage_all ? "（🔥 含 git add -A 暂存全部改动）" : "（仅提交已暂存改动）"}\n提交说明: ${args.message}`,
+                gitT().approvalCommit(!!args.stage_all, args.message),
             async execute(args: { message: string; stage_all?: boolean }) {
                 try {
                     if (args.stage_all) {
@@ -173,19 +175,19 @@ export const gitTools: CustomTool[] = [
                     const { stdout, stderr } = await runGit(["commit", "-m", args.message]);
                     const summary = `${stdout}${stderr}`.trim();
                     if (!summary) {
-                        return `✅ [git_commit]：提交指令已执行，但未返回摘要（可能没有暂存的改动）。`;
+                        return gitT().commitNoSummary;
                     }
-                    return `[git_commit 提交完成]\n${summary}`;
+                    return gitT().commitDone(summary);
                 } catch (error: any) {
                     if (isNotARepoError(error)) {
-                        return toolFailure(`[Git Commit 失败]：当前工作区尚未初始化 Git 仓库。`);
+                        return toolFailure(gitT().commitNotARepo);
                     }
                     const text = `${error?.stderr || error?.message || ""}`;
                     // nothing to commit 时 git 以非零码退出，给出友好提示
                     if (text.toLowerCase().includes("nothing to commit")) {
-                        return `ℹ️ [git_commit]：没有可提交的改动（nothing to commit）。如需提交请先暂存（stage_all=true 或 git add）。`;
+                        return gitT().commitNothingToCommit;
                     }
-                    return toolFailure(`[git_commit 失败]：${text.trim()}`);
+                    return toolFailure(gitT().commitFail(text.trim()));
                 }
             }
         }

@@ -13,6 +13,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { ToolContext, ToolSafetyLevel } from "./type.ts";
 import type { ApprovalMeta } from "@/host/type.ts";
 import { truncateApprovalDetail } from "@/agent/truncate.ts";
+import { toolT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 import { addPermissionRule, addSessionPermissionRule, buildScopedAllowRule, buildBareAllowRule } from "./permissions.ts";
 import { dispatch } from "./hooks.ts";
 import { getSessionWorktreeRoot } from "./worktree/sessionRegistry.ts";
@@ -213,7 +214,7 @@ export const resolveSafePath = (rel: string, base?: string): string => {
             }
         }
     } catch (e: any) {
-        throw new Error(`路径预解析失败，可能遭遇恶意路径安全注入: ${e.message}`);
+        throw new Error(toolT().pathPreResolveFail(e.message));
     }
 
     // ★ 围栏判定：base 显式传入（单测）→ 仅查该根；否则查「允许根集合」——多根工作区下绝对路径
@@ -225,7 +226,7 @@ export const resolveSafePath = (rel: string, base?: string): string => {
     });
 
     if (escaped) {
-        throw new Error(`🛑 [SECURITY ALERT] 检测到恶意的物理路径跨界逃逸！拒绝访问：${rel}`);
+        throw new Error(toolT().pathEscapeDenied(rel));
     }
 
     return truePhysicalPath;
@@ -282,7 +283,7 @@ export const assertWithinWorkspace = (absPath: string, base?: string): void => {
             }
         }
     } catch (e: any) {
-        throw new Error(`路径二次解析失败（疑似软链接逃逸）: ${e.message}`);
+        throw new Error(toolT().pathReResolveFail(e.message));
     }
     // ★ 围栏判定：base 显式入参（单测/worktree 隔离）→ 仅查该根；否则查「允许根集合」——与 resolveSafePath
     //   完全对齐：多根工作区下路径落在【任一】注册文件夹内即放行，仅拦截逃出整个工作区的路径。
@@ -293,7 +294,7 @@ export const assertWithinWorkspace = (absPath: string, base?: string): void => {
         return rel0.startsWith("..") || path.isAbsolute(rel0);
     });
     if (escaped) {
-        throw new Error(`🛑 [SECURITY ALERT] 二次围栏复检发现越界（疑似 TOCTOU 软链接逃逸）：${absPath}`);
+        throw new Error(toolT().pathRecheckEscape(absPath));
     }
 };
 
@@ -370,7 +371,7 @@ const envPassthruSet = (): Set<string> =>
 export const envDropHint = (dropped: string[]): string =>
     dropped.length === 0
         ? ""
-        : `ℹ️ 已从子进程环境剔除含凭证的变量：${dropped.join("、")}（如确需传入，设 DEEPSEEKER_COMMAND_ENV_PASSTHRU）`;
+        : toolT().envCredDropped(dropped);
 
 /** scrubCommandEnvEx 的返回契约：剔除后的 env + 新两层规则（词元口令名 / 连接串值）剔除的变量名。 */
 export interface ScrubbedCommandEnv {
@@ -582,7 +583,7 @@ export const requestApproval = async (
         return false;
     }
 
-    console.log(`⏳ [审批挂起] ${toolName} | 会话=${ctx.sessionId} | 凭证=${toolCallId}（交由宿主审批）`);
+    console.log(toolT().approvalPending(toolName, ctx.sessionId, toolCallId));
 
     // ★ P1-8 PermissionRequest：审批请求发出前，观察事件（审计/记录）。best-effort，不阻断审批流
     await dispatch('PermissionRequest', { sessionId: ctx.sessionId, cwd: ctx.cwd, toolName, toolCallId, detail: safeDetail, safetyLevel, args }).catch(() => { });
@@ -604,9 +605,9 @@ export const requestApproval = async (
         //   对这批工具同样失效（见 buildBareAllowRule 白名单注释）。
         const ruleStr = buildScopedAllowRule(toolName, args, primaryArg) ?? buildBareAllowRule(toolName);
         if (ruleStr && addSessionPermissionRule(ruleStr, 'allow', ctx.sessionId)) {
-            console.log(`📌 [审批记忆] 本会话内免审：${ruleStr}（会话结束自动失效，不写配置文件）`);
+            console.log(toolT().approvalSessionRemembered(ruleStr));
         } else {
-            console.log(`♻️ [审批] ${toolName} 本次放行${safetyLevel ? ` (${safetyLevel})` : ''}（未记忆：无法安全生成作用域）`);
+            console.log(toolT().approvalAllowedNoMemo(toolName, safetyLevel ?? ""));
         }
     } else if (decision === 'allow-always') {
         // ★ 持久化 allow 规则（M5 加固）：buildScopedAllowRule 返回保守作用域——命令类落精确串（run_command(npm test)）、
@@ -621,10 +622,10 @@ export const requestApproval = async (
         if (ruleStr) {
             const persisted = await addPermissionRule('project', 'allow', ruleStr).catch(() => false);
             console.log(persisted
-                ? `📌 [审批记忆] 已写持久 allow 规则：${ruleStr}（项目 .deepseeker-code/settings.json），后续命中该作用域免审`
-                : `♻️ [审批] ${toolName} 本次放行${safetyLevel ? ` (${safetyLevel})` : ''}（未持久化：未信任目录或写入失败）`);
+                ? toolT().approvalPersisted(ruleStr)
+                : toolT().approvalAllowedNoPersist(toolName, safetyLevel ?? ""));
         } else {
-            console.log(`♻️ [审批] ${toolName} 本次放行${safetyLevel ? ` (${safetyLevel})` : ''}（未持久化：无法安全生成作用域，避免裸工具名静默放行全部调用）`);
+            console.log(toolT().approvalAllowedUnsafeScope(toolName, safetyLevel ?? ""));
         }
     }
     return approved;

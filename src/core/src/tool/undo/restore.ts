@@ -14,6 +14,7 @@ import { hashTreeManifest } from "./backup.ts";
 import { createUUID } from "@/common/index.ts";
 import { getTodayDateString } from "@/observability/traceCalculate.ts";
 import { UndoRecord, BackupKind } from "./type.ts";
+import { toolT } from "../strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 const sha1File = async (absPath: string): Promise<string> => {
     const buf = await fs.readFile(absPath);
@@ -47,15 +48,15 @@ export const findByUndoIdPrefix = async (sessionId: string, prefix: string): Pro
 /** 按 undoId 精确回退。 */
 export const restoreByUndoId = async (undoId: string, sessionId: string): Promise<string> => {
     const target = await findByUndoId(sessionId, undoId);
-    if (!target) return `❌ [undo 失败]：找不到 undoId=${undoId.slice(0, 8)} 的记录，请用 undo_list 核对。`;
-    if (target.restored) return `❌ [undo 失败]：该记录已被回退过（undoId=${undoId.slice(0, 8)}）。`;
+    if (!target) return toolT().undoNotFound(undoId.slice(0, 8));
+    if (target.restored) return toolT().undoAlreadyRestored(undoId.slice(0, 8));
     return doRestore(target, sessionId);
 };
 
 /** 回退最近一条未回退过的变更。 */
 export const restoreLast = async (sessionId: string): Promise<string> => {
     const target = await findLastRestorable(sessionId);
-    if (!target) return `ℹ️ 当前会话没有可回退的变更。`;
+    if (!target) return toolT().undoEmpty;
     return doRestore(target, sessionId);
 };
 
@@ -81,7 +82,7 @@ async function doRestore(target: UndoRecord, sessionId: string, opts?: { force?:
     if (!opts?.force && target.backupKind === 'directory_tree') {
         const abs = resolveSafePath(target.relativePath);
         let exists = false; try { await fs.access(abs); exists = true; } catch { /* 不存在 */ }
-        if (exists) return `❌ [undo 拒绝]：目标路径 [${target.relativePath}] 已存在，拒绝覆盖。请先手动处理（删除或改名）后重试。`;
+        if (exists) return toolT().undoTargetExists(target.relativePath);
     }
     // 软警告：该文件在本次备份之后是否还有更新的未回退变更（提示回退顺序，不阻断）
     const newerWarning = opts?.force ? "" : await checkNewerChange(target, sessionId);
@@ -92,16 +93,16 @@ async function doRestore(target: UndoRecord, sessionId: string, opts?: { force?:
         msg = await dispatchRestore(target);
     } catch (e: any) {
         // 还原失败：保持记录未回退（可重试）；reverse 若已生成则成孤儿，由 gcOrphanBackups 回收
-        throw new Error(`回退执行失败（记录未标记已回退，可重试）: ${e?.message ?? e}`);
+        throw new Error(toolT().undoExecFail(e?.message ?? String(e)));
     }
     await markRestored(sessionId, target.undoId, reverse?.reverseId);
     if (reverse) await appendReverseRecord(target, reverse, sessionId);
     // ★ 反向备份提示：directory_tree 回退时目标必不存在（前置检查已拒），ensureReverseBackup 不生成反向 →
     //   该回退为单向，明确告知模型不可再次 undo_restore 回退此操作，避免信赖"双向可逆"提示误判。
     const reverseNote = reverse
-        ? `\n（反向备份 ${reverse.reverseId.slice(0, 8)} 已生成，可再次 undo_restore 回退此回退）`
-        : (target.backupKind === 'directory_tree' ? `\n（⚠️ 此为目录树回退，未生成反向备份，无法再次 undo_restore 回退此操作）` : '');
-    return `✅ [undo 成功]：${msg}${reverseNote}${newerWarning}`;
+        ? toolT().undoReverseNote(reverse.reverseId.slice(0, 8))
+        : (target.backupKind === 'directory_tree' ? toolT().undoDirTreeNoReverse : '');
+    return toolT().undoOk(msg + reverseNote + newerWarning);
 }
 
 /**
@@ -116,9 +117,7 @@ async function checkNewerChange(target: UndoRecord, sessionId: string): Promise<
         r.relativePath === target.relativePath &&
         (r.timestamp || "") > (target.timestamp || "")
     );
-    return hasNewer
-        ? `\n⚠️ 注意：[${target.relativePath}] 在此次备份之后还有更新的未回退变更。本次回退会覆盖它们（回退结果会注明是否生成反向备份：若已生成可再次 undo_restore 反向回退恢复）。若要按顺序回退，建议先回退最新的一项（undo_restore restore_last=true）。`
-        : "";
+    return hasNewer ? toolT().undoNewerWarning(target.relativePath) : "";
 }
 
 /** 反向备份产物：reverseId + 实际落盘形态/路径（由实时 stat 决定，可能与 target.backupKind 不同——见 creation_marker）。 */
@@ -166,7 +165,7 @@ async function dispatchRestore(r: UndoRecord): Promise<string> {
     switch (r.backupKind) {
         case 'creation_marker': {
             await fs.rm(absPath, { force: true });
-            return `已删除新建文件 [${r.relativePath}]`;
+            return toolT().undoDeletedFile(r.relativePath);
         }
         case 'file_content': {
             // 父目录可能已被删，先重建
@@ -174,13 +173,13 @@ async function dispatchRestore(r: UndoRecord): Promise<string> {
             const backupAbs = path.join(getUndoBackupRoot(r.sessionId), r.undoId, 'content');
             const content = await fs.readFile(backupAbs);
             await fs.writeFile(absPath, content);
-            return `已恢复 [${r.relativePath}] 至备份前内容（${r.fileSizeBefore ?? content.byteLength} 字节）`;
+            return toolT().undoRestoredFile(r.relativePath, r.fileSizeBefore ?? content.byteLength);
         }
         case 'directory_tree': {
             await fs.mkdir(path.dirname(absPath), { recursive: true });
             const src = path.join(getUndoBackupRoot(r.sessionId), r.undoId, 'tree');
             await fs.cp(src, absPath, { recursive: true, force: true, preserveTimestamps: true }); // 异步拷贝，避免 cpSync 阻塞事件循环
-            return `已恢复目录树 [${r.relativePath}]（约 ${r.fileSizeBefore ?? 0} 字节）`;
+            return toolT().undoRestoredTree(r.relativePath, r.fileSizeBefore ?? 0);
         }
     }
 }

@@ -14,6 +14,7 @@
  */
 import type OpenAI from "openai";
 import { AgentEvent } from "./type.ts";
+import { agentT } from "./strings.ts";
 import { processToolCall, ToolCallContext, ToolCallOutcome } from "./toolExecution.ts";
 import { appendMessage, appendMessages } from "@/session/transcript.ts";
 import { buildImageFollowUpParts } from "@/session/contentParts.ts";
@@ -123,7 +124,7 @@ export const scheduleToolCalls = async function* (
     const fillRestPlaceholders = async (fromIdx: number) => {
         const tcs = assistantMessage.tool_calls!;
         for (let j = fromIdx + 1; j < tcs.length; j++) {
-            const ph = "（已跳过：终结类工具之后的并行调用未执行）";
+            const ph = agentT().skippedAfterTerminal;
             message.push({ role: 'tool', tool_call_id: tcs[j].id, content: ph });
             noteWrite(await appendMessage({ sessionId, role: 'tool', tool_call_id: tcs[j].id, content: ph }), 'appendMessage(placeholder)');
         }
@@ -167,7 +168,7 @@ export const scheduleToolCalls = async function* (
         // 上一工具已中止 → 剩余全部补占位并退出（终结类不受影响：其 processToolCall 终结判定先于 abort）
         if (abortedDuringTools) {
             for (let j = idx; j < tcs.length; j++) {
-                const ph = "（已中止，未执行）";
+                const ph = agentT().abortedNotExecuted;
                 message.push({ role: 'tool', tool_call_id: tcs[j].id, content: ph });
                 noteWrite(await appendMessage({ sessionId, role: 'tool', tool_call_id: tcs[j].id, content: ph }), 'appendMessage(placeholder)');
             }
@@ -215,7 +216,7 @@ export const scheduleToolCalls = async function* (
                     const firstOc = outcomeByTc.get(p.dupOf)!;
                     const n = (dupSeq.get(p.dupOf) ?? 1) + 1;
                     dupSeq.set(p.dupOf, n);
-                    const note = `(同轮重复调用 #${n}，已复用 #1 的结果)\n`;
+                    const note = agentT().repeatReuseNote(n);
                     oc = { ...firstOc, toolCallId: p.tc.id, resultForModel: note + firstOc.resultForModel, resultForUser: note + firstOc.resultForUser, imageAttachments: undefined };
                 } else {
                     oc = outcomeByTc.get(p.tc)!;
@@ -272,7 +273,7 @@ export const scheduleToolCalls = async function* (
                     return { kind: 'terminal', terminalText: oc.terminal.plan || oc.resultForUser, ...degradedField() };
                 } else if (oc.terminal.kind === 'enter_plan_mode') {
                     yield { type: 'plan.enterRequested', reason: oc.terminal.reason || '' };
-                    return { kind: 'terminal', terminalText: oc.terminal.reason ? `📋 模型请求进入计划模式：${oc.terminal.reason}` : oc.resultForUser, ...degradedField() };
+                    return { kind: 'terminal', terminalText: oc.terminal.reason ? agentT().planEnterTerminal(oc.terminal.reason) : oc.resultForUser, ...degradedField() };
                 } else {
                     // ★ P1-6 generic 终结（terminal:true 声明）：结果只给用户，不再回喂模型续推（本轮到此为止）
                     return { kind: 'terminal', terminalText: oc.resultForUser, ...degradedField() };
