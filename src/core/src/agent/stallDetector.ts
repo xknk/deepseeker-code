@@ -55,6 +55,11 @@ export const READONLY_TOOLS = new Set([
     "read_project_guide", "recall", "get_git_diff", "git_status", "git_log", "find_references",
     "get_diagnostics", "goto_definition", "view_symbol_outline", "web_search", "web_fetch",
 ]);
+/** 态查询类工具（R1 豁免面）：args 是对可变工作区状态的查询键——args 相同 ≠ 查到的是同一份
+ *  内容，edit 落地后同参复查 diff/status/log 是验证动作而非空转（2026-11-20 误报实锤：3 次
+ *  edit 全成功后 3 次同参 get_git_diff 被判 R1，20 秒后即成功 commit）。窗口内有 edit 时整类
+ *  不计入 R1；「edit 在场但零沉淀」的空转仍由 R6 盯（净变更平坦 + edit 在场），分层不漏。 */
+export const STATE_QUERY_TOOLS = new Set(["get_git_diff", "git_status", "git_log"]);
 
 // ============ 路径 / args 规范化（纯函数，batch 方案 §12：朴素就够，不引相似度算法） ============
 
@@ -131,6 +136,7 @@ export interface CallRec {
     sig: string;
     isEdit: boolean;
     isReadonly: boolean;
+    isStateQuery: boolean;
     target: string;
     argsDigest: string;
     t: number;
@@ -280,6 +286,7 @@ export class StallDetector {
                 sig: similarSigOf(args),
                 isEdit: EDIT_TOOLS.has(toolName),
                 isReadonly: READONLY_TOOLS.has(toolName),
+                isStateQuery: STATE_QUERY_TOOLS.has(toolName),
                 target: editTargetOf(args),
                 argsDigest: digest.slice(0, 120),
                 t,
@@ -366,11 +373,15 @@ export class StallDetector {
 
     // —— 规则实现 ——
 
-    /** R1 重复模式：同 (tool, 规范化 args) 窗口内 ≥3 次且跨轮（轮内重复 repeatBreaker 已管）。 */
+    /** R1 重复模式：同 (tool, 规范化 args) 窗口内 ≥3 次且跨轮（轮内重复 repeatBreaker 已管）。
+     *  态查询类豁免：窗口内有 edit 落地时，同参 diff/status/log 复查是验证动作不计入
+     *  （STATE_QUERY_TOOLS 注释含 11-20 误报还原）。 */
     private r1Check(t: number): { rule: string; evidence: string } | null {
+        const windowHasEdit = this.calls.some((c) => c.isEdit && t - c.t <= R1_WINDOW_MIN * MIN);
         const groups = new Map<string, { tool: string; n: number; rounds: Set<number> }>();
         for (const c of this.calls) {
             if (t - c.t > R1_WINDOW_MIN * MIN) continue;
+            if (c.isStateQuery && windowHasEdit) continue;
             const key = `${c.toolName} ${c.argsKey}`;
             const g = groups.get(key) ?? { tool: c.toolName, n: 0, rounds: new Set<number>() };
             g.n += 1;

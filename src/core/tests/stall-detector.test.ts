@@ -80,6 +80,52 @@ test("R1 重复：同 tool+args ×3 跨轮 → 强命中 R1，证据子句带窗
     assert.deepEqual(e.weak, []);
 });
 
+// ============ R1 态查询豁免（2026-11-20 误报修正：edit 后同参 diff 复查 ≠ 空转） ============
+
+test("R1 态查询豁免：窗口内有 edit 时，同参 get_git_diff ×3 跨 3 轮不计入 R1（11-20 误报复现）", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    // 11-20 真实形态：edit → 同参 diff 复查跨 3 轮（args 相同、worktree 状态在变）
+    h.det.feed({ type: "round.start", round: 23 });
+    h.det.feed({ type: "tool.start", toolCallId: "d1", toolName: "get_git_diff", args: { path: "src/a.ts" } });
+    h.det.feed({ type: "tool.start", toolCallId: "e1", toolName: "edit_file", args: { path: "src/a.ts" } });
+    h.det.feed({ type: "round.start", round: 24 });
+    h.det.feed({ type: "tool.start", toolCallId: "e2", toolName: "edit_file", args: { path: "src/a.ts" } });
+    h.det.feed({ type: "round.start", round: 25 });
+    h.det.feed({ type: "tool.start", toolCallId: "d2", toolName: "get_git_diff", args: { path: "src/a.ts" } });
+    h.det.feed({ type: "round.start", round: 26 });
+    h.det.feed({ type: "tool.start", toolCallId: "d3", toolName: "get_git_diff", args: { path: "src/a.ts" } });
+    await h.det.tick();
+    const e = h.evals[0];
+    assert.deepEqual(e.strong, [], "edit 进行中的同参 diff 复查是验证动作，不得判空转（当时 20 秒后即成功 commit）");
+    assert.deepEqual(e.weak, [], "edit 在场也不构成 R2（全只读条件不成立）");
+});
+
+test("R1 态查询反面：窗口内零 edit 时同参 get_git_diff ×3 仍判 R1（豁免不得制造漏报）", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    for (const [id, r] of [["d1", 1], ["d2", 2], ["d3", 3]] as const) {
+        h.det.feed({ type: "round.start", round: r });
+        h.det.feed({ type: "tool.start", toolCallId: id, toolName: "get_git_diff", args: { path: "src/a.ts" } });
+    }
+    await h.det.tick();
+    assert.deepEqual(h.evals[0].strong.map((r) => r.rule), ["R1"], "无 edit 的同参 diff 重复仍算空转");
+});
+
+test("R1 豁免不外溢：窗口内有 edit 时同参 read_file ×3 仍判 R1（豁免只限态查询类）", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    h.det.feed({ type: "round.start", round: 1 });
+    h.det.feed({ type: "tool.start", toolCallId: "r1", toolName: "read_file", args: { path: "src/a.ts" } });
+    h.det.feed({ type: "tool.start", toolCallId: "e1", toolName: "edit_file", args: { path: "src/b.ts" } });
+    h.det.feed({ type: "round.start", round: 2 });
+    h.det.feed({ type: "tool.start", toolCallId: "r2", toolName: "read_file", args: { path: "src/a.ts" } });
+    h.det.feed({ type: "round.start", round: 3 });
+    h.det.feed({ type: "tool.start", toolCallId: "r3", toolName: "read_file", args: { path: "src/a.ts" } });
+    await h.det.tick();
+    assert.deepEqual(h.evals[0].strong.map((r) => r.rule), ["R1"], "同参复读同一文件与 edit 无关，照判");
+});
+
 // ============ R2 只读空转（弱信号） ============
 
 test("R2 弱信号：strong 为空、weak 仅 R2——弱信号不单独触发动作（政策层职责）", async () => {
