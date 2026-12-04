@@ -39,13 +39,15 @@ interface Harness {
     net: { value: number; newFiles: string[] };
 }
 
-/** 标准事件形状：R1 强信号（同参 edit_file ×3 跨 2 轮）在当前假时刻喂入。 */
+/** 标准事件形状：R1 强信号（同参 edit_file ×4 跨 3 轮；spun 面阈值 R1_SPUN_MIN_HITS=4）在当前假时刻喂入。 */
 const feedR1 = (h: Harness, args: any = { path: "src/a.ts", old_str: "x", new_str: "y" }): void => {
     h.wd.feed({ type: "round.start", round: 1 });
     h.wd.feed({ type: "tool.start", toolCallId: "c1", toolName: "edit_file", args });
     h.wd.feed({ type: "tool.start", toolCallId: "c2", toolName: "edit_file", args });
     h.wd.feed({ type: "round.start", round: 2 });
     h.wd.feed({ type: "tool.start", toolCallId: "c3", toolName: "edit_file", args });
+    h.wd.feed({ type: "round.start", round: 3 });
+    h.wd.feed({ type: "tool.start", toolCallId: "c4", toolName: "edit_file", args });
 };
 
 const makeWatchdog = (over: Partial<ConstructorParameters<typeof BatchWatchdog>[0]> & { ac?: AbortController } = {}): Harness => {

@@ -7,6 +7,7 @@
  */
 import { toolFailure, CustomTool, ToolSafetyLevel, ToolContext } from "../type.ts";
 import { listUndoable, restoreByUndoId, restoreLast, findByUndoIdPrefix } from "../undo/restore.ts";
+import { undoT } from "./strings/undoStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 export const undoTools: CustomTool[] = [
     {
@@ -21,13 +22,13 @@ export const undoTools: CustomTool[] = [
             safetyLevel: ToolSafetyLevel.SAFE,
             isSync: true,
             async execute(_args: any, ctx: ToolContext) {
-                if (!ctx?.sessionId) return toolFailure(`[undo_list 失败]：缺少会话上下文。`);
+                if (!ctx?.sessionId) return toolFailure(undoT().listNoSession);
                 const list = await listUndoable(ctx.sessionId);
-                if (!list.length) return `（当前会话没有可回退的变更。）`;
+                if (!list.length) return undoT().listEmpty;
                 const lines = list.map((r, i) =>
                     `${i + 1}. undoId=${r.undoId.slice(0, 8)} · ${r.operationType} · ${r.relativePath} · ${r.timestamp}`
                 );
-                return `[可回退项 ${list.length} 条，按时间倒序]\n${lines.join("\n")}\n\n用 undo_restore(undoId=...) 精确回退，或 undo_restore(restore_last=true) 回退最近一项。`;
+                return `${undoT().listHeader(list.length)}\n${lines.join("\n")}${undoT().listFooter}`;
             },
         },
     },
@@ -47,19 +48,19 @@ export const undoTools: CustomTool[] = [
             isSync: true,
             requireApproval: (args: any) =>
                 args?.restore_last
-                    ? `申请回退最近一次文件变更（restore_last）。该操作会改写磁盘文件。`
-                    : `申请回退文件变更（undoId=${String(args?.undoId ?? "").slice(0, 8)}）。该操作会改写磁盘文件。`,
+                    ? undoT().approvalRestoreLast
+                    : undoT().approvalRestoreById(String(args?.undoId ?? "").slice(0, 8)),
             async execute(args: any, ctx: ToolContext) {
-                if (!ctx?.sessionId) return toolFailure(`[undo_restore 失败]：缺少会话上下文。`);
+                if (!ctx?.sessionId) return toolFailure(undoT().restoreNoSession);
                 try {
                     if (args?.restore_last) return await restoreLast(ctx.sessionId);
-                    if (!args?.undoId) return toolFailure(`[undo_restore 失败]：需提供 undoId，或设 restore_last=true。`);
+                    if (!args?.undoId) return toolFailure(undoT().restoreNeedArg);
                     // 支持前缀匹配（用户/模型可能只填前 8 位）
                     const target = await findByUndoIdPrefix(ctx.sessionId, String(args.undoId));
-                    if (!target) return toolFailure(`[undo_restore 失败]：找不到 undoId 前缀 "${args.undoId}" 对应的记录，请用 undo_list 核对。`);
+                    if (!target) return toolFailure(undoT().restoreNotFound(String(args.undoId)));
                     return await restoreByUndoId(target.undoId, ctx.sessionId);
                 } catch (e: any) {
-                    return toolFailure(`[undo_restore 失败]：${e?.message ?? e}`);
+                    return toolFailure(undoT().restoreFail(e?.message ?? String(e)));
                 }
             },
         },

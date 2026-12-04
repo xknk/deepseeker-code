@@ -7,13 +7,14 @@
  */
 import { msgText, imageUrlsOf } from "./contentParts.ts";
 import { isEventLine, type TranscriptLine } from "./transcript.ts";
+import { exportT } from "./exportStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /** 单块（工具参数/结果）最大内嵌字符数：超出截断并标注，导出物供人阅读而非完整取证。 */
 const BLOCK_MAX = 4000;
 
 /** 截断超长文本（保序取头，尾注截断标记）。 */
 const clip = (t: string, max = BLOCK_MAX): string =>
-    t.length > max ? t.slice(0, max) + `\n…（已截断，原文 ${t.length} 字符）` : t;
+    t.length > max ? t.slice(0, max) + exportT().truncSuffix(t.length) : t;
 
 /**
  * 围栏代码块：若内容本身含连续反引号，自动加长围栏长度防提前闭合（Markdown 长围栏语义）。
@@ -46,8 +47,8 @@ const oneLine = (t: string, max = 120): string => t.replace(/\s+/g, " ").trim().
 /** 工具调用折叠块（参数 + 配对结果；result 为空则省结果段）。 */
 const toolDetails = (name: string, argsText: string, resultText: string): string => {
     const head = `🛠 ${name}${argsText ? `（${escapeHtmlSafe(oneLine(argsText))}）` : ""}`;
-    let body = `\n**参数**\n\n${fenceBlock("json", prettyArgs(argsText))}\n`;
-    if (resultText) body += `\n**结果**\n\n${fenceBlock("", resultText)}\n`;
+    let body = `\n${exportT().sectionArgs}\n\n${fenceBlock("json", prettyArgs(argsText))}\n`;
+    if (resultText) body += `\n${exportT().sectionResult}\n\n${fenceBlock("", resultText)}\n`;
     return `<details>\n<summary>${head}</summary>\n${body}\n</details>`;
 };
 
@@ -80,8 +81,8 @@ export const conversationToMarkdown = (
             const imgs = imageUrlsOf(m.content).length;
             if (!text.trim() && !imgs) continue;
             messageCount++;
-            const imgNote = imgs ? `（含 ${imgs} 张图片附件）\n` : "";
-            sections.push(`## 🧑 用户 · ${time}\n\n${imgNote}${text.trim()}\n`);
+            const imgNote = imgs ? exportT().imgAttachmentNote(imgs) : "";
+            sections.push(`${exportT().userHeading(time)}\n\n${imgNote}${text.trim()}\n`);
         } else if (role === "assistant") {
             const text = typeof m.content === "string" ? m.content.trim() : "";
             const calls = Array.isArray(m.tool_calls) ? (m.tool_calls as Array<Record<string, any>>) : [];
@@ -90,7 +91,7 @@ export const conversationToMarkdown = (
             let body = "";
             if (text) body += `${text}\n`;
             if (typeof m.reasoning_content === "string" && m.reasoning_content.trim()) {
-                body += `\n<details>\n<summary>💭 思考过程</summary>\n\n${fenceBlock("", m.reasoning_content)}\n\n</details>\n`;
+                body += `\n<details>\n<summary>${exportT().thinkingSummary}</summary>\n\n${fenceBlock("", m.reasoning_content)}\n\n</details>\n`;
             }
             for (const tc of calls) {
                 const id = typeof tc?.id === "string" ? tc.id : "";
@@ -99,7 +100,7 @@ export const conversationToMarkdown = (
                 if (id) pendingCalls.set(id, { name, argsText });
                 else body += `\n${toolDetails(name, argsText, "")}\n`; // 无 id 无法配对，就地折叠展示
             }
-            if (text || body.trim()) sections.push(`## 🤖 助手 · ${time}\n\n${body}`);
+            if (text || body.trim()) sections.push(`${exportT().assistantHeading(time)}\n\n${body}`);
         } else if (role === "tool") {
             const id = typeof m.tool_call_id === "string" ? m.tool_call_id : "";
             const resultText = typeof m.content === "string" ? m.content : "";
@@ -111,26 +112,26 @@ export const conversationToMarkdown = (
                 if (last >= 0) sections[last] += `\n${toolDetails(call.name, call.argsText, resultText)}\n`;
             } else if (resultText) {
                 // 孤儿结果行（assistant 行缺失/损坏）：就地折叠，导出不丢数据
-                sections.push(`## 🛠 工具结果 · ${time}\n\n<details>\n<summary>🛠（未配对的工具结果）</summary>\n\n${fenceBlock("", resultText)}\n\n</details>\n`);
+                sections.push(`${exportT().unpairedToolHeading(time)}\n\n<details>\n<summary>${exportT().unpairedToolSummary}</summary>\n\n${fenceBlock("", resultText)}\n\n</details>\n`);
             }
         }
         // 其它 role（防御）：跳过
     }
 
     const head = [
-        "# DeepSeeker-Code 会话导出",
+        exportT().exportTitle,
         "",
-        `- 会话 ID：\`${meta.sessionId}\``,
-        ...(meta.title ? [`- 标题：${meta.title}`] : []),
-        `- 导出时间：${fmtTime(new Date().toISOString())}`,
-        `- 消息：${messageCount} 条`,
+        exportT().metaSessionId(meta.sessionId),
+        ...(meta.title ? [exportT().metaTitle(meta.title)] : []),
+        exportT().metaExportTime(fmtTime(new Date().toISOString())),
+        exportT().metaMessageCount(messageCount),
         "",
         "---",
         "",
         "",
     ].join("\n");
 
-    return head + sections.join("\n---\n\n") + (sections.length ? "\n" : "（空会话）\n");
+    return head + sections.join("\n---\n\n") + (sections.length ? "\n" : exportT().emptySession);
 };
 
 /** 导出文件名建议：`deepseeker-<标题slug|会话id前8>-<yyyyMMdd-HHmmss>.md`（Windows 非法字符已清洗）。 */

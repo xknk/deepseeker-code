@@ -8,6 +8,7 @@
 import { toolFailure, CustomTool, ToolSafetyLevel, ToolContext } from "../type.ts";
 import { setTodos } from "@/session/store.ts";
 import { Todo } from "@/observability/type.ts";
+import { todoT } from "./strings/todoStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 const MAX_TODOS = 50;
 const VALID_STATUS = new Set<Todo["status"]>(["pending", "in_progress", "completed"]);
@@ -41,12 +42,12 @@ export const todoTools: CustomTool[] = [
             isSync: true,
             async execute(args: { todos: Todo[] }, ctx?: ToolContext) {
                 if (!ctx?.sessionId) {
-                    return toolFailure(`[todo_write 失败]：缺少会话上下文（sessionId），无法持久化任务清单。`);
+                    return toolFailure(todoT().noSession);
                 }
                 const todos = Array.isArray(args.todos) ? args.todos : [];
 
                 if (todos.length > MAX_TODOS) {
-                    return toolFailure(`[todo_write 失败]：任务条数 ${todos.length} 超过上限 ${MAX_TODOS}，请合理拆分。`);
+                    return toolFailure(todoT().tooMany(todos.length, MAX_TODOS));
                 }
 
                 // 轻量校验 + 规范化：content 去空、status 兜底
@@ -62,7 +63,7 @@ export const todoTools: CustomTool[] = [
 
                 const emptyContent = cleaned.filter(t => !t.content);
                 if (emptyContent.length) {
-                    return toolFailure(`[todo_write 失败]：有 ${emptyContent.length} 条任务缺少 content，请补全后再提交。`);
+                    return toolFailure(todoT().emptyContent(emptyContent.length));
                 }
 
                 const inProgressCount = cleaned.filter(t => t.status === "in_progress").length;
@@ -79,7 +80,7 @@ export const todoTools: CustomTool[] = [
                     return `${mark} ${i + 1}. ${t.content}`;
                 });
                 return [
-                    `✅ [todo_write] 任务清单已更新：共 ${cleaned.length} 项 | 进行中 ${inProgressCount} | 已完成 ${completedCount}`,
+                    todoT().updated(cleaned.length, inProgressCount, completedCount),
                     ...lines
                 ].join("\n");
             }

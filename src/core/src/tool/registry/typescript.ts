@@ -19,6 +19,7 @@ import { getTs, getLanguageService, posToLineCol, lineColToPos, realpathNative, 
 import { resolveReadablePath, getContainingRoot } from "../guard.ts";
 import { assertReadable } from "./fs.ts";
 import { maskSecretsInContent } from "../privacyMask.ts";
+import { tsT } from "./strings/typescriptStrings.ts";   // ★ #15 屏显串双语（2026-12-03）：结果/错误串查词表，description 保持模型面中文
 
 /** 单文件体积上限（防 minified 巨型文件 AST/type-check 吃内存）——同 view_symbol_outline。 */
 const MAX_FILE_BYTES = 1024 * 1024;
@@ -42,7 +43,7 @@ const precheck = async (displayPath: string, absPath: string): Promise<string | 
     if (extBlock) return extBlock;
     const stat = await fs.stat(absPath);
     if (stat.size > MAX_FILE_BYTES) {
-        return `⚠️ [文件过大]：[${displayPath}] 约 ${Math.round(stat.size / 1024)}KB，超过 ${MAX_FILE_BYTES / 1024}KB 上限（防全量 type-check 吃内存）。`;
+        return tsT().fileTooLarge(displayPath, Math.round(stat.size / 1024), MAX_FILE_BYTES / 1024);
     }
     return null;
 };
@@ -107,10 +108,10 @@ const diagnoseOneFile = async (
         const body = shown.map(e =>
             `${displayPath}:${e.line}:${e.column}  ${e.label}${e.code ? " " + e.code : ""}  ${e.msg}`,
         ).join("\n");
-        const tail = overflow ? `\n…(另有 ${overflow} 条诊断未显示，请缩小范围或用 run_command 跑 tsc 看全量)…` : "";
+        const tail = overflow ? tsT().diagOverflowTail(overflow) : "";
         return { ok: true, errors, warnings, text: `[Diagnostics: ${displayPath}] ${errors} error(s), ${warnings} warning(s)\n${body}${tail}` };
     } catch (e: any) {
-        return { ok: false, result: toolFailure(`类型诊断失败 [${displayPath}]: ${e?.message ?? e}`) };
+        return { ok: false, result: toolFailure(tsT().diagFailOne(displayPath, e?.message ?? String(e))) };
     }
 };
 
@@ -141,13 +142,13 @@ export const typescriptTools: CustomTool[] = [
             async execute(args: { path?: string; paths?: string[]; check_js?: boolean }, _ctx?: ToolContext) {
                 try {
                     const TS = await getTs();
-                    if (!TS) return `⚠️ [类型诊断不可用]：typescript 模块未加载（VSCode 扩展内可用；CLI 环境未必安装 typescript）。可改用 run_command 跑 \`tsc --noEmit\`。`;
+                    if (!TS) return tsT().diagUnavailable;
 
                     // ★ 批量模式：paths 数组优先；单条老参数（path）向后兼容归一为长度 1 的列表。
                     //   单文件失败（不存在/超限/被拦）不中断整批，计入失败数单独展示。
                     const targets = args.paths && args.paths.length > 0 ? args.paths : (args.path ? [args.path] : []);
-                    if (targets.length === 0) return toolFailure(`[参数缺失]：请传 path（单文件）或 paths（批量，改完多个文件后一次验证）。`);
-                    if (targets.length > MAX_DIAG_FILES) return toolFailure(`[参数超限]：单次批量诊断最多 ${MAX_DIAG_FILES} 个文件（收到 ${targets.length} 个）。请分批调用，或用 run_command 跑 \`tsc --noEmit\` 做项目级全量诊断。`);
+                    if (targets.length === 0) return toolFailure(tsT().diagNoTargets);
+                    if (targets.length > MAX_DIAG_FILES) return toolFailure(tsT().diagTooManyTargets(MAX_DIAG_FILES, targets.length));
 
                     const results = [];
                     for (const p of targets) results.push(await diagnoseOneFile(TS, p, args.check_js));
@@ -159,14 +160,14 @@ export const typescriptTools: CustomTool[] = [
                     const sections: string[] = [];
                     for (let i = 0; i < results.length; i++) {
                         const r = results[i];
-                        if (!r.ok) { failed++; sections.push(`—— ${targets[i]}（诊断未产出）——\n${r.result.content}`); continue; }
+                        if (!r.ok) { failed++; sections.push(`${tsT().diagSectionFail(targets[i])}\n${r.result.content}`); continue; }
                         totalErr += r.errors; totalWarn += r.warnings;
                         if (r.errors === 0 && r.warnings === 0) clean++;
-                        sections.push(`—— ${targets[i]} ——\n${r.text}`);
+                        sections.push(`${tsT().diagSectionOk(targets[i])}\n${r.text}`);
                     }
-                    return `[批量诊断: ${targets.length} 个文件] 共 ${totalErr} error(s), ${totalWarn} warning(s)；${clean} 个文件干净${failed ? `，${failed} 个诊断失败` : ""}\n\n${sections.join("\n\n")}`;
+                    return `${tsT().diagBatchSummary(targets.length, totalErr, totalWarn, clean, failed)}\n\n${sections.join("\n\n")}`;
                 } catch (e: any) {
-                    return toolFailure(`类型诊断失败: ${e?.message ?? e}`);
+                    return toolFailure(tsT().diagFailAll(e?.message ?? String(e)));
                 }
             },
         },
@@ -197,21 +198,21 @@ export const typescriptTools: CustomTool[] = [
                 const { path: displayPath, line, column } = args;
                 try {
                     const TS = await getTs();
-                    if (!TS) return `⚠️ [跳转定义不可用]：typescript 模块未加载（VSCode 扩展内可用；CLI 环境未必安装 typescript）。`;
+                    if (!TS) return tsT().gotoUnavailable;
                     const absPath = realpathNative(resolveReadablePath(displayPath));
                     const block = await precheck(displayPath, absPath);
                     if (block) return block;
 
                     const { ls } = await getLanguageService(TS, absPath);
                     const program = ls.getProgram();
-                    if (!program) return toolFailure(`无法取得 TS program（内部错误）。`);
+                    if (!program) return toolFailure(tsT().noProgram);
                     const sf = program.getSourceFile(absPath);
-                    if (!sf) return toolFailure(`文件未纳入 program：${displayPath}（可能无对应 tsconfig 或解析失败）。`);
+                    if (!sf) return toolFailure(tsT().fileNotInProgram(displayPath));
 
                     const pos = lineColToPos(TS, sf, line, column);
                     const defs = ls.getDefinitionAtPosition(absPath, pos);
                     if (!defs || defs.length === 0) {
-                        return `No definition found at ${displayPath}:${line}:${column}（确认定位在标识符上，非空白/字面量/关键字）。`;
+                        return tsT().noDefinition(displayPath, line, column);
                     }
 
                     const wsRoot = getContainingRoot(absPath);
@@ -229,7 +230,7 @@ export const typescriptTools: CustomTool[] = [
                     });
                     return `[Goto Definition: ${displayPath}:${line}:${column}]\n${out.join("\n")}`;
                 } catch (e: any) {
-                    return toolFailure(`跳转定义失败 [${displayPath}:${line}:${column}]: ${e?.message ?? e}`);
+                    return toolFailure(tsT().gotoFail(displayPath, line, column, e?.message ?? String(e)));
                 }
             },
         },
@@ -261,21 +262,21 @@ export const typescriptTools: CustomTool[] = [
                 const { path: displayPath, line, column } = args;
                 try {
                     const TS = await getTs();
-                    if (!TS) return `⚠️ [查找引用不可用]：typescript 模块未加载（VSCode 扩展内可用；CLI 环境未必安装 typescript）。`;
+                    if (!TS) return tsT().refsUnavailable;
                     const absPath = realpathNative(resolveReadablePath(displayPath));
                     const block = await precheck(displayPath, absPath);
                     if (block) return block;
 
                     const { ls } = await getLanguageService(TS, absPath);
                     const program = ls.getProgram();
-                    if (!program) return toolFailure(`无法取得 TS program（内部错误）。`);
+                    if (!program) return toolFailure(tsT().noProgram);
                     const sf = program.getSourceFile(absPath);
-                    if (!sf) return toolFailure(`文件未纳入 program：${displayPath}（可能无对应 tsconfig 或解析失败）。`);
+                    if (!sf) return toolFailure(tsT().fileNotInProgram(displayPath));
 
                     const pos = lineColToPos(TS, sf, line, column);
                     const groups = ls.findReferences(absPath, pos);
                     if (!groups || groups.length === 0) {
-                        return `No references found at ${displayPath}:${line}:${column}（确认定位在标识符上，非空白/字面量/关键字）。`;
+                        return tsT().noReferences(displayPath, line, column);
                     }
 
                     const wsRoot = getContainingRoot(absPath);
@@ -307,7 +308,7 @@ export const typescriptTools: CustomTool[] = [
                         const defLib = isLibFile(g.definition.fileName) ? "  (declaration/library)" : "";
                         // definition.name 可能含换行（别名组带 "(alias) <签名>" 前缀）——压平成单行防输出折断
                         const defName = (g.definition.name || "(anonymous)").replace(/\s+/g, " ");
-                        const header = `${defName}${g.definition.kind ? ` [${g.definition.kind}]` : ""} — ${g.references.length} 处引用（声明 ${defLoc}）${defLib}`;
+                        const header = tsT().refsHeader(defName, g.definition.kind, g.references.length, defLoc, defLib);
                         const bodyLines: string[] = [];
                         for (const r of g.references) {
                             if (shown >= MAX_REF_ENTRIES) { overflow++; continue; }
@@ -320,10 +321,10 @@ export const typescriptTools: CustomTool[] = [
                         }
                         sections.push([header, ...bodyLines].join("\n"));
                     }
-                    const tail = overflow > 0 ? `\n…(另有 ${overflow} 处引用未显示；符号过热可改用 grep 按调用名扫描，或分文件缩小范围)…` : "";
+                    const tail = overflow > 0 ? tsT().refsOverflowTail(overflow) : "";
                     return `[References: ${displayPath}:${line}:${column}]\n${sections.join("\n")}${tail}`;
                 } catch (e: any) {
-                    return toolFailure(`查找引用失败 [${displayPath}:${line}:${column}]: ${e?.message ?? e}`);
+                    return toolFailure(tsT().refsFail(displayPath, line, column, e?.message ?? String(e)));
                 }
             },
         },

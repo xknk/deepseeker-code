@@ -17,6 +17,7 @@ import { fetch as undiciFetch } from "undici";
 import { killTree } from "../registry/background.ts";
 import { appConfig } from "@/config/index.ts";
 import { toolFailure } from "@/tool/type.ts";
+import { mcpT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /** MCP server 配置：type 决定 transport（缺省按 command/url 推断） */
 export interface McpServerConfig {
@@ -68,7 +69,7 @@ const MCP_MAX_LINE_CHARS = 2 * 1024 * 1024;
 const MCP_MAX_RESULT_CHARS = appConfig.MAX_TOOL_RESULT_CHARS;
 const capResultText = (text: string): string =>
     text.length > MCP_MAX_RESULT_CHARS
-        ? text.slice(0, MCP_MAX_RESULT_CHARS) + `\n\n[... MCP 结果过长，已截断 ${text.length - MCP_MAX_RESULT_CHARS} 字符 ...]`
+        ? text.slice(0, MCP_MAX_RESULT_CHARS) + mcpT().resultTruncated(text.length - MCP_MAX_RESULT_CHARS)
         : text;
 
 /**
@@ -85,7 +86,7 @@ const joinContentText = (result: any): string => {
     const capped = capResultText(text);
     if (result?.isError) {
         // callTool 契约为 raw string（loader 的 mcp_call execute 再经 toolFailure 结构化包装）
-        return toolFailure(`[MCP 工具报错]\n${capped || JSON.stringify(result)}`).content;
+        return toolFailure(mcpT().toolErrorResult(capped || JSON.stringify(result))).content;
     }
     return capped || JSON.stringify(result);
 };
@@ -99,10 +100,10 @@ export const joinResourceContents = (result: any): string => {
     const contents = Array.isArray(result?.contents) ? result.contents : [];
     const parts = contents.map((c: any) => {
         if (typeof c?.text === "string") return c.text;
-        if (c?.blob) return `[二进制资源 ${c?.uri ?? ""}（mimeType=${c?.mimeType ?? "未知"}），已省略 base64 内容]`;
+        if (c?.blob) return mcpT().binaryResourceOmitted(c?.uri ?? "", c?.mimeType ?? "unknown");
         return "";
     }).filter(Boolean);
-    return capResultText(parts.length > 0 ? parts.join("\n\n") : "(资源无文本内容)");
+    return capResultText(parts.length > 0 ? parts.join("\n\n") : mcpT().resourceNoText);
 };
 
 /**
@@ -121,7 +122,7 @@ export const joinPromptMessages = (result: any): string => {
         if (content?.type === "text" && typeof content.text === "string") return content.text;
         return "";
     }).filter(Boolean);
-    return capResultText(parts.length > 0 ? parts.join("\n\n") : "(prompt 无文本内容)");
+    return capResultText(parts.length > 0 ? parts.join("\n\n") : mcpT().promptNoText);
 };
 
 /** 客户端信息（握手用），与 serverName 解耦 */
@@ -215,7 +216,7 @@ export class McpStdioClient extends McpBaseClient {
     /** 启动子进程并完成 initialize 握手 */
     async start(): Promise<void> {
         const { command, args = [], env } = this.config;
-        if (!command) throw new Error("MCP stdio 配置缺少 command");
+        if (!command) throw new Error(mcpT().stdioConfigMissingCommand);
         this.proc = spawn(command, args, {
             stdio: ["pipe", "pipe", "pipe"],
             // ★ 环境变量白名单透传（见 buildSafeEnv）：不全量透传 process.env，
@@ -228,7 +229,7 @@ export class McpStdioClient extends McpBaseClient {
             detached: process.platform !== "win32",
         });
         if (!this.proc.stdin || !this.proc.stdout) {
-            throw new Error("MCP server 未提供可用的 stdin/stdout");
+            throw new Error(mcpT().noStdioStreams);
         }
 
         // 换行分隔的 JSON-RPC 分帧
@@ -250,11 +251,11 @@ export class McpStdioClient extends McpBaseClient {
         // ★ 子进程退出（含被信号杀死——只触发 exit 不触发 error）：立即 reject 所有 pending，
         //   避免调用方挂满 30s 超时（server 崩溃后调用任意 MCP 工具会卡 30s）。
         this.proc.on("exit", (code, signal) => {
-            const reason = signal ? `信号 ${signal}` : `退出码 ${code}`;
-            const hint = this.stderrBuf.trim() ? `\n[stderr 尾部] ${this.stderrBuf.trim().slice(-500)}` : "";
+            const reason = signal ? mcpT().exitReasonSignal(signal) : mcpT().exitReasonCode(code);
+            const hint = this.stderrBuf.trim() ? mcpT().stderrTail(this.stderrBuf.trim().slice(-500)) : "";
             for (const p of this.pending.values()) {
                 clearTimeout(p.timer);
-                p.reject(new Error(`MCP server 已退出（${reason}）${hint}`));
+                p.reject(new Error(mcpT().serverExited(reason, hint)));
             }
             this.pending.clear();
         });
@@ -277,7 +278,7 @@ export class McpStdioClient extends McpBaseClient {
         // ★ S-2：行长硬限——防异常/恶意 MCP server 吐单行巨型 JSON-RPC（readline 已缓冲进内存，
         //   此处阻止 JSON.parse 把巨型串放大成深对象树致 OOM/CPU 飙升）。超限丢弃该行并告警。
         if (trimmed.length > MCP_MAX_LINE_CHARS) {
-            console.warn(`⚠️ [MCP] 丢弃超长 JSON-RPC 行（${trimmed.length} 字符 > 上限 ${MCP_MAX_LINE_CHARS}），server=${this.serverName}`);
+            console.warn(mcpT().droppedLongRpcLine(trimmed.length, MCP_MAX_LINE_CHARS, this.serverName));
             return;
         }
         let msg: any;
@@ -292,7 +293,7 @@ export class McpStdioClient extends McpBaseClient {
     }
 
     private send(obj: any): void {
-        if (!this.proc?.stdin?.writable) throw new Error("MCP server stdin 不可写（进程可能已退出）");
+        if (!this.proc?.stdin?.writable) throw new Error(mcpT().stdinNotWritable);
         this.proc.stdin.write(JSON.stringify(obj) + "\n");
     }
 
@@ -306,7 +307,7 @@ export class McpStdioClient extends McpBaseClient {
             const timer = setTimeout(() => {
                 if (this.pending.has(id)) {
                     this.pending.delete(id);
-                    reject(new Error(`MCP 请求超时（${REQUEST_TIMEOUT_MS / 1000}s）: ${method}`));
+                    reject(new Error(mcpT().requestTimeout(REQUEST_TIMEOUT_MS / 1000, method)));
                 }
             }, REQUEST_TIMEOUT_MS);
             this.pending.set(id, { resolve, reject, timer });
@@ -347,7 +348,7 @@ export class McpStreamableHttpClient extends McpBaseClient {
     constructor(public readonly serverName: string, private config: McpServerConfig) { super(); }
 
     private get url(): string {
-        if (!this.config.url) throw new Error("MCP HTTP 配置缺少 url");
+        if (!this.config.url) throw new Error(mcpT().httpConfigMissingUrl);
         return this.config.url;
     }
 
@@ -446,7 +447,7 @@ export class McpStreamableHttpClient extends McpBaseClient {
         } finally {
             try { reader.releaseLock(); } catch { /* ignore */ }
         }
-        throw new Error(`MCP HTTP SSE 流结束，未拿到 id=${expectedId} 的响应`);
+        throw new Error(mcpT().sseResponseMissing(String(expectedId)));
     }
 
     dispose(): void {
@@ -474,7 +475,7 @@ export class McpSSEClient extends McpBaseClient {
     }
 
     private get baseUrl(): string {
-        if (!this.config.url) throw new Error("MCP SSE 配置缺少 url");
+        if (!this.config.url) throw new Error(mcpT().sseConfigMissingUrl);
         return this.config.url;
     }
 
@@ -485,14 +486,14 @@ export class McpSSEClient extends McpBaseClient {
             headers: { Accept: "text/event-stream", ...(this.config.headers || {}) },
             signal: this.abort.signal,
         });
-        if (!res.ok || !res.body) throw new Error(`MCP SSE 连接失败：HTTP ${res.status}`);
+        if (!res.ok || !res.body) throw new Error(mcpT().sseConnectFail(res.status));
         // 常驻读流：路由响应（按 id）+ 捕获 endpoint 事件
         this.readStream(res.body as any);
         // 等 endpoint 事件，限时 30s（防异常 SSE server 连上却不发 endpoint 导致 start 永久挂起）
         await Promise.race([
             this.endpointReady,
             new Promise<void>((_, reject) => setTimeout(
-                () => reject(new Error("MCP SSE 等待 endpoint 事件超时")),
+                () => reject(new Error(mcpT().sseEndpointTimeout)),
                 REQUEST_TIMEOUT_MS,
             )),
         ]);
@@ -523,7 +524,7 @@ export class McpSSEClient extends McpBaseClient {
                     const u = new URL(payload, this.baseUrl);
                     const baseHost = new URL(this.baseUrl).host;
                     if (u.host !== baseHost) {
-                        console.warn(`⚠️ [MCP SSE] server 指定的 endpoint host "${u.host}" 与 baseUrl "${baseHost}" 不一致，已拒绝（防 SSRF/凭据泄露）`);
+                        console.warn(mcpT().sseEndpointHostMismatch(u.host, baseHost));
                         return;
                     }
                     this.endpoint = u.toString();
@@ -564,7 +565,7 @@ export class McpSSEClient extends McpBaseClient {
             } catch { /* 流断开/abort：静默，pending 由超时/dispose 兜底 */ }
             finally {
                 // 流结束：reject 所有未决 pending（server 已断）
-                for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error("MCP SSE 流已关闭")); }
+                for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error(mcpT().sseStreamClosed)); }
                 this.pending.clear();
             }
         })();
@@ -581,13 +582,13 @@ export class McpSSEClient extends McpBaseClient {
     }
 
     protected request(method: string, params: any): Promise<any> {
-        if (!this.endpoint) return Promise.reject(new Error("MCP SSE endpoint 尚未就绪"));
+        if (!this.endpoint) return Promise.reject(new Error(mcpT().sseEndpointNotReady));
         const id = this.nextId++;
         return new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
                 if (this.pending.has(id)) {
                     this.pending.delete(id);
-                    reject(new Error(`MCP 请求超时（${REQUEST_TIMEOUT_MS / 1000}s）: ${method}`));
+                    reject(new Error(mcpT().requestTimeout(REQUEST_TIMEOUT_MS / 1000, method)));
                 }
             }, REQUEST_TIMEOUT_MS);
             this.pending.set(id, { resolve, reject, timer });
@@ -600,7 +601,7 @@ export class McpSSEClient extends McpBaseClient {
                 if (this.pending.has(id)) {
                     clearTimeout(timer);
                     this.pending.delete(id);
-                    reject(new Error(`MCP SSE POST 失败: ${e?.message ?? e}`));
+                    reject(new Error(mcpT().ssePostFail(e?.message ?? String(e))));
                 }
             });
         });

@@ -24,6 +24,7 @@ import { withLockRetry } from "@/common/fsRetry.ts";
 import { WORKSPACE_ROOT } from "../guard.ts";
 import { killBackgroundTasksUnder } from "../registry/background.ts";
 import { drainAllSessionWorktrees } from "./sessionRegistry.ts";
+import { toolT } from "../strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /** worktree 句柄：create 返回，remove/harvestDiff 消费。 */
 export interface WorktreeHandle {
@@ -106,7 +107,7 @@ export const createWorktree = async (sessionId: string, stepId: string, baseRef 
             throw e;
         }
     }
-    console.log(`🌿 [worktree] 创建 ${branch} → ${wtPath}（base=${baseSha.slice(0, 8)}${baseRef === "HEAD" ? "" : ` ← ${baseRef}`}@${path.basename(adminCwd)}）`);
+    console.log(toolT().wtCreated(branch, wtPath, baseSha.slice(0, 8), baseRef === "HEAD" ? "" : ` ← ${baseRef}`, path.basename(adminCwd)));
     return { path: wtPath, branch, baseSha };
 };
 
@@ -125,21 +126,21 @@ export const harvestDiff = async (wt: WorktreeHandle): Promise<string> => {
             if (e?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && typeof e.stdout === "string") stdout = e.stdout;
             else throw e;
         }
-        if (!stdout.trim()) return "（该 worktree 相对基座无改动）";
+        if (!stdout.trim()) return toolT().wtNoDiff;
         const HEAD = 60, TAIL = 60;
         const lines = stdout.split("\n");
         if (lines.length > HEAD + TAIL) {
             const omitted = lines.length - HEAD - TAIL;
             return [
-                `[Worktree Diff | 省略中间约 ${omitted} 行，保留首 ${HEAD} + 末 ${TAIL} 行]`,
+                toolT().wtDiffOmitted(omitted, HEAD, TAIL),
                 lines.slice(0, HEAD).join("\n"),
-                `\n[... ⚠️ 中间 ${omitted} 行已隐藏 ...]`,
+                toolT().wtDiffHidden(omitted),
                 lines.slice(-TAIL).join("\n"),
             ].join("\n");
         }
         return stdout;
     } catch (error: any) {
-        return `（收割 diff 失败: ${error?.message || error}）`;
+        return toolT().wtDiffFail(error?.message || String(error));
     }
 };
 
@@ -206,7 +207,7 @@ export const commitWorktreeChanges = async (wt: WorktreeHandle, message: string,
                         head = await readHead();
                     }
                 } catch (e: any) {
-                    console.warn(`⚠️ [worktree] Batch-Trace 尾注补打失败（不影响交付）: ${`${e?.stderr || e?.message || e}`.trim().slice(0, 160)}`);
+                    console.warn(toolT().wtTraceAppendFail(`${e?.stderr || e?.message || e}`.trim().slice(0, 160)));
                 }
             }
             return { committed: false, sha: head, noChanges, trailerAdded: trailerAdded || undefined };
@@ -216,7 +217,7 @@ export const commitWorktreeChanges = async (wt: WorktreeHandle, message: string,
         return { committed: true, sha: await readHead(), noChanges: false };
     } catch (e: any) {
         const text = `${e?.stderr || ""} ${e?.message || e}`.trim().replace(/\s+/g, " ");
-        console.warn(`⚠️ [worktree] 收尾提交失败（改动仍在该 worktree 内，重启即丢）: ${text}`);
+        console.warn(toolT().wtCommitFailWarn(text));
         return { committed: false, sha: "", noChanges: false, error: text.slice(0, 300) };
     }
 };
@@ -258,7 +259,7 @@ const prunePatchBucket = async (dir: string, incomingBytes: number, capBytes = P
         if (total - freed + incomingBytes <= capBytes) break;
         try { await fs.promises.unlink(path.join(dir, f.name)); freed += f.size; } catch { /* 已被并发删除 */ }
     }
-    if (freed > 0) console.log(`♻️ [worktree] 补丁桶超限，淘汰最旧产物 ${(freed / 1024 / 1024).toFixed(1)}MB`);
+    if (freed > 0) console.log(toolT().wtPatchBucketEvicted((freed / 1024 / 1024).toFixed(1)));
 };
 
 /**
@@ -293,10 +294,10 @@ export const sweepExpiredKeepBranches = async (repoRoot?: string): Promise<strin
             return { name, ageMs: now - Number(ts) * 1000 };
         }).filter((e) => Number.isFinite(e.ageMs) && e.ageMs > KEEP_BRANCH_RETENTION_MS);
         for (const e of expired) {
-            try { await runGit(["branch", "-D", e.name]); } catch (err: any) { console.warn(`⚠️ [worktree] 保留分支回收失败 ${e.name}: ${err?.message ?? err}`); }
+            try { await runGit(["branch", "-D", e.name]); } catch (err: any) { console.warn(toolT().wtKeepBranchRecycleFail(e.name, err?.message ?? String(err))); }
         }
         if (expired.length > 0) {
-            console.log(`♻️ [worktree] 回收过期保留分支 ${expired.length} 条（>${KEEP_BRANCH_RETENTION_MS / 86400000} 天）：${expired.map((e) => e.name).join("、")}`);
+            console.log(toolT().wtKeepBranchRecycled(expired.length, KEEP_BRANCH_RETENTION_MS / 86400000, expired.map((e) => e.name)));
         }
         return expired.map((e) => e.name);
     } catch {
@@ -337,7 +338,7 @@ export const removeWorktree = async (
 ): Promise<string | undefined> => {
     const runGit = (args: string[]): ReturnType<typeof runMainGit> =>
         gitWithLongpaths(args, { cwd: opts?.repoRoot ?? WORKSPACE_ROOT, maxBuffer: 1024 * 1024 * 5 });
-    try { await killBackgroundTasksUnder(wt.path); } catch (e: any) { console.warn(`⚠️ [worktree] kill 后台任务失败: ${e?.message || e}`); }
+    try { await killBackgroundTasksUnder(wt.path); } catch (e: any) { console.warn(toolT().wtKillBgFail(e?.message || String(e))); }
     try {
         await runGit(["worktree", "remove", "--force", wt.path]);
     } catch (e: any) {
@@ -345,7 +346,7 @@ export const removeWorktree = async (
         // 兜底本身也会撞瞬时锁（Defender 对刚关闭的文件树短暂持锁）→ withLockRetry 自愈；
         // 重试耗尽不再静默吞掉——console.warn 留痕，残留交由下次启动期 sweep 兜底。
         await withLockRetry(() => fs.promises.rm(wt.path, { recursive: true, force: true }))
-            .catch((e2: any) => console.warn(`⚠️ [worktree] 兜底删除目录失败（残留待启动期清扫）: ${e2?.message ?? e2}`));
+            .catch((e2: any) => console.warn(toolT().wtRmFallbackFail(e2?.message ?? String(e2))));
     }
     try { await runGit(["worktree", "prune"]); } catch { /* ignore */ }
     if (opts?.keepBranch) {
@@ -353,15 +354,15 @@ export const removeWorktree = async (
         try {
             // 此刻分支已不被任何 worktree 检出（上方 remove 完成），改名放行
             await runGit(["branch", "-m", wt.branch, keep]);
-            console.log(`🌿 [worktree] 保留分支 ${wt.branch} → ${keep}（7 天后启动期回收）`);
+            console.log(toolT().wtKeepBranchKept(wt.branch, keep));
             return keep;
         } catch (e: any) {
-            console.warn(`⚠️ [worktree] 保留分支改名失败（保留原名 ${wt.branch}，不删产物）: ${e?.message ?? e}`);
+            console.warn(toolT().wtKeepBranchRenameFail(wt.branch, e?.message ?? String(e)));
             return wt.branch;
         }
     }
     try { await runGit(["branch", "-D", wt.branch]); } catch { /* 分支可能已被删或被占用，忽略 */ }
-    console.log(`🧹 [worktree] 移除 ${wt.branch} (${wt.path})`);
+    console.log(toolT().wtRemoved(wt.branch, wt.path));
     return undefined;
 };
 
@@ -406,7 +407,7 @@ export const sweepOrphanedWorktrees = async (rootOverride?: string): Promise<voi
     }
     if (swept > 0) {
         try { await runMainGit(["worktree", "prune"]); } catch { /* ignore */ }
-        console.log(`🧹 [worktree] 启动期清扫 ${swept} 个孤儿 worktree${skippedYoung > 0 ? `（跳过 ${skippedYoung} 个近期活跃，可能是并行进程在用）` : ""}`);
+        console.log(toolT().wtStartupSweep(swept, skippedYoung));
     }
 };
 

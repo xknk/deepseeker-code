@@ -8,6 +8,7 @@ import { toolFailure, CustomTool, ToolSafetyLevel, ToolContext } from "../type.t
 import { getActiveWorkspaceRoot, resolveReadablePath, getAllowedWorkspaceRoots } from "../guard.ts";
 import { execFileSmart } from "@/common/index.ts";
 import { maskSecretsInContent } from "../privacyMask.ts";
+import { searchT } from "./strings/searchStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 import path from "path";
 import fs from "fs/promises";
 
@@ -44,7 +45,7 @@ export const searchTools: CustomTool[] = [
             async execute(args: { query: string; is_regex?: boolean; path?: string; context?: number }, ctx?: ToolContext) { // 💡 优化 1：显式声明返回值类型，堵死上层接口编译报错
                 try {
                     const cleanQuery = (args.query || "").trim();
-                    if (!cleanQuery) return toolFailure("[检索失败]：传入的检索关键词不能为空。");
+                    if (!cleanQuery) return toolFailure(searchT().queryRequired);
 
                     const pattern = args.is_regex ? cleanQuery : escapeRegExp(cleanQuery);
 
@@ -112,22 +113,22 @@ export const searchTools: CustomTool[] = [
                         killSignal: "SIGKILL",
                     });
 
-                    if (!stdout.trim()) return `未找到与 "${args.query}" 相关的任何代码匹配项。`;
+                    if (!stdout.trim()) return searchT().noMatches(args.query);
 
                     const resultLines = stdout.split("\n").filter(Boolean);
                     const MAX_GREP_LINES = 300; // 含上下文行后单匹配膨胀，由 200 上调以容纳更多命中
                     if (resultLines.length > MAX_GREP_LINES) {
-                        return resultLines.slice(0, MAX_GREP_LINES).join("\n") + `\n\n[... 匹配项过多，已隐藏剩余的 ${resultLines.length - MAX_GREP_LINES} 条结果，建议更换更精准的关键词，或用 path 参数限定到具体目录/项目后重试 ...]`;
+                        return resultLines.slice(0, MAX_GREP_LINES).join("\n") + searchT().hitsHiddenTail(resultLines.length - MAX_GREP_LINES);
                     }
                     return resultLines.join("\n");
                 } catch (error: any) {
                     // 💡 优化 3：优雅降级，ripgrep 找不到内容时正常退出码是 1，不属于常规报错
-                    if (error.code === 1) return `未找到与 "${args.query}" 相关的任何代码匹配项。`;
+                    if (error.code === 1) return searchT().noMatches(args.query);
                     // ★ 超时（30s 兜底触发）：给友好提示而非裸"检索失败"，建议缩小范围
-                    if (error.killed || error.signal) return toolFailure(`⏳ [检索超时]：30s 内未完成（疑似命中巨型/异常文件）。建议缩小关键词或限定目录后重试。`);
+                    if (error.killed || error.signal) return toolFailure(searchT().timeout);
                     // ★ 失败文案必须经 toolFailure() 出厂（#8b 起返回结构化 ToolExecuteResult，status='failed'），
                     //   tests/tool-failure-consistency.test.ts 扫裸失败文案守门（2026-09-15 起不再靠自觉）
-                    return toolFailure(`检索失败: ${error.message}`);
+                    return toolFailure(searchT().scanFail(error.message));
                 }
             },
         },

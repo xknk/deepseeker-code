@@ -22,6 +22,7 @@ import path from "path";
 import { homedir } from "os";
 import { toolFailure, CustomTool, ToolSafetyLevel, ToolContext } from "../type.ts";
 import { validateToolArgs } from "@/tool/argsValidator.ts";
+import { mcpT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 import { appConfig } from "@/config/index.ts";
 import {
     McpClient,
@@ -84,7 +85,7 @@ async function readMcpConfig(): Promise<Record<string, McpServerConfig>> {
         }
         return out;
     } catch (e: any) {
-        console.warn(`⚠️ [MCP] 配置文件解析失败（${configPath}）: ${e.message}`);
+        console.warn(mcpT().configParseFail(configPath, e.message));
         return {};
     }
 }
@@ -97,7 +98,7 @@ function createMcpClient(name: string, cfg: McpServerConfig): McpClient {
     const type = cfg.type ?? (cfg.url ? "http" : "stdio");
     if (type === "http") return new McpStreamableHttpClient(name, cfg);
     if (type === "sse") return new McpSSEClient(name, cfg);
-    if (!cfg.command) throw new Error(`MCP server "${name}" 为 stdio 但缺少 command`);
+    if (!cfg.command) throw new Error(mcpT().stdioMissingCommand(name));
     return new McpStdioClient(name, cfg);
 }
 
@@ -119,7 +120,7 @@ function wrapTool(serverName: string, rawTool: any, client: McpClient): CustomTo
             safetyLevel: ToolSafetyLevel.DANGER, // MCP server 可执行任意逻辑，默认高危
             isSync: true,
             requireApproval: (args: any) =>
-                `⚠️【MCP 工具审批】\n服务: ${serverName} / 工具: ${rawTool.name}\n参数: ${JSON.stringify(args)}`,
+                mcpT().approvalTool(serverName, rawTool.name, JSON.stringify(args)),
             async execute(args: any, _ctx?: ToolContext) {
                 const result = await client.callTool(rawTool.name, args);
                 return `[MCP ${serverName}/${rawTool.name}]\n${result}`;
@@ -167,10 +168,10 @@ const mcpResourceTools: CustomTool[] = [
                             description: r.description, mimeType: r.mimeType,
                         });
                     } catch (e: any) {
-                        console.warn(`⚠️ [MCP] listResources "${c.serverName}" 失败（已跳过）: ${e?.message ?? e}`);
+                        console.warn(mcpT().listResourcesFail(c.serverName, e?.message ?? String(e)));
                     }
                 }
-                if (out.length === 0) return server ? `(server "${server}" 无资源或不支持 resources)` : "(无 MCP server 暴露资源)";
+                if (out.length === 0) return server ? mcpT().noResourcesServer(server) : mcpT().noResourcesAtAll;
                 return `[MCP resources]\n${out.map(r => `- [${r.server}] ${r.uri}（${r.name}${r.description ? `：${r.description}` : ""}${r.mimeType ? `，${r.mimeType}` : ""}）`).join("\n")}`;
             },
         },
@@ -191,13 +192,13 @@ const mcpResourceTools: CustomTool[] = [
             safetyLevel: ToolSafetyLevel.DANGER,
             isSync: true,
             requireApproval: (args: any) =>
-                `⚠️【MCP 资源读取审批】\n服务: ${args?.server} / uri: ${args?.uri}\n（将把 MCP server 提供的内容拉入模型上下文；请确认来源可信、不含敏感数据）`,
+                mcpT().approvalReadResource(args?.server, args?.uri),
             async execute(args: any) {
                 const { server, uri } = args ?? {};
-                if (!server || !uri) return toolFailure("[read_mcp_resource] 缺少 server 或 uri。");
+                if (!server || !uri) return toolFailure(mcpT().readResMissingArgs);
                 const c = findClient(server);
-                if (!c) return toolFailure(`未连接的 MCP server：${server}`);
-                if (!c.supportsResources) return toolFailure(`server "${server}" 不支持 resources。`);
+                if (!c) return toolFailure(mcpT().serverNotConnected(server));
+                if (!c.supportsResources) return toolFailure(mcpT().serverNoResources(server));
                 const text = await c.readResource(uri);
                 return `[MCP resource ${server}${uri}]\n${text}`;
             },
@@ -237,11 +238,11 @@ const mcpPromptTools: CustomTool[] = [
                             arguments: p.arguments,
                         });
                     } catch (e: any) {
-                        console.warn(`⚠️ [MCP] listPrompts "${c.serverName}" 失败（已跳过）: ${e?.message ?? e}`);
+                        console.warn(mcpT().listPromptsFail(c.serverName, e?.message ?? String(e)));
                     }
                 }
-                if (out.length === 0) return server ? `(server "${server}" 无 prompt 或不支持 prompts)` : "(无 MCP server 暴露 prompt)";
-                return `[MCP prompts]\n${out.map(p => `- [${p.server}] ${p.name}${p.description ? `：${p.description}` : ""}${Array.isArray(p.arguments) && p.arguments.length ? `（参数：${p.arguments.map((a: any) => a.name + (a.required ? "*" : "")).join(", ")}）` : ""}`).join("\n")}`;
+                if (out.length === 0) return server ? mcpT().noPromptsServer(server) : mcpT().noPromptsAtAll;
+                return `[MCP prompts]\n${out.map(p => mcpT().promptsHeaderLine(p.server, p.name, p.description ?? "", Array.isArray(p.arguments) && p.arguments.length ? p.arguments.map((a: any) => a.name + (a.required ? "*" : "")).join(", ") : "")).join("\n")}`;
             },
         },
     },
@@ -262,13 +263,13 @@ const mcpPromptTools: CustomTool[] = [
             safetyLevel: ToolSafetyLevel.DANGER,
             isSync: true,
             requireApproval: (args: any) =>
-                `⚠️【MCP prompt 获取审批】\n服务: ${args?.server} / prompt: ${args?.name}\n（将把 MCP server 渲染的 prompt 文本拉入模型上下文；请确认来源可信）`,
+                mcpT().approvalGetPrompt(args?.server, args?.name),
             async execute(args: any) {
                 const { server, name, arguments: pargs } = args ?? {};
-                if (!server || !name) return toolFailure("[get_mcp_prompt] 缺少 server 或 name。");
+                if (!server || !name) return toolFailure(mcpT().getPromptMissingArgs);
                 const c = findClient(server);
-                if (!c) return toolFailure(`未连接的 MCP server：${server}`);
-                if (!c.supportsPrompts) return toolFailure(`server "${server}" 不支持 prompts。`);
+                if (!c) return toolFailure(mcpT().serverNotConnected(server));
+                if (!c.supportsPrompts) return toolFailure(mcpT().serverNoPrompts(server));
                 const text = await c.getPrompt(name, pargs);
                 return `[MCP prompt ${server}/${name}]\n${text}`;
             },
@@ -322,13 +323,13 @@ const mcpDispatcherTools: CustomTool[] = [
                                 ? Object.keys(t.inputSchema.properties) : [];
                             const required = Array.isArray(t?.inputSchema?.required) ? t.inputSchema.required : [];
                             const argList = props.map((p: string) => (required as string[]).includes(p) ? `${p}*` : p).join(", ");
-                            lines.push(`- [${c.serverName}] ${t.name}${t.description ? `：${String(t.description).split("\n")[0]}` : ""}${argList ? `（参数：${argList}）` : ""}`);
+                            lines.push(mcpT().toolsHeaderLine(c.serverName, t.name, t.description ? String(t.description).split("\n")[0] : "", argList));
                         }
                     } catch (e: any) {
-                        console.warn(`⚠️ [MCP] listTools "${c.serverName}" 失败（已跳过）: ${e?.message ?? e}`);
+                        console.warn(mcpT().listToolsFail(c.serverName, e?.message ?? String(e)));
                     }
                 }
-                if (lines.length === 0) return server ? `(server "${server}" 未连接或无工具)` : "(无已连接的 MCP server)";
+                if (lines.length === 0) return server ? mcpT().noToolsServer(server) : mcpT().noToolsAtAll;
                 return `[MCP tools]\n${lines.join("\n")}`;
             },
         },
@@ -359,11 +360,11 @@ const mcpDispatcherTools: CustomTool[] = [
             requireApproval: (args: any) => {
                 const a = args?.args;
                 const rendered = a === undefined || a === null ? "{}" : typeof a === "string" ? a : JSON.stringify(a);
-                return `⚠️【MCP 工具审批】\n服务: ${args?.server} / 工具: ${args?.tool}\n参数: ${rendered}`;
+                return mcpT().approvalCallTool(args?.server, args?.tool, rendered);
             },
             async execute(args: any) {
                 const { server, tool } = args ?? {};
-                if (!server || !tool) return toolFailure("[mcp_call] 缺少 server 或 tool（先用 mcp_list_tools 查目录）。");
+                if (!server || !tool) return toolFailure(mcpT().callMissingArgs);
                 let parsed: any = {};
                 if (args.args !== undefined && args.args !== null) {
                     if (typeof args.args === "string") {
@@ -371,17 +372,17 @@ const mcpDispatcherTools: CustomTool[] = [
                         if (args.args.trim() && args.args.trim() !== "{}") {
                             try { parsed = JSON.parse(args.args); }
                             catch {
-                                return toolFailure(`[mcp_call] args 不是合法 JSON：${String(args.args).slice(0, 200)}。请传该工具参数的对象（无参数传 {}）。`, "syntax");
+                                return toolFailure(mcpT().callArgsBadJson(String(args.args).slice(0, 200)), "syntax");
                             }
                         }
                     } else if (typeof args.args === "object" && !Array.isArray(args.args)) {
                         parsed = args.args;
                     } else {
-                        return toolFailure(`[mcp_call] args 需为参数对象或 JSON 字符串，收到 ${typeof args.args}。请修正后重试。`, "syntax");
+                        return toolFailure(mcpT().callArgsWrongType(typeof args.args), "syntax");
                     }
                 }
                 const c = findClient(server);
-                if (!c) return toolFailure(`未连接的 MCP server：${server}（用 mcp_list_tools 查看已连接列表）`);
+                if (!c) return toolFailure(mcpT().serverNotConnectedHint(server));
                 // ★ #8c 增强校验：按目标工具声明的 inputSchema 校验 parsed（查不到 schema/server 未列则跳过）。
                 //   错误文案与执行层参数校验同源（「参数校验失败」），模型可据此自纠。
                 try {
@@ -389,7 +390,7 @@ const mcpDispatcherTools: CustomTool[] = [
                     if (target?.inputSchema && typeof target.inputSchema === "object") {
                         const verdict = validateToolArgs(target.inputSchema as Record<string, unknown>, parsed);
                         if (!verdict.ok) {
-                            return toolFailure(`参数校验失败：${server}/${tool} ${verdict.message}；请修正 args 后重试（schema 见 mcp_list_tools 目录）。`, "syntax");
+                            return toolFailure(mcpT().callArgsValidateFail(server, tool, verdict.message), "syntax");
                         }
                     }
                 } catch { /* 目录查询失败不拦执行（校验是增强，不是新的失败面） */ }
@@ -427,9 +428,9 @@ export async function loadMcpTools(): Promise<CustomTool[]> {
             }
             clients.push(client);
             const type = cfg.type ?? (cfg.url ? "http" : "stdio");
-            console.log(`🔌 [MCP] 已连接 "${name}"（${type}）：${rawTools.length} 个工具`);
+            console.log(mcpT().connectedLog(name, type, rawTools.length));
         } catch (e: any) {
-            console.warn(`⚠️ [MCP] 连接 "${name}" 失败（已跳过）: ${e.message}`);
+            console.warn(mcpT().connectFail(name, e.message));
             try { client.dispose(); } catch { /* ignore */ }
         }
     }
@@ -449,17 +450,17 @@ export async function initMcpTools(into: CustomTool[]): Promise<void> {
     const mcpTools = await loadMcpTools();
     if (clients.length > 0) {
         into.push(...mcpDispatcherTools);
-        console.log(`🔌 [MCP] dispatcher 模式：注入 mcp_list_tools + mcp_call（覆盖 ${clients.length} 个 server / ${mcpTools.length} 个工具）`);
+        console.log(mcpT().dispatcherLog(clients.length, mcpTools.length));
     }
     // ★ resources/prompts 聚合工具：仅当某 server 声明对应能力时注入（无则不占工具位，保持零污染）。
     //   镜像 initSkills「有才注入」；clients 已在 loadMcpTools 内填充、能力已在各 start() 捕获。
     if (clients.some(c => c.supportsResources)) {
         into.push(...mcpResourceTools);
-        console.log(`📚 [MCP] 检测到 resources 能力，已注入 list/read_mcp_resource`);
+        console.log(mcpT().resourcesInjectedLog);
     }
     if (clients.some(c => c.supportsPrompts)) {
         into.push(...mcpPromptTools);
-        console.log(`💬 [MCP] 检测到 prompts 能力，已注入 list/get_mcp_prompt`);
+        console.log(mcpT().promptsInjectedLog);
     }
 }
 

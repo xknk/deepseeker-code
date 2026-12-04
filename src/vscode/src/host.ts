@@ -10,6 +10,7 @@
  *  - 计划两阶段：plan.proposed 存方案 → runOnce 返回后弹方案条 → accept 后带最终方案重跑实现轮。
  */
 import { handleUnifiedChat, type HostOptions } from "@/serve/chatProcessing.ts";
+import { setDefaultLocale } from "@/common/locale.ts";   // ★ #15 屏显串双语（2026-12-03）
 import type { InboundImageAttachment } from "@/channels/unifiedMessage.ts";
 import { msgText, imageUrlsOf } from "@/session/contentParts.ts";
 import { pushSessionInbox } from "@/agent/inbox.ts";
@@ -817,6 +818,8 @@ export class ChatHost {
   }
   setLocale(l: "zh" | "en"): void {
     this.locale = l;
+    // ★ #15（2026-12-03）：同步 core 的 defaultLocale 兜底档（run 内 ALS 优先，见 common/locale.ts）。
+    setDefaultLocale(l);
   }
   /** 输出风格（/output-style 命令用）：undefined=清除（默认 persona）。 */
   setOutputStyle(name: string | undefined): void {

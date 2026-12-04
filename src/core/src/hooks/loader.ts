@@ -41,6 +41,7 @@ import { appConfig } from "@/config/index.ts";
 import { replaceDeclarativeHooks } from "./registry.ts";
 import { executeHookCommand } from "./shellExecutor.ts";
 import { executeHttpHook } from "./httpExecutor.ts";
+import { hooksT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 import { runSubagent } from "@/agent/subagent.ts";
 import { agentTools } from "@/tool/index.ts";
 
@@ -129,7 +130,7 @@ const readHooksConfig = async (includeProject: boolean): Promise<RawHooksConfig>
         try {
             parsed = JSON.parse(raw);
         } catch (e: any) {
-            console.warn(`⚠️ [hooks] 配置解析失败（${configPath}）: ${e.message}`);
+            console.warn(hooksT().configParseFail(configPath, e.message));
             continue;
         }
         const hooksBlock = parsed?.hooks;
@@ -142,7 +143,7 @@ const readHooksConfig = async (includeProject: boolean): Promise<RawHooksConfig>
         //   首跑审批门（下方 compileRule）会拦截项目级 command/http/agent 的首次执行；本告警仍保留——
         //   让用户在加载期就知道有项目级 hook 存在，克隆未知仓库前可核查此文件。
         if (configPath === paths[1] && Object.keys(hooksBlock).length > 0) {
-            console.warn(`⚠️【安全提示】已加载项目级 hook 配置 [${configPath}]，其 command 将以 shell 执行。仅在信任该项目时启用；克隆未知仓库前请核查该文件以防任意命令执行。`);
+            console.warn(hooksT().projectHookSecurityNotice(configPath));
         }
     }
     return merged;
@@ -152,12 +153,12 @@ const readHooksConfig = async (includeProject: boolean): Promise<RawHooksConfig>
 const appendValidated = (merged: RawHooksConfig, hooksBlock: any, src: string, isProject: boolean, projectSourceDir?: string): void => {
     for (const [key, val] of Object.entries(hooksBlock)) {
         if (!ALL_EVENTS.includes(key as EventType)) {
-            console.warn(`⚠️ [hooks] 未知事件类型 "${key}"（${src}），已跳过`);
+            console.warn(hooksT().unknownEventType(key, src));
             continue;
         }
         const event = key as EventType;
         if (!Array.isArray(val)) {
-            console.warn(`⚠️ [hooks] 事件 "${event}" 的规则必须是数组（${src}），已跳过`);
+            console.warn(hooksT().eventRulesNotArray(event, src));
             continue;
         }
         const list = (merged[event] ??= []);
@@ -171,7 +172,7 @@ const appendValidated = (merged: RawHooksConfig, hooksBlock: any, src: string, i
 /** 校验单条规则；非法返回 null（warn + 跳过）。导出供单测覆盖类型分支（loader 文件扫描按惯例不单测）。 */
 export const validateRule = (raw: any, event: EventType, src: string, idx: number): RawHookRule | null => {
     if (!raw || typeof raw !== "object") {
-        console.warn(`⚠️ [hooks] ${event}[${idx}] 非对象（${src}），已跳过`);
+        console.warn(hooksT().ruleNotObject(`${event}[${idx}]`, src));
         return null;
     }
     const type: HookType = raw.type === 'http' || raw.type === 'prompt' || raw.type === 'agent' ? raw.type : 'command';
@@ -180,58 +181,58 @@ export const validateRule = (raw: any, event: EventType, src: string, idx: numbe
     // —— 按 type 校验各自必需字段 ——
     if (type === 'command') {
         if (typeof raw.command !== "string" || !raw.command.trim()) {
-            console.warn(`⚠️ [hooks] ${where} command 类型缺少有效 command，已跳过`);
+            console.warn(hooksT().missingCommand(where));
             return null;
         }
     } else if (type === 'http') {
         const url = typeof raw.url === "string" ? raw.url.trim() : "";
         if (!url) {
-            console.warn(`⚠️ [hooks] ${where} http 类型缺少 url，已跳过`);
+            console.warn(hooksT().missingUrl(where));
             return null;
         }
         let proto = "";
         try { proto = new URL(url).protocol; } catch { /* 非法 URL，下面拦截 */ }
         if (proto !== "http:" && proto !== "https:") {
-            console.warn(`⚠️ [hooks] ${where} http 类型 url 须为 http/https 协议（得 ${proto || "非法 URL"}），已跳过`);
+            console.warn(hooksT().badUrlProto(where, proto || hooksT().protoInvalid));
             return null;
         }
     } else if (type === 'prompt') {
         if (typeof raw.text !== "string" || !raw.text.trim()) {
-            console.warn(`⚠️ [hooks] ${where} prompt 类型缺少有效 text，已跳过`);
+            console.warn(hooksT().missingText(where));
             return null;
         }
         // prompt 注入只在进 agent 前（UserPromptSubmit）有意义；其余事件 warn+skip
         if (event !== 'UserPromptSubmit') {
-            console.warn(`⚠️ [hooks] ${where} prompt 类型仅支持 UserPromptSubmit 事件（注入只在进 agent 前生效），已跳过`);
+            console.warn(hooksT().promptOnlyUserPromptSubmit(where));
             return null;
         }
     } else { // agent
         if (typeof raw.task !== "string" || !raw.task.trim()) {
-            console.warn(`⚠️ [hooks] ${where} agent 类型缺少有效 task，已跳过`);
+            console.warn(hooksT().missingTask(where));
             return null;
         }
         // agent 评判需 ctx.toolContext（仅工具事件携带）且 deny 有意义（仅 PreToolUse 可拦截）；
         // PostToolUse 是观察型（deny 被忽略），spawn 子 agent 纯浪费 → 限制到 PreToolUse。
         if (event !== 'PreToolUse') {
-            console.warn(`⚠️ [hooks] ${where} agent 类型仅支持 PreToolUse 事件（需 ctx.toolContext 且能 deny），已跳过`);
+            console.warn(hooksT().agentOnlyPreToolUse(where));
             return null;
         }
     }
 
     // matcher 仅工具事件支持
     if (!TOOL_EVENTS.has(event) && raw.matcher !== undefined) {
-        console.warn(`⚠️ [hooks] ${where} 非工具事件不支持 matcher，已忽略`);
+        console.warn(hooksT().matcherNotSupported(where));
     }
     const matcher = TOOL_EVENTS.has(event) && typeof raw.matcher === "string" ? raw.matcher : undefined;
     const timeoutMs = typeof raw.timeoutMs === "number" && raw.timeoutMs > 0 ? raw.timeoutMs : undefined;
     // denyOnNonZero 仅对可拦截事件（PreToolUse/UserPromptSubmit）生效；prompt 类型不消费（它只注入不 deny）
     let denyOnNonZero = typeof raw.denyOnNonZero === "boolean" ? raw.denyOnNonZero : undefined;
     if (denyOnNonZero === true && !INTERCEPTABLE_EVENTS.has(event)) {
-        console.warn(`⚠️ [hooks] ${where} 非拦截事件，denyOnNonZero 不生效（仅 PreToolUse/UserPromptSubmit 可拦截），已忽略`);
+        console.warn(hooksT().denyOnNonZeroNotApplicable(where));
         denyOnNonZero = undefined;
     }
     if (type === 'prompt' && denyOnNonZero !== undefined) {
-        console.warn(`⚠️ [hooks] ${where} prompt 类型不消费 denyOnNonZero（仅注入文本，不 deny），已忽略`);
+        console.warn(hooksT().promptNoDenyOnNonZero(where));
         denyOnNonZero = undefined;
     }
     // onError：仅可拦截事件消费（观察事件抛错本就忽略）；prompt 类型不 deny 故无意义
@@ -240,7 +241,7 @@ export const validateRule = (raw: any, event: EventType, src: string, idx: numbe
         const usable = INTERCEPTABLE_EVENTS.has(event) && type !== 'prompt';
         onError = usable ? raw.onError : undefined;
         if (!usable) {
-            console.warn(`⚠️ [hooks] ${where} ${type === 'prompt' ? 'prompt 类型' : '非拦截事件'}不支持 onError，已忽略`);
+            console.warn(hooksT().onErrorNotSupported(type === 'prompt' ? hooksT().kindPrompt : hooksT().kindNonIntercepting, where));
         }
     }
     const headersRaw = raw.headers;
@@ -338,17 +339,17 @@ const firstRunGate = (raw: RawHookRule, ident: string, run: HookRule["run"]): Ho
         const req = ctx?.toolContext?.requestApproval;
         if (typeof req !== "function") {
             // ★ A7：告警文案展示实际使用的信任键（手工录入 trusted_hooks.json 时照抄）
-            console.warn(`⏭️ [hooks] ${raw.type ?? "command"} hook 首跑待审批且当前事件无审批通道，已跳过：${ident.slice(0, 120)}\n   信任键：${trustKey}\n   （可在 CLI 工具事件触发时批准「始终允许」，或把上面的信任键手动加入 ~/.deepseeker-code/trusted_hooks.json）`);
+            console.warn(hooksT().firstRunNoChannel(String(raw.type ?? "command"), ident, trustKey));
             return { deny: false };
         }
-        const kindLabel = raw.projectSource ? "项目级" : "全局";
+        const kindLabel = raw.projectSource ? hooksT().scopeProject : hooksT().scopeGlobal;
         const detail = raw.type === "http"
-            ? `${kindLabel} hook 首次运行：请求将上下文 POST 到外部 URL\n${ident}`
+            ? hooksT().firstRunHttpDetail(kindLabel, ident)
             : raw.type === "agent"
-                ? `${kindLabel} hook 首次运行：派子 agent 评判工具调用\n任务：${ident}`
-                : `${kindLabel} hook 首次运行：执行 shell 命令\n${ident}`;
+                ? hooksT().firstRunAgentDetail(kindLabel, ident)
+                : hooksT().firstRunCommandDetail(kindLabel, ident);
         // ★ A7：审批文案附实际使用的信任键（allow-always 落盘 / 手工录入都以它为键）
-        const detailWithKey = `${detail}\n信任键：${trustKey}`;
+        const detailWithKey = `${detail}${hooksT().trustKeyLine(trustKey)}`;
         let decision: any;
         try {
             decision = await req(detailWithKey, {
@@ -357,11 +358,11 @@ const firstRunGate = (raw: RawHookRule, ident: string, run: HookRule["run"]): Ho
                 sessionId: ctx?.toolContext?.sessionId ?? "",
             });
         } catch (e: any) {
-            console.warn(`⏭️ [hooks] 首跑审批通道异常，已跳过该 hook: ${e?.message ?? e}`);
+            console.warn(hooksT().firstRunChannelError(e?.message ?? String(e)));
             return { deny: false };
         }
         if (decision === "deny") {
-            console.warn(`⏭️ [hooks] 首跑审批被拒绝，本次跳过该 hook：${ident.slice(0, 120)}`);
+            console.warn(hooksT().firstRunDenied(ident));
             return { deny: false };
         }
         if (decision === "allow-always") await approveHookCommand(trustKey);
@@ -411,18 +412,18 @@ export const compileRule = (event: EventType, raw: RawHookRule): HookRule => {
                 if (!res.ok) {
                     // 子 agent 崩溃/中止/超深：按 denyOnNonZero 决策（默认 PreToolUse=true fail-closed）
                     return denyOnNonZero
-                        ? { deny: true, reason: `hook agent 评判失败：${res.output}` }
+                        ? { deny: true, reason: hooksT().agentJudgeFail(res.output) }
                         : { deny: false };
                 }
                 const decision = parseAgentDecision(res.output);
                 if (decision.explicit) {
                     return decision.deny
-                        ? { deny: true, reason: decision.reason ?? "hook agent 拒绝（未给理由）" }
+                        ? { deny: true, reason: decision.reason ?? hooksT().agentDeniedNoReason }
                         : { deny: false };
                 }
                 // 无明确 DECISION 行：按 denyOnNonZero 兜底（默认 fail-closed 拒绝）
                 return denyOnNonZero
-                    ? { deny: true, reason: "hook agent 未输出明确决策（DENY/ALLOW），按 fail-closed 拒绝" }
+                    ? { deny: true, reason: hooksT().agentNoExplicitDecision }
                     : { deny: false };
             }),
         };
@@ -444,7 +445,7 @@ export const compileRule = (event: EventType, raw: RawHookRule): HookRule => {
                 if (!res.ok) {
                     // 网络失败/超时/中止：按 denyOnNonZero 决策（镜像 command 的 timedOut 处理）
                     return denyOnNonZero
-                        ? { deny: true, reason: `hook http 请求失败：${res.error}` }
+                        ? { deny: true, reason: hooksT().httpRequestFail(res.error) }
                         : { deny: false };
                 }
                 // 响应体为 JSON 且含 { deny: true, reason } → 直接采纳对端决策；
@@ -454,7 +455,7 @@ export const compileRule = (event: EventType, raw: RawHookRule): HookRule => {
                     const parsed = JSON.parse(res.responseBody);
                     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
                         if (parsed.deny === true) {
-                            const reason = typeof parsed.reason === "string" ? parsed.reason : `hook http 拒绝（status ${res.status}）`;
+                            const reason = typeof parsed.reason === "string" ? parsed.reason : hooksT().httpDeniedDefault(res.status);
                             return { deny: true, reason };
                         }
                         const out: HookResult = {};
@@ -465,7 +466,7 @@ export const compileRule = (event: EventType, raw: RawHookRule): HookRule => {
                 } catch { /* 非 JSON 响应：退回按状态码决策 */ }
                 // 非 2xx → 按 denyOnNonZero 决策（默认 PreToolUse=true 拦）
                 if (denyOnNonZero && (res.status < 200 || res.status >= 300)) {
-                    return { deny: true, reason: `hook http 状态码 ${res.status}` };
+                    return { deny: true, reason: hooksT().httpStatusCode(res.status) };
                 }
                 return { deny: false };
             }),
@@ -486,15 +487,15 @@ export const compileRule = (event: EventType, raw: RawHookRule): HookRule => {
             });
             if (res.timedOut) {
                 return denyOnNonZero
-                    ? { deny: true, reason: `hook 执行超时（>${timeoutMs}ms）` }
+                    ? { deny: true, reason: hooksT().commandTimeout(timeoutMs) }
                     : { deny: false };
             }
             if (denyOnNonZero && res.exitCode !== 0) {
                 // ★ B4 补完（2026-11-23）：stderr → deny.reason → failResult 回灌模型（= 进 API 消息），
                 //   裸切会劈出孤立代理。注：本目录其余截断点（registry 观察视图 / shellExecutor stdout 与 stdin /
                 //   httpExecutor 响应体）按设计均不进模型，无需同步改——勿据「都截断」一并归为同类。
-                const detail = res.stderr ? `：${sliceHeadNoSplit(res.stderr, 200)}` : "";
-                return { deny: true, reason: `hook 退出码 ${res.exitCode}${detail}` };
+                const detail = res.stderr ? hooksT().stderrDetail(sliceHeadNoSplit(res.stderr, 200)) : "";
+                return { deny: true, reason: hooksT().commandExitCode(res.exitCode, detail) };
             }
             // ★ stdout JSON 决策协议（exitCode 0）：脚本可输出 {deny,reason,argsOverride,resultOverride}
             //   参与拦截/改写；普通文本输出（prettier/lint 等）静默忽略——既有 hook 零影响。
@@ -530,8 +531,8 @@ export const loadHooks = async (includeProject: boolean): Promise<number> => {
 export const initHooks = async (includeProject: boolean): Promise<void> => {
     try {
         const n = await loadHooks(includeProject);
-        if (n > 0) console.log(`🪝 [hooks] 已加载 ${n} 条声明式规则`);
+        if (n > 0) console.log(hooksT().loadedRulesLog(n));
     } catch (e: any) {
-        console.warn(`⚠️ [hooks] 加载失败（已跳过）: ${e?.message ?? e}`);
+        console.warn(hooksT().loadFail(e?.message ?? String(e)));
     }
 };

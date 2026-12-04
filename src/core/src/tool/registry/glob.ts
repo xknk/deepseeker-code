@@ -8,6 +8,7 @@ import fs from "fs/promises";
 import path from "path";
 import { toolFailure, CustomTool, ToolSafetyLevel, ToolContext } from "../type.ts";
 import { getActiveWorkspaceRoot, resolveReadablePath, initializeWorkspaceIgnore, checkIsPathIgnored } from "../guard.ts";
+import { globT } from "./strings/globStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /**
  * glob → regex（支持 ** 与 * 与 ?），无新依赖。
@@ -92,7 +93,7 @@ export const globTools: CustomTool[] = [
             async execute(args: { pattern: string; path?: string }, ctx?: ToolContext) { // 💡 优化 1：约束明确的返回值类型
                 try {
                     const cleanPattern = (args.pattern || "").trim();
-                    if (!cleanPattern) return toolFailure("[Glob失败]：传入的检索 pattern 不能为空。");
+                    if (!cleanPattern) return toolFailure(globT().patternRequired);
 
                     // ★ 显式根（与 run_command/fs 工具签名统一）：优先 ctx.cwd（已与 ALS 同源），否则回退 ALS 活动根。
                     //   消除对全局 ALS 的隐式依赖，使工具更可测、可覆盖（ctx.cwd 与 getActiveWorkspaceRoot() 等价）。
@@ -146,21 +147,22 @@ export const globTools: CustomTool[] = [
 
                     await scan(root);
 
-                    if (hits.length === 0) return `未匹配到任何文件（模式: ${cleanPattern}）`;
-                    
+                    if (hits.length === 0) return globT().noMatches(cleanPattern);
+
                     // 提示大模型触发了全局安全扫描上限
-                    const prefix = scannedCount > MAX_SCAN_LIMIT ? `⚠️ [已达到项目安全扫描上限 ${MAX_SCAN_LIMIT} 节点] ` : "";
+                    const t = globT();
+                    const prefix = scannedCount > MAX_SCAN_LIMIT ? t.scanLimitPrefix(MAX_SCAN_LIMIT) : "";
 
                     if (hits.length > 200) {
-                        return `${prefix}[Glob: ${cleanPattern} | 共 ${hits.length} 个匹配，已截断]\n`
+                        return `${prefix}${t.hitsTruncated(cleanPattern, hits.length)}\n`
                             + hits.slice(0, 200).join("\n")
-                            + `\n\n[... 匹配项过多，已隐藏剩余 ${hits.length - 200} 个结果，请缩小搜索起始目录 path ...]`;
+                            + t.hitsHiddenTail(hits.length - 200);
                     }
-                    return `${prefix}[Glob: ${cleanPattern} | ${hits.length} 个匹配]\n` + hits.join("\n");
+                    return `${prefix}${t.hitsHead(cleanPattern, hits.length)}\n` + hits.join("\n");
                 } catch (error: any) {
                     // ★ 失败文案必须经 toolFailure() 出厂（#8b 起返回结构化 ToolExecuteResult，status='failed'），
                     //   tests/tool-failure-consistency.test.ts 扫裸失败文案守门（2026-09-15 起不再靠自觉）
-                    return toolFailure(`glob 检索失败: ${error.message}`);
+                    return toolFailure(globT().scanFail(error.message));
                 }
             },
         },

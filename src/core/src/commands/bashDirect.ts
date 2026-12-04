@@ -11,6 +11,7 @@ import { exec } from "node:child_process";
 import { appendMessage } from "@/session/transcript.ts";
 import { scrubCommandEnvEx, envDropHint } from "@/tool/guard.ts";
 import { sliceHeadNoSplit, sliceTailNoSplit } from "@/session/content.ts";   // 截断防劈代理对（2026-11-13 事故同款）
+import { bashT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /** 回显/落盘共用的输出截断上限（超出省略中段；防超大日志灌爆上下文与终端）。 */
 const OUTPUT_MAX_CHARS = 4000;
@@ -37,7 +38,7 @@ export interface BashDirectResult {
 export const truncateOutput = (s: string): string => {
     if (s.length <= OUTPUT_MAX_CHARS) return s;
     const half = Math.floor(OUTPUT_MAX_CHARS / 2);
-    return `${sliceHeadNoSplit(s, half)}\n…（中段省略 ${s.length - OUTPUT_MAX_CHARS} 字符）…\n${sliceTailNoSplit(s, half)}`;
+    return `${sliceHeadNoSplit(s, half)}\n${bashT().bashMidOmitted(s.length - OUTPUT_MAX_CHARS)}\n${sliceTailNoSplit(s, half)}`;
 };
 
 /** 一次性 Buffer 解码（修 Windows 中文乱码）：中文 Windows 子进程以 OEM 代码页（cp936/GBK）输出，
@@ -86,9 +87,9 @@ export const runBashDirect = (cmd: string, cwd: string, signal?: AbortSignal): P
  *  卡 4：有凭证变量被新两层规则剔除时追加提示行（只露名不露值；经 transcript 回灌模型 = 模型也可见）。 */
 export const formatBashEntry = (cmd: string, r: BashDirectResult): string =>
     `!bash $ ${cmd}\n` +
-    (r.timedOut ? `[超时中止（>${Math.round(r.durationMs / 1000)}s）]\n` : "") +
-    (r.exitCode != null && r.exitCode !== 0 ? `[退出码 ${r.exitCode}]\n` : "") +
-    (r.output.trim() || "(无输出)") +
+    (r.timedOut ? bashT().bashTimeout(Math.round(r.durationMs / 1000)) : "") +
+    (r.exitCode != null && r.exitCode !== 0 ? bashT().bashExitCode(r.exitCode) : "") +
+    (r.output.trim() || bashT().bashNoOutput) +
     (r.droppedEnv?.length ? `\n${envDropHint(r.droppedEnv)}` : "");
 
 /** 以 user 消息落 transcript：下轮对话模型自动看到（零 contextCore 改动）。 */

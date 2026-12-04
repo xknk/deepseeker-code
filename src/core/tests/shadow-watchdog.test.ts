@@ -45,13 +45,15 @@ const makeShadow = (over: Partial<ShadowWatchdogOpts> & { auxCalls?: string[] } 
     return { shadow, lines, nowMs: () => cur, advance: (min: number) => { cur += min * MIN; } };
 };
 
-/** 标准事件形状：R1 强信号（同参 edit_file ×3 跨 2 轮）在当前假时刻喂入。 */
+/** 标准事件形状：R1 强信号（同参 edit_file ×4 跨 3 轮；spun 面阈值 R1_SPUN_MIN_HITS=4）在当前假时刻喂入。 */
 const feedR1 = (h: Harness): void => {
     h.shadow.feed({ type: "round.start", round: 1 });
     h.shadow.feed({ type: "tool.start", toolCallId: "c1", toolName: "edit_file", args: { path: "src/a.ts", old_str: "x", new_str: "y" } });
     h.shadow.feed({ type: "tool.start", toolCallId: "c2", toolName: "edit_file", args: { path: "src/a.ts", old_str: "x", new_str: "y" } });
     h.shadow.feed({ type: "round.start", round: 2 });
     h.shadow.feed({ type: "tool.start", toolCallId: "c3", toolName: "edit_file", args: { path: "src/a.ts", old_str: "x", new_str: "y" } });
+    h.shadow.feed({ type: "round.start", round: 3 });
+    h.shadow.feed({ type: "tool.start", toolCallId: "c4", toolName: "edit_file", args: { path: "src/a.ts", old_str: "x", new_str: "y" } });
 };
 
 /** 心跳事件：只刷新 lastEventAt（R3 面不触发），不产生工具记录。 */
@@ -68,7 +70,7 @@ test("强命中只记日志：R1 → strong 行；注入 auxAdjudicate 也零调
     assert.equal(h.lines.length, 1);
     assert.equal(h.lines[0].kind, "strong");
     assert.deepEqual(h.lines[0].rules, ["R1"]);
-    assert.match(h.lines[0].evidence, /同参数调用 3 次/);
+    assert.match(h.lines[0].evidence, /同参数调用 4 次/);
     assert.equal(auxCalls.length, 0, "影子期零 API 成本：注入的 auxAdjudicate 不得被调");
     // 多 tick 复核：继续活跃事件流，仍零 AUX 调用
     h.advance(6);
@@ -145,7 +147,7 @@ test("日志行 schema：七字段齐备，ts 本地时区形态，runMin/round/
     assert.equal(l.sessionId, "shadow-test");
     assert.equal(typeof l.runMin, "number");
     assert.ok(l.runMin >= 6, "runMin 从 detector 起步时刻起算");
-    assert.equal(l.round, 2, "round 取自事件流");
+    assert.equal(l.round, 3, "round 取自事件流");
     assert.equal(l.netLines, 100, "netLines 取最近 diff 采样");
 });
 
@@ -167,6 +169,8 @@ test("默认写盘：无 writeLine 注入时落 <rootDir>/.deepseeker-code/watch
         shadow.feed({ type: "tool.start", toolCallId: "c2", toolName: "edit_file", args: { path: "src/a.ts" } });
         shadow.feed({ type: "round.start", round: 2 });
         shadow.feed({ type: "tool.start", toolCallId: "c3", toolName: "edit_file", args: { path: "src/a.ts" } });
+        shadow.feed({ type: "round.start", round: 3 });
+        shadow.feed({ type: "tool.start", toolCallId: "c4", toolName: "edit_file", args: { path: "src/a.ts" } });
         await shadow.tick();
         const p = path.join(dir, ".deepseeker-code", "watchdog-shadow.jsonl");
         const raw = await fs.promises.readFile(p, "utf-8");

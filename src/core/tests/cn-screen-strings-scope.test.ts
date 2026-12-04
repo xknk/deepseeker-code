@@ -1,0 +1,112 @@
+/**
+ * @file tests/cn-screen-strings-scope.test.ts
+ * @description #15 回潮闸门（2026-12-03）：P0 屏显面文件（core 产出、经 tool.end/审批/回显上屏）的
+ *  「非注释、非 description 的中文字符串字面量」行数必须 ≤ 白名单——白名单=施工终态快照
+ *  （schema description 是模型面提示词工程串，有意保留中文；测试/词表文件不在扫描范围）。
+ *  口径与 .ai-docs/core屏显串英文输出化方案-2026-12-03.md §二 一致：**是否要改=串是否上屏给人看**。
+ *  新增屏显中文串必须：入词表（i18n-core-tables.test.ts 钉 parity/纯度）或显式改白名单并注明理由。
+ */
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+
+const CN = /[一-鿿]/;
+/** 行内「引号包裹且含中文」的近似判定（模板串多行值只算首行——与施工期扫描器同口径）。 */
+const STR_LIT = /(['"`])[^'"`\n]*[一-鿿][^'"`\n]*\1/;
+
+/**
+ * 白名单：文件 → 允许的残留行数（施工终态快照）。
+ * 残留构成：schema description 续行（description: 键匹配行已被排除，多行拼接的后续行在此计入）+
+ * 模型面提示词串（§二「不动」清单）。超限=新增了屏显中文串，必须入词表或改白名单说明。
+ */
+const WHITELIST: Record<string, number> = {
+    // —— agent 域（模型面提示词串为残留主体：truncate/systemPrompt/agentNudges/subagent/recall 等整文件不动）——
+    "src/core/src/agent/runAgent.ts": 1,   // 残留 1 行=模块头注释式字符串表（模型面），已核
+    "src/core/src/agent/toolExecution.ts": 0,
+    "src/core/src/agent/toolScheduling.ts": 0,
+    "src/core/src/agent/backgroundTool.ts": 0,
+    "src/core/src/agent/agentWake.ts": 5,
+    "src/core/src/agent/subagent.ts": 15,  // 残留=续跑说明/身份/汇报要求等模型面提示词块（§二不动）
+    "src/core/src/agent/truncate.ts": 40,
+    "src/core/src/agent/systemPrompt.ts": 8,
+    "src/core/src/agent/agentNudges.ts": 13,
+    "src/core/src/agent/streamInference.ts": 9,
+    "src/core/src/serve/chatProcessing.ts": 8,
+    "src/core/src/serve/createServer.ts": 1,   // 残留 1 行=行尾注释里的引号文本（非字符串字面量）
+    "src/core/src/serve/auth.ts": 0,
+    // —— tool 域 ——
+    "src/core/src/tool/guard.ts": 0,
+    "src/core/src/tool/permissions.ts": 0,
+    "src/core/src/tool/strings.ts": 999, // 词表本体（zh 侧中文=应然），不计较
+    "src/core/src/tool/undo/restore.ts": 0,
+    "src/core/src/tool/worktree/manager.ts": 0,
+    "src/core/src/tool/mcp/loader.ts": 0,
+    "src/core/src/tool/mcp/client.ts": 0,
+    // —— registry 工具文件（残留=schema description）——
+    "src/core/src/tool/registry/fs.ts": 30,
+    "src/core/src/tool/registry/web.ts": 8,
+    "src/core/src/tool/registry/workflow.ts": 6,
+    "src/core/src/tool/registry/workflowHelpers.ts": 4,
+    "src/core/src/tool/registry/http.ts": 8,
+    "src/core/src/tool/registry/typescript.ts": 9,   // description 多行拼接续行（首行带键已排除）
+    "src/core/src/tool/registry/git.ts": 0,
+    "src/core/src/tool/registry/ide.ts": 10,   // description 多行拼接续行
+    "src/core/src/tool/registry/background.ts": 4,
+    "src/core/src/tool/registry/notebook.ts": 6,
+    "src/core/src/tool/registry/worktree.ts": 6,
+    "src/core/src/tool/registry/ask.ts": 4,   // description 多行拼接续行
+    "src/core/src/tool/registry/document.ts": 6,
+    "src/core/src/tool/registry/spreadsheet.ts": 6,
+    "src/core/src/tool/registry/undo.ts": 4,
+    "src/core/src/tool/registry/glob.ts": 6,
+    "src/core/src/tool/registry/search.ts": 6,
+    "src/core/src/tool/registry/todo.ts": 4,
+    "src/core/src/tool/registry/command.ts": 6,
+    "src/core/src/tool/registry/agent.ts": 8,
+    "src/core/src/tool/registry/memory.ts": 40, // 召回/保存引导=模型面（§二不动）
+    "src/core/src/tool/registry/recall.ts": 25, // 召回引导=模型面（§二不动）
+    // —— commands / hooks / memory / session ——
+    "src/core/src/commands/bashDirect.ts": 0,
+    "src/core/src/commands/loader.ts": 0,
+    "src/core/src/hooks/loader.ts": 6,
+    "src/core/src/memory/loader.ts": 3,
+    "src/core/src/session/exportMarkdown.ts": 0,
+};
+
+const countCnStringLines = (relPath: string): { count: number; samples: string[] } => {
+    const abs = path.join(ROOT, relPath);
+    if (!fs.existsSync(abs)) return { count: -1, samples: [] };   // 文件不存在：后续单独报
+    const lines = fs.readFileSync(abs, "utf-8").split(/\r?\n/);
+    const samples: string[] = [];
+    let count = 0;
+    lines.forEach((ln, i) => {
+        const t = ln.trim();
+        if (!CN.test(ln) || !STR_LIT.test(ln)) return;
+        if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) return;
+        if (/description\s*:/.test(t)) return;   // schema description 键行（模型面）不计数
+        count++;
+        if (samples.length < 5) samples.push(`${i + 1}: ${t.slice(0, 120)}`);
+    });
+    return { count, samples };
+};
+
+describe("cn screen strings scope — #15 屏显面中文回潮闸门", () => {
+    it("P0 屏显面文件残留中文串 ≤ 白名单（超限=新中文串未入词表）", () => {
+        const violations: string[] = [];
+        const missing: string[] = [];
+        for (const [rel, cap] of Object.entries(WHITELIST)) {
+            const { count, samples } = countCnStringLines(rel);
+            if (count === -1) { missing.push(rel); continue; }
+            if (count > cap) {
+                violations.push(`${rel}: ${count} > ${cap}\n    ${samples.join("\n    ")}`);
+            }
+        }
+        assert.ok(missing.length === 0, `白名单里的文件不存在（被挪/被删？更新 WHITELIST）：${missing.join(", ")}`);
+        assert.ok(violations.length === 0,
+            `屏显面新增中文串（必须入双语词表，见 tests/i18n-core-tables.test.ts 与方案文档 §三）：\n${violations.join("\n")}`);
+    });
+});

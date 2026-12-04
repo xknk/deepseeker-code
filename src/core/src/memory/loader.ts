@@ -22,6 +22,7 @@ import { sliceHeadNoSplit } from "@/session/content.ts";
 import { parseFrontmatter } from "@/skills/frontmatter.ts";
 import { registerMemory, listMemories, clearMemories, memoryIndexLine, MEMORY_LIMITS, MemoryManifest, MemorySource, MemoryType } from "./registry.ts";
 import { LoadSource, filterSources, scanSources } from "@/common/registry.ts";
+import { memoryT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /** 全局记忆目录（memory_save 默认落盘点；亦供工具复用）。 */
 export const GLOBAL_MEMORY_DIR = path.join(appConfig.dataDir, "memory");
@@ -46,26 +47,26 @@ const parseMemoryAt = async (file: string, _dir: string, source: MemorySource): 
     }
     const parsed = parseFrontmatter(raw);
     if (!parsed) {
-        console.warn(`⚠️ [memory] frontmatter 格式无效（${file}），已跳过`);
+        console.warn(memoryT().frontmatterInvalid(file));
         return null;
     }
     const name = parsed.frontmatter.name;
     const description = parsed.frontmatter.description;
     if (!name || !description) {
-        console.warn(`⚠️ [memory] 缺少 name 或 description（${file}），已跳过`);
+        console.warn(memoryT().missingNameOrDesc(file));
         return null;
     }
     if (!NAME_RE.test(name)) {
-        console.warn(`⚠️ [memory] name "${name}" 不合法（仅允许小写字母/数字/连字符，${file}），已跳过`);
+        console.warn(memoryT().nameInvalid(name, file));
         return null;
     }
     if (!parsed.body.trim()) {
-        console.warn(`⚠️ [memory] 正文为空（${file}），已跳过`);
+        console.warn(memoryT().bodyEmpty(file));
         return null;
     }
     const type = (parsed.frontmatter.type as MemoryType) || 'reference';
     if (!VALID_TYPES.includes(type)) {
-        console.warn(`⚠️ [memory] type "${parsed.frontmatter.type}" 非法（须 user/feedback/project/reference，${file}），已跳过`);
+        console.warn(memoryT().typeInvalid(parsed.frontmatter.type, file));
         return null;
     }
     return { name, description, type, body: parsed.body.trim(), source, file };
@@ -170,7 +171,7 @@ const scanExternalRule = async (rule: ExternalRule): Promise<{ item: MemoryManif
             ? (sanitizeExternalStem(stem) ? `ext-cursor-${sanitizeExternalStem(stem)}` : "")
             : rule.name;
         if (!name || !NAME_RE.test(name)) {
-            console.warn(`⚠️ [memory] 外部文件名主干无法生成合法记忆名（${file}），已跳过`);
+            console.warn(memoryT().extNameDeriveFail(file));
             continue;
         }
         let raw: string;
@@ -181,7 +182,7 @@ const scanExternalRule = async (rule: ExternalRule): Promise<{ item: MemoryManif
         }
         const body = truncateUtf8ToBytes(raw.trim(), EXTERNAL_BODY_MAX_BYTES);
         if (!body.text) continue; // 空文件等价于不存在，静默跳过
-        if (body.truncated) console.warn(`⚠️ [memory] 外部文件超 ${EXTERNAL_BODY_MAX_BYTES} 字节已截断（${file}）`);
+        if (body.truncated) console.warn(memoryT().extBodyTruncated(EXTERNAL_BODY_MAX_BYTES, file));
         const stat = await fs.stat(file).catch(() => null); // mtime 供软上限淘汰排序；stat 失败按 0（视为最旧先丢）
         out.push({
             item: {
@@ -237,15 +238,15 @@ export const loadExternalMemories = async (includeProject: boolean): Promise<num
         registerMemory(item);
     }
     if (dropped.length > 0) {
-        console.warn(`⚠️ [memory] 外部条目超软上限 ${MAX_EXTERNAL_ITEMS}，按 mtime 丢弃最旧 ${dropped.length} 条：${dropped.join("、")}`);
+        console.warn(memoryT().extSoftLimitDropped(MAX_EXTERNAL_ITEMS, dropped));
     }
     if (skipped.length > 0) {
-        console.warn(`⚠️ [memory] 外部条目超共享预算（MEMORY_LIMITS：${MEMORY_LIMITS.maxCount} 条/${MEMORY_LIMITS.maxIndexBytes} 字节），拒载：${skipped.join("、")}`);
+        console.warn(memoryT().extBudgetExceeded(MEMORY_LIMITS.maxCount, MEMORY_LIMITS.maxIndexBytes, skipped));
     }
     const n = candidates.length - skipped.length;
     if (n > 0 && !externalNoticeShown) {
         externalNoticeShown = true; // 每进程一次：数据流向提示（§6 隐私边界——默认关、显式开）
-        console.log("🌐 [memory] 外部记忆已接入（只读）：来源文件内容将随请求发送给 DeepSeek API。关闭：settings.json engine.memoryExternal=false");
+        console.log(memoryT().extEnabledBanner);
     }
     return n;
 };
@@ -267,8 +268,8 @@ export const loadMemories = async (includeProject: boolean): Promise<number> => 
 export const initMemories = async (includeProject: boolean): Promise<void> => {
     try {
         const n = await loadMemories(includeProject);
-        if (n > 0) console.log(`🧠 [memory] 已加载 ${n} 条记忆`);
+        if (n > 0) console.log(memoryT().loadedLog(n));
     } catch (e: any) {
-        console.warn(`⚠️ [memory] 加载失败（已跳过）: ${e?.message ?? e}`);
+        console.warn(memoryT().loadFail(e?.message ?? String(e)));
     }
 };

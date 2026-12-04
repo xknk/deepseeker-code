@@ -16,6 +16,7 @@ import fsSync from "fs"; // 同步落盘 token（避免顶层 await）
 import path from "path";
 import type { Request, Response, NextFunction } from "express";
 import { appConfig } from "@/config/index.ts";
+import { serveT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /**
  * 鉴权 token：优先取环境变量 DEEPSEEKER_CODE_TOKEN（跨重启稳定）；未设则启动期随机生成
@@ -35,21 +36,17 @@ if (!process.env.DEEPSEEKER_CODE_TOKEN) {
         // 生产/日志敏感环境：把 token 落盘到指定文件（POSIX 0600），避免打印到被采集的 stdout
         try {
             fsSync.writeFileSync(TOKEN_FILE, RAW_TOKEN + "\n", { mode: 0o600 });
-            console.log(`🔑 AUTH TOKEN 已写入 ${TOKEN_FILE}（权限 0600），未打印到 stdout。`);
+            console.log(serveT().authTokenWritten(TOKEN_FILE));
         } catch (e: any) {
-            console.error(`🚮 写入 token 文件失败 (${TOKEN_FILE})：${e.message}，回退打印：`);
-            console.log(`  AUTH TOKEN（回退）: ${RAW_TOKEN}`);
+            console.error(serveT().authTokenWriteFail(TOKEN_FILE, e.message));
+            console.log(serveT().authTokenFallback(RAW_TOKEN));
         }
     } else if (process.stdout.isTTY === true) {
         // 交互式 TTY：终端 stdout 不会被日志采集器持久化，可打印一次性 token 便于本地对接。
-        console.warn(
-            `⚠️ [安全] AUTH TOKEN 将打印到 stdout——若 stdout 被重定向/共享会导致 token 泄露。` +
-            `生产环境请改用环境变量 DEEPSEEKER_CODE_TOKEN（跨重启稳定）或 DEEPSEEKER_CODE_TOKEN_FILE（落盘权限 0600）。`
-        );
+        console.warn(serveT().authTokenStdoutWarning);
         console.log(
             `\n========================================\n` +
-            `  🔑 AUTH TOKEN（本次运行生成，重启即变）:\n   ${RAW_TOKEN}\n` +
-            `  设环境变量 DEEPSEEKER_CODE_TOKEN 可跨重启稳定。\n` +
+            serveT().authTokenRunBlock(RAW_TOKEN) +
             `========================================\n`
         );
     } else {
@@ -59,12 +56,12 @@ if (!process.env.DEEPSEEKER_CODE_TOKEN) {
         try {
             fsSync.mkdirSync(appConfig.dataDir, { recursive: true });
             fsSync.writeFileSync(defaultTokenFile, RAW_TOKEN + "\n", { mode: 0o600 });
-            console.log(`🔑 AUTH TOKEN 已落盘到 ${defaultTokenFile}（权限 0600），未打印到 stdout。`);
-            console.log(`  生产环境推荐设环境变量 DEEPSEEKER_CODE_TOKEN（跨重启稳定）或 DEEPSEEKER_CODE_TOKEN_FILE 指定路径。`);
+            console.log(serveT().authTokenPersisted(defaultTokenFile));
+            console.log(serveT().authTokenPersistAdvice);
         } catch (e: any) {
             // 兜底：落盘失败也必须让用户拿到 token——此时回退打印并强警告（尽快改用环境变量）。
-            console.error(`🚮 落盘 token 失败（${defaultTokenFile}）：${e.message}，回退打印到 stdout（请尽快改用 DEEPSEEKER_CODE_TOKEN）：`);
-            console.log(`  AUTH TOKEN（回退）: ${RAW_TOKEN}`);
+            console.error(serveT().authTokenPersistFail(defaultTokenFile, e.message));
+            console.log(serveT().authTokenFallback(RAW_TOKEN));
         }
     }
 }

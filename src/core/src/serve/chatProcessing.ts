@@ -20,6 +20,8 @@ import { emitTrace } from "@/observability/trace.ts";
 import { TraceBase, UIEvent } from "@/observability/type.ts";
 import { RunAgentOptions, ThinkingLevel, PermissionMode, AuxUsageReporter } from "@/agent/type.ts";
 import type { Locale } from "@/common/index.ts";
+import { runWithLocale } from "@/common/locale.ts";
+import { serveT } from "./strings.ts";
 import { createWebRequestApproval } from "@/host/webHost.ts";
 import { RequestApprovalFn, RequestQuestionFn, RequestIdeActionFn } from "@/host/type.ts";
 import { dispatch } from "@/hooks/registry.ts";
@@ -100,12 +102,17 @@ export const handleUnifiedChat = async (
     let busyKey = typeof inbound.sessionId === "string" && inbound.sessionId ? inbound.sessionId : "";
     markRunStart(busyKey);
     try {
-        await handleUnifiedChatRun(inbound, sendOutbound, sseWrite, abortSignal, opts, (resolved: string) => {
+        // ★ #15 屏显串 locale（2026-12-03）：宿主偏好（HostOptions.locale，与「回复语言兜底」同源同值）经
+        //   ALS 绑定整个 run 的 async 链——core 产出的工具结果/审批文本/调度包装语据此查双语词表
+        //   （common/locale.ts；各域 strings.ts）。缺省 zh=既有行为（issue #5：en 宿主此前屏显串恒中文）。
+        //   包在 handleUnifiedChatRun 整体之外：兜底 catch 的 final 文案（agentCrashFinal/sessionInitFail）同吃。
+        await runWithLocale(opts?.locale, () =>
+            handleUnifiedChatRun(inbound, sendOutbound, sseWrite, abortSignal, opts, (resolved: string) => {
             if (busyKey === resolved) return;
             markRunStart(resolved); // 先立新标再撤旧标：缝隙里 notify 观察到的也是「在跑」
             if (busyKey) markRunEnd(busyKey);
             busyKey = resolved;
-        });
+        }));
     } finally {
         markRunEnd(busyKey); // 摘 busy + 泵一次挂起唤醒（排队中的完成事件在此兑付）
     }
@@ -145,7 +152,7 @@ const handleUnifiedChatRun = async (
     //   必须在 serve 层而非 agent 层——agent 层会被 spawn_agent 子任务误触发（子 task 非用户原始输入）。
     const promptVeto = await dispatch('UserPromptSubmit', { sessionId, prompt: inbound.content, cwd: process.cwd() });
     if (promptVeto.deny) {
-        const denyMsg = `🚫 [Hook 拦截] 本次输入被拒绝：${promptVeto.reason ?? '未提供原因'}`;
+        const denyMsg = serveT().promptDeniedByHook(promptVeto.reason ?? serveT().noReasonGiven);
         if (sseWrite) {
             sseWrite({ type: 'final', text: denyMsg });
         } else {
@@ -164,7 +171,7 @@ const handleUnifiedChatRun = async (
     //   必须在 buildContextMessages / appendMessage 之前拼入 inbound.content——这样 wire/archive 双视图
     //   都含注入文本（对齐上方斜杠展开的既有原则）；一个接缝同时覆盖 CLI（经 handleUnifiedChat）与 HTTP 宿主。
     if (promptVeto.contextAdditions && promptVeto.contextAdditions.length > 0) {
-        const inject = promptVeto.contextAdditions.map(t => `📎 [Hook 注入]\n${t}`).join('\n\n');
+        const inject = promptVeto.contextAdditions.map(t => serveT().hookInjectMarker(t)).join('\n\n');
         inbound.content = `${inbound.content}\n\n${inject}`;
     }
 
@@ -292,7 +299,7 @@ const handleUnifiedChatRun = async (
                 // ★ P0 兜底（双保险）：runAgent 理论上已用外层 catch 必发 final（见 runAgent 末尾），
                 //   但若 final 之前任何 setup/消费异常逃逸，此处确保也发一个 final，避免前端 busy 永不清。
                 const msg = e instanceof Error ? e.message : String(e);
-                sseWrite?.({ type: 'final', text: streamedAnyText ? '' : `（agent 异常退出：${msg}）` });
+                sseWrite?.({ type: 'final', text: streamedAnyText ? '' : serveT().agentCrashFinal(msg) });
                 replyText = msg;
             }
         });
@@ -300,7 +307,7 @@ const handleUnifiedChatRun = async (
         // ★ R-1：setup 阶段异常（buildContextMessages / appendMessage 等，runWithSessionContext 内层 try 之外）
         //   补发 type:'final'，防磁盘 EACCES/EIO 等导致前端永久卡 busy（原走 createServer 外层 catch 发 eventType:'error'）。
         const msg = e instanceof Error ? e.message : String(e);
-        sseWrite?.({ type: 'final', text: `（会话初始化失败：${msg}）` });
+        sseWrite?.({ type: 'final', text: serveT().sessionInitFail(msg) });
         replyText = msg;
     }
 

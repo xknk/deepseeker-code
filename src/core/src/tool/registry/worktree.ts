@@ -12,6 +12,8 @@
  */
 import { toolFailure, CustomTool, ToolSafetyLevel, ToolContext } from "../type.ts";
 import { createWorktree, removeWorktree, harvestDiff, isNotARepoError } from "../worktree/manager.ts";
+import { worktreeT } from "./strings/worktreeStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
+import { toolT } from "../strings.ts";
 import {
     setSessionWorktree,
     getSessionWorktree,
@@ -34,27 +36,28 @@ export const worktreeTools: CustomTool[] = [
             safetyLevel: ToolSafetyLevel.DANGER,
             isSync: true,
             requireApproval: (args: any) =>
-                `⚠️【进入 worktree 审批】\n原因：${args?.reason ?? "(未提供)"}\n（将创建临时分支的 git worktree 并把会话工作区切换过去；改动隔离，需 commit/merge 才能并回主仓）`,
+                worktreeT().approvalEnter(args?.reason ?? worktreeT().reasonNotProvided),
             async execute(args: any, ctx?: ToolContext) {
                 const sessionId = ctx?.sessionId;
-                if (!sessionId) return toolFailure("[enter_worktree] 缺少会话上下文（sessionId）。");
+                if (!sessionId) return toolFailure(worktreeT().missingSession("enter_worktree"));
                 if (getSessionWorktree(sessionId)) {
-                    return `⚠️ 当前会话已在 worktree 内（${getSessionWorktree(sessionId)?.path}）。请先 exit_worktree 再重新进入，避免泄漏。`;
+                    return worktreeT().alreadyInWorktree(getSessionWorktree(sessionId)?.path ?? "");
                 }
                 let wt;
                 try {
                     // stepId 用 "session" 稳定命名（区别于 run_workflow 的数字 stepId），一个 session 同一时刻只一个
                     wt = await createWorktree(sessionId, "session");
                 } catch (e: any) {
-                    if (isNotARepoError(e)) return toolFailure("[enter_worktree] 主工作区不是 git 仓库，无法创建 worktree。");
-                    return toolFailure(`[enter_worktree] 创建 worktree 失败：${e?.message ?? e}`);
+                    if (isNotARepoError(e)) return toolFailure(worktreeT().notARepo);
+                    return toolFailure(worktreeT().createFail(e?.message ?? String(e)));
                 }
                 setSessionWorktree(sessionId, wt);
+                const t = worktreeT();
                 return [
-                    `✅ 已进入 worktree。`,
-                    `路径：${wt.path}`,
-                    `分支：${wt.branch}（基座 HEAD ${wt.baseSha.slice(0, 8)}）`,
-                    `本会话后续的文件操作 / run_command 已自动落到此 worktree。若改动需要保留：先把分支合并回主仓（或打补丁带走），再 exit_worktree 退出——直接退出会连同分支一起删除，未合并的提交会变成不可达对象。`,
+                    t.enterOkHead,
+                    t.enterPath(wt.path),
+                    t.enterBranch(wt.branch, wt.baseSha.slice(0, 8)),
+                    t.enterLifecycleNote,
                 ].join("\n");
             },
         },
@@ -73,19 +76,20 @@ export const worktreeTools: CustomTool[] = [
             safetyLevel: ToolSafetyLevel.DANGER,
             isSync: true,
             requireApproval: (args: any) =>
-                `⚠️【退出 worktree 审批】\n（将删除当前 worktree 及其临时分支；未提交改动会丢失，未合并的提交会变成不可达对象。如需保留请先合并回主仓。）`,
+                worktreeT().approvalExit,
             async execute(_args: any, ctx?: ToolContext) {
                 const sessionId = ctx?.sessionId;
-                if (!sessionId) return toolFailure("[exit_worktree] 缺少会话上下文（sessionId）。");
+                if (!sessionId) return toolFailure(worktreeT().missingSession("exit_worktree"));
                 const wt = clearSessionWorktree(sessionId);
-                if (!wt) return "ℹ️ 当前会话不在任何 worktree 内（无需退出）。";
+                if (!wt) return worktreeT().notInWorktree;
                 // 删除前收割 diff 快照（让模型/用户知道丢弃了什么；best-effort，失败不阻断清理）
                 const diff = await harvestDiff(wt).catch(() => "");
                 await removeWorktree(wt).catch(() => { });
-                const diffNote = diff && !diff.includes("无改动")
-                    ? `\n\n⚠️ 该 worktree 有未提交改动（已随删除丢失，摘要如下）：\n${diff.slice(0, 1500)}`
+                // ★ 空态标记与 harvestDiff 同词表（toolT().wtNoDiff），语言耦合勿写死
+                const diffNote = diff && !diff.includes(toolT().wtNoDiff)
+                    ? worktreeT().dirtyDiffNote(diff)
                     : "";
-                return `✅ 已退出并删除 worktree（分支 ${wt.branch}）。会话工作区已回到主仓。${diffNote}`;
+                return worktreeT().exitOk(wt.branch) + diffNote;
             },
         },
     },
@@ -99,10 +103,10 @@ export const worktreeTools: CustomTool[] = [
             isSync: true,
             async execute(_args: any, ctx?: ToolContext) {
                 const sessionId = ctx?.sessionId;
-                if (!sessionId) return "（无会话上下文）";
+                if (!sessionId) return worktreeT().statusNoSession;
                 const wt = getSessionWorktree(sessionId);
-                if (!wt) return "当前会话不在 worktree 内（工作区为主仓）。";
-                return `当前会话在 worktree 内：\n- 路径：${wt.path}\n- 分支：${wt.branch}\n- 基座 HEAD：${wt.baseSha.slice(0, 8)}`;
+                if (!wt) return worktreeT().statusMainRepo;
+                return worktreeT().statusInWorktree(wt.path, wt.branch, wt.baseSha.slice(0, 8));
             },
         },
     },

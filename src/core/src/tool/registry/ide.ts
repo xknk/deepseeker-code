@@ -12,35 +12,32 @@
  */
 import { toolFailure, CustomTool, ToolContext, ToolSafetyLevel } from "../type.ts";
 import { IdeActionResult, IdeDiagnosticItem } from "@/host/type.ts";
+import { ideT } from "./strings/ideStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /** ide_* 三工具共用的环境断言：宿主没注入 IDE 桥钩子 = 当前环境无 IDE，工具不暴露给模型。 */
 const requireIdeHost = (ctx?: ToolContext): boolean => !!ctx?.ideAction;
 
-/** execute 内兜底降级文案（validateEnvironment 因每轮 validationCtx 差异漏拦时的第二层防御）。 */
-const IDE_UNAVAILABLE = toolFailure(
-    "[IDE 桥不可用]：当前宿主未接入 IDE。诊断请改用 run_command 跑对应工具链（tsc/vue-tsc/mvn compile 等）；" +
-    "打开文件请在回复中直接给出 文件路径:行号。本工具仅在 VSCode 宿主可用。",
-    'permission',
-);
+/** execute 内兜底降级文案（validateEnvironment 因每轮 validationCtx 差异漏拦时的第二层防御）。
+ *  ★ #15：函数化——词表取值必须在调用期（ideT()），模块加载期快照会冻结 locale。 */
+const ideUnavailable = () => toolFailure(ideT().unavailable, 'permission');
 
 /** 把宿主回传的诊断条目格式化为与 get_diagnostics 同构的文本行（模型已熟悉该格式，零学习成本）。 */
 const formatDiagnostics = (items: IdeDiagnosticItem[], truncated?: number): string => {
     const count = (s: string) => items.filter(i => i.severity === s).length;
     const sources = [...new Set(items.map(i => i.source).filter(Boolean))].join("/");
-    const head = `[IDE 诊断] error×${count("error")} warning×${count("warning")} info×${count("info")}` +
-        `${sources ? `（来源: ${sources}）` : ""}${truncated ? `；另有 ${truncated} 条未显示` : ""}`;
+    const t = ideT();
+    const head = t.diagHead(count("error"), count("warning"), count("info")) +
+        `${sources ? t.diagSources(sources) : ""}${truncated ? t.diagTruncated(truncated) : ""}`;
     const body = items
         .map(i => `${i.file}:${i.line}:${i.column}  ${i.severity}${i.code != null && i.code !== "" ? " " + i.code : ""}  ${i.message}${i.source ? ` (${i.source})` : ""}`)
         .join("\n");
-    const hint = items.length === 0
-        ? "\n（诊断为空：若目标文件可能未在 IDE 中加载，先 ide_open_file 打开再取一次）"
-        : "\n修复后可再次调用确认清零。.vue 等诊断来自 IDE 语言服务器（如 Volar），与 run_command 跑 vue-tsc 的口径一致。";
+    const hint = items.length === 0 ? ideT().diagEmptyHint : ideT().diagFixHint;
     return `${head}\n${body}${hint}`;
 };
 
 /** ide 结果统一出口：宿主 ok:false → 结构化失败；其余把 message/items 拼成面向模型的文本。 */
 const ideResultToText = (r: IdeActionResult): string | ReturnType<typeof toolFailure> => {
-    if (!r.ok) return toolFailure(`[IDE 动作失败]：${r.message}`);
+    if (!r.ok) return toolFailure(ideT().actionFail(r.message));
     if (r.action === 'diagnostics') return formatDiagnostics(r.items, r.truncated);
     return `✅ ${r.message}`;
 };
@@ -69,13 +66,13 @@ export const ideTools: CustomTool[] = [
             isSync: true,
             async execute(args: { path?: string; line?: number; column?: number }, ctx?: ToolContext) {
                 const p = (args?.path ?? "").trim();
-                if (!p) return toolFailure("[打开失败]：path 不能为空。", 'syntax');
-                if (!ctx?.ideAction) return IDE_UNAVAILABLE;
+                if (!p) return toolFailure(ideT().openPathRequired, 'syntax');
+                if (!ctx?.ideAction) return ideUnavailable();
                 try {
                     const r = await ctx.ideAction({ action: 'open', path: p, line: args?.line, column: args?.column });
                     return ideResultToText(r);
                 } catch (e: any) {
-                    return toolFailure(`[IDE 异常]：${e?.message ?? e}`);
+                    return toolFailure(ideT().ideException(e?.message ?? String(e)));
                 }
             },
         },
@@ -103,12 +100,12 @@ export const ideTools: CustomTool[] = [
             safetyLevel: ToolSafetyLevel.SAFE,
             isSync: true,
             async execute(args: { path?: string; severity?: 'error' | 'warning' | 'all' }, ctx?: ToolContext) {
-                if (!ctx?.ideAction) return IDE_UNAVAILABLE;
+                if (!ctx?.ideAction) return ideUnavailable();
                 try {
                     const r = await ctx.ideAction({ action: 'diagnostics', path: args?.path?.trim() || undefined, severity: args?.severity });
                     return ideResultToText(r);
                 } catch (e: any) {
-                    return toolFailure(`[IDE 异常]：${e?.message ?? e}`);
+                    return toolFailure(ideT().ideException(e?.message ?? String(e)));
                 }
             },
         },
@@ -118,6 +115,10 @@ export const ideTools: CustomTool[] = [
         function: {
             name: "ide_run_task",
             validateEnvironment: requireIdeHost,
+            // ★ primaryArg（2026-12-01 审批记忆全表修复）：任务名稳定可作用域——「总是允许」落
+            //   ide_run_task(<精确任务名>)，同一任务免审、其它任务照常审（等价 run_command 的精确串纪律）。
+            //   此前未声明 → buildScopedAllowRule 恒 null → 审批记忆静默失效（同 MCP 病灶）。
+            primaryArg: 'name',
             description:
                 "触发 VSCode 任务（.vscode/tasks.json 里定义的 build/test/watch 等），在 IDE 终端面板启动。" +
                 "★ 触发即返回、不等待完成（watch 类任务永不结束）；要看程序化输出请改用 run_command。" +
@@ -132,14 +133,14 @@ export const ideTools: CustomTool[] = [
             safetyLevel: ToolSafetyLevel.DANGER,
             isSync: true,
             requireApproval: (args: { name?: string }) =>
-                args?.name ? `在 IDE 中触发任务「${args.name}」？任务将在 VSCode 终端面板执行。` : "读取 IDE 可用任务列表？",
+                args?.name ? ideT().approvalTaskRun(args.name) : ideT().approvalTaskList,
             async execute(args: { name?: string }, ctx?: ToolContext) {
-                if (!ctx?.ideAction) return IDE_UNAVAILABLE;
+                if (!ctx?.ideAction) return ideUnavailable();
                 try {
                     const r = await ctx.ideAction({ action: 'task', name: args?.name?.trim() || undefined });
                     return ideResultToText(r);
                 } catch (e: any) {
-                    return toolFailure(`[IDE 异常]：${e?.message ?? e}`);
+                    return toolFailure(ideT().ideException(e?.message ?? String(e)));
                 }
             },
         },

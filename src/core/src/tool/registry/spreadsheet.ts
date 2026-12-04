@@ -9,6 +9,7 @@ import { toolFailure, CustomTool, ToolSafetyLevel } from "../type.ts";
 import { resolveReadablePath } from "../guard.ts";
 import { assertReadable } from "./fs.ts";
 import { maskSecretsInContent } from "../privacyMask.ts";
+import { spreadsheetT } from "./strings/spreadsheetStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 // exceljs 体积可观且仅本工具用到——惰性动态加载，不影响其它工具与所有进程的启动开销。
 const getExcelJs = async (): Promise<any> => {
@@ -72,7 +73,7 @@ export const spreadsheetTools: CustomTool[] = [
 
                     // ★ exceljs 只解 .xlsx（ZIP+XML）；.xls 老二进制 / 其它格式直接拒，免白跑解析。
                     if (!absPath.toLowerCase().endsWith(".xlsx")) {
-                        return toolFailure(`[格式不支持]：[${args.path}] 不是 .xlsx。read_xlsx 仅解析 Excel 工作簿（.xls 请先另存为 .xlsx）；其它文件请用 read_file。`);
+                        return toolFailure(spreadsheetT().xlsxNotSupported(args.path));
                     }
 
                     const startRow = args.start_row ? Math.max(1, Math.floor(args.start_row)) : 1;
@@ -83,7 +84,7 @@ export const spreadsheetTools: CustomTool[] = [
                     const wb = new ExcelJS.Workbook();
                     await wb.xlsx.readFile(absPath); // 自带 ZIP 解压 + XML 解析（全量进内存，单人本地场景可接受）
 
-                    if (wb.worksheets.length === 0) return `⚠️ [${args.path}] 工作簿无任何 sheet。`;
+                    if (wb.worksheets.length === 0) return spreadsheetT().workbookNoSheet(args.path);
 
                     // 选 sheet：名称优先 → 1-based 索引 → 缺省第一个
                     let ws: any;
@@ -94,10 +95,10 @@ export const spreadsheetTools: CustomTool[] = [
                     } else {
                         ws = wb.worksheets[0];
                     }
-                    if (!ws) return `⚠️ [${args.path}] 未找到 sheet「${args.sheet}」。可用：${wb.worksheets.map((s: any) => s.name).join(" / ")}。`;
+                    if (!ws) return spreadsheetT().sheetNotFound(args.path, String(args.sheet), wb.worksheets.map((s: any) => s.name).join(" / "));
 
                     const rowCount = ws.rowCount as number;
-                    if (rowCount === 0) return `[${args.path} | sheet: ${ws.name}] 该 sheet 为空。`;
+                    if (rowCount === 0) return spreadsheetT().sheetEmpty(args.path, ws.name);
                     const endRow = Math.min(startRow + maxRows - 1, rowCount);
 
                     // 逐行读取（exceljs 行号 = Excel 物理行号，1-based）；realCols 取各数据行 cellCount 上界，更准。
@@ -118,17 +119,17 @@ export const spreadsheetTools: CustomTool[] = [
                         "| " + Array.from({ length: colN }, (_, i) => esc(cells[i] ?? "")).join(" | ") + " |";
 
                     const lines = [
-                        `[File: ${args.path} | sheet: ${ws.name} | 行: ${startRow}-${endRow} / 共 ${rowCount} | 列: ${colN}${realCols > MAX_COLS ? ` (实际 ${realCols}，已截到 ${MAX_COLS})` : ""}]`,
+                        spreadsheetT().sheetHeader(args.path, ws.name, startRow, endRow, rowCount, colN, realCols > MAX_COLS ? spreadsheetT().colTruncated(realCols, MAX_COLS) : ""),
                         "| " + headers.join(" | ") + " |",
                         "| " + headers.map(() => "---").join(" | ") + " |",
                         ...dataRows.map(mkRow),
                     ];
-                    if (dataRows.length === 0) lines.push("（该区间无数据行）");
-                    if (endRow < rowCount) lines.push(`\n[... 后面还有 ${rowCount - endRow} 行，可把 start_row 设为 ${endRow + 1} 继续翻页。]`);
+                    if (dataRows.length === 0) lines.push(spreadsheetT().noDataRows);
+                    if (endRow < rowCount) lines.push(spreadsheetT().pagerRows(rowCount - endRow, endRow + 1));
                     return lines.join("\n");
                 } catch (error: any) {
                     // 加密工作簿 / 损坏文件：exceljs 抛错信息较明确，原样透出便于模型判断
-                    return toolFailure(`读取 Excel 失败 [${args.path}]: ${error.message}`);
+                    return toolFailure(spreadsheetT().readFail(args.path, error.message));
                 }
             },
         },

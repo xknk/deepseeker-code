@@ -24,6 +24,7 @@ import { getActiveWorkspaceRoot, resolveSafePath, scrubCommandEnvEx, envDropHint
 import { maskSecretsInContent } from "../privacyMask.ts";
 import { createUUID, execFileSmart } from "@/common/index.ts";
 import { pushSessionInbox } from "../../agent/inbox.ts";
+import { backgroundT } from "./strings/backgroundStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
 /**
  * Windows 下解析 POSIX shell（Git Bash）路径，供 run_command / run_in_background 共用。模型生成的命令以 POSIX 为主
@@ -174,7 +175,7 @@ const attachTaskLifecycle = (
                 finish(() => {
                     if (task.status === "running") task.status = "killed";
                     task.exitCode = task.exitCode ?? -1;
-                    appendOutput(task, `\n[用户中止，进程树已终止]`);
+                    appendOutput(task, backgroundT().userAborted);
                 });
             });
         };
@@ -185,7 +186,7 @@ const attachTaskLifecycle = (
                 if (opts.codec) { try { appendOutput(task, opts.codec.flush()); } catch { /* decoder 已失效 */ } }
                 task.status = task.status === "killed" ? "killed" : "exited";
                 task.exitCode ??= code ?? 0; // 已被 abort 设为 -1 时不覆盖，保持 killed 语义
-                appendOutput(task, `\n[进程结束 exit=${code}]`);
+                appendOutput(task, backgroundT().procExited(String(code)));
             });
         });
         proc.on("error", (e: Error) => {
@@ -213,7 +214,7 @@ export const makeTaskExitNotifier = (ctx?: ToolContext) => (info: BgExitInfo): v
     } catch { /* 通知失败不影响主流程 */ }
     if (!info.ok && info.status === "exited" && info.sessionId) {
         try {
-            pushSessionInbox(info.sessionId, `⚠️ 后台任务失败（exit=${info.exitCode ?? "未知"}）：${brief}\n（后台命令非零退出。请用 get_background_output(task_id="${info.taskId}") 查看日志，并决定是否修复重跑。）`);
+            pushSessionInbox(info.sessionId, backgroundT().bgFailInbox(String(info.exitCode ?? backgroundT().unknownExit), brief, info.taskId));
         } catch { /* inbox 满写失败忽略 */ }
     }
 };
@@ -291,7 +292,7 @@ export const backgroundTools: CustomTool[] = [
                 return `bg:${(args.command || "").trim().replace(/\s+/g, " ")}@${caseInsensitive ? normCwd.toLowerCase() : normCwd}`;
             },
             requireApproval: (args: { command: string; cwd?: string }) =>
-                `⚠️【后台命令审批】\n目录: ${args.cwd || "（工作区根）"}\n命令: ${args.command}\n（将启动常驻后台进程，持续占用资源直至手动停止；同命令互斥）`,
+                backgroundT().approvalBgCommand(args.cwd || backgroundT().cwdWorkspaceRoot, args.command),
             async *execute(args: { command: string; cwd?: string }, ctx?: ToolContext) {
                 const cwd = args.cwd ? resolveSafePath(args.cwd) : getActiveWorkspaceRoot();
                 const isWin = process.platform === "win32";
@@ -324,7 +325,7 @@ export const backgroundTools: CustomTool[] = [
                     proc.unref?.(); // 父进程（agent）不必等待它退出
                 } catch (e: any) {
                     // ★ #8b：首个 yield 经 runBackgroundTool normalizeYield 结构化透传（对象形态保留 status:'failed'）
-                    yield toolFailure(`[后台启动失败]：${e.message}`);
+                    yield toolFailure(backgroundT().bgStartFail(e.message));
                     return;
                 }
 
@@ -346,7 +347,7 @@ export const backgroundTools: CustomTool[] = [
                 // ★ spawn error 由 attachTaskLifecycle 内监听统一处理（删除此处重复监听，防日志双写）
 
                 // ★ 首个 yield：即时返回 task_id（runBackgroundTool 取此为结果，agent 不阻塞、继续下一轮）
-                yield `${envHintHead}✅ [后台任务已启动]\ntask_id: ${taskId}\n命令: ${args.command}\n用 get_background_output(task_id="${taskId}") 查日志，stop_background_task(task_id="${taskId}") 终止。`;
+                yield `${envHintHead}${backgroundT().bgStarted(taskId, args.command)}`;
 
                 // ★ 后台挂起：等任务生命周期结束（proc 退出 / 被 stop_background_task 杀掉 / 用户 abort）。
                 //   generator 挂起期间 = 后台任务存活；attachTaskLifecycle resolve → generator 完成 → 自动释放 exclusiveLock
@@ -377,7 +378,7 @@ export const backgroundTools: CustomTool[] = [
                 const task = registry.get(args.task_id);
                 if (!task || task.sessionId !== ctx?.sessionId) {
                     // 跨会话不可见：统一返回未找到，不泄露 task 是否存在
-                    return toolFailure(`[查询失败]：未找到 task_id=${args.task_id}（可能已随服务重启丢失，或不属于当前会话）。`);
+                    return toolFailure(backgroundT().queryNotFound(args.task_id));
                 }
                 // ★ 阻塞等待（长任务正解，替代忙轮询）：直至任务退出 / 超时 / 用户中止。
                 //   唤醒条件只看「退出」不看「有新输出」——chatty 构建/常驻 server 持续吐日志，按新输出
@@ -393,12 +394,13 @@ export const backgroundTools: CustomTool[] = [
                 const tail = Math.max(1, args.tail_lines ?? 50);
                 const allLines = task.outputBuffer.split("\n");
                 const tailText = allLines.slice(-tail).join("\n").trim();
+                const t = backgroundT();
                 return [
-                    `[后台任务 ${task.taskId}]`,
-                    `命令: ${task.command}`,
-                    `状态: ${task.status}${task.exitCode !== null ? ` (exit=${task.exitCode})` : ""} | 启动于 ${task.startedAt}`,
-                    `--- 最近 ${Math.min(tail, allLines.length)} 行 ---`,
-                    tailText || "(暂无输出)"
+                    t.outputHeader(task.taskId),
+                    t.outputCommand(task.command),
+                    t.outputStatus(task.status, task.exitCode !== null ? ` (exit=${task.exitCode})` : "", task.startedAt),
+                    t.outputTailHeader(Math.min(tail, allLines.length)),
+                    tailText || t.outputNoOutput
                 ].join("\n");
             }
         }
@@ -423,20 +425,20 @@ export const backgroundTools: CustomTool[] = [
             //   （杀进程树有外部副作用，非计划期只读调研动作）。
             planAllowed: false,
             isSync: true,
-            requireApproval: (args: { task_id: string }) => `申请终止后台任务 ${args.task_id}（及其子进程树）`,
+            requireApproval: (args: { task_id: string }) => backgroundT().approvalStop(args.task_id),
             async execute(args: { task_id: string }, ctx?: ToolContext) {
                 const task = registry.get(args.task_id);
                 if (!task || task.sessionId !== ctx?.sessionId) {
-                    return toolFailure(`[终止失败]：未找到 task_id=${args.task_id}（或不属于当前会话）。`);
+                    return toolFailure(backgroundT().stopNotFound(args.task_id));
                 }
                 if (task.status !== "running") {
-                    return `ℹ️ [stop]：任务 ${args.task_id} 当前状态为 ${task.status}（已不在运行），无需终止。`;
+                    return backgroundT().stopNotRunning(args.task_id, task.status);
                 }
                 // ★ 与 abort 路径对齐：预置失败码，防 close 的 code??0 把被杀进程误显为成功退出 0
                 task.exitCode = task.exitCode ?? -1;
                 await killTree(task.proc);
                 task.status = "killed";
-                return `✅ [已终止]：后台任务 ${args.task_id}（命令: ${task.command}）及其进程树已停止。`;
+                return backgroundT().stopOk(args.task_id, task.command);
             }
         }
     }

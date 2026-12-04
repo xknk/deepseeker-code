@@ -6,13 +6,15 @@
  */
 import fs from "fs/promises";
 import fsSync from "fs";
+import os from "os";
 import path from "path";
 import ignore from "ignore"; // 需要安装: npm install ignore
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ToolContext, ToolSafetyLevel } from "./type.ts";
 import type { ApprovalMeta } from "@/host/type.ts";
 import { truncateApprovalDetail } from "@/agent/truncate.ts";
-import { addPermissionRule, addSessionPermissionRule, buildScopedAllowRule } from "./permissions.ts";
+import { toolT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
+import { addPermissionRule, addSessionPermissionRule, buildScopedAllowRule, buildBareAllowRule } from "./permissions.ts";
 import { dispatch } from "./hooks.ts";
 import { getSessionWorktreeRoot } from "./worktree/sessionRegistry.ts";
 
@@ -170,22 +172,26 @@ export const getContainingRoot = (absPath: string): string => {
     return best ?? realpathNativeSync(getActiveWorkspaceRoot());
 };
 /**
- * 围栏判定用的根集合：注册集 ∪ 活动 worktree 根（P0-B，评审修复批 2026-11-19）。
+ * 围栏判定用的根集合：注册集 ∪ 活动 worktree 根（P0-B，评审修复批 2026-11-19）∪ scratch 根（2026-12-01）。
  *  ★ 根因修复：旧实现「有注册集就不再回退活动根」在 VSCode 多根工作区 + enter_worktree /
  *    run_workflow 场景【完全屏蔽】worktree 根——wt 落在 os.tmpdir() 下、不在任何注册文件夹内，
  *    写工具（resolveSafePath / assertWithinWorkspace）必现 SECURITY ALERT（读得到写不进）。
  *  union 的取源经 getActiveWorktreeRoot 精确限定两档安全源、【无 env/cwd 兜底】——非 worktree
  *  场景该值为 undefined，union 是真 no-op，围栏语义与旧实现逐字节一致（fail-closed 方向不弱化）。
  *  无注册集分支不动：CLI 单目录场景活动根本就含 worktree（getActiveWorkspaceRoot 命中同两档）。
+ *  ★ scratch 根（getScratchRoot，固定常量路径）恒并入：一次性产物的预授权写区（对标 CC 把
+ *    os.tmpdir() 列为自动授权的额外工作目录）——undo 备份/回滚链（backup.ts / restore.ts 全走
+ *    resolveSafePath + assertWithinWorkspace）经同一 union 自动获得兼容，无需独立改动。
  */
 const allowedBoundaryRoots = (): string[] => {
+    const scratch = getScratchRoot();
     if (allowedRootsReal.length > 0) {
         const wt = getActiveWorktreeRoot();
-        if (!wt) return allowedRootsReal;
-        try { return [...allowedRootsReal, fsSync.realpathSync(wt)]; } catch { return [...allowedRootsReal, wt]; }
+        if (!wt) return [...allowedRootsReal, scratch];
+        try { return [...allowedRootsReal, fsSync.realpathSync(wt), scratch]; } catch { return [...allowedRootsReal, wt, scratch]; }
     }
     const r = getActiveWorkspaceRoot();
-    try { return [fsSync.realpathSync(r)]; } catch { return [r]; }
+    try { return [fsSync.realpathSync(r), scratch]; } catch { return [r, scratch]; }
 };
 
 /**
@@ -208,7 +214,7 @@ export const resolveSafePath = (rel: string, base?: string): string => {
             }
         }
     } catch (e: any) {
-        throw new Error(`路径预解析失败，可能遭遇恶意路径安全注入: ${e.message}`);
+        throw new Error(toolT().pathPreResolveFail(e.message));
     }
 
     // ★ 围栏判定：base 显式传入（单测）→ 仅查该根；否则查「允许根集合」——多根工作区下绝对路径
@@ -220,7 +226,7 @@ export const resolveSafePath = (rel: string, base?: string): string => {
     });
 
     if (escaped) {
-        throw new Error(`🛑 [SECURITY ALERT] 检测到恶意的物理路径跨界逃逸！拒绝访问：${rel}`);
+        throw new Error(toolT().pathEscapeDenied(rel));
     }
 
     return truePhysicalPath;
@@ -277,7 +283,7 @@ export const assertWithinWorkspace = (absPath: string, base?: string): void => {
             }
         }
     } catch (e: any) {
-        throw new Error(`路径二次解析失败（疑似软链接逃逸）: ${e.message}`);
+        throw new Error(toolT().pathReResolveFail(e.message));
     }
     // ★ 围栏判定：base 显式入参（单测/worktree 隔离）→ 仅查该根；否则查「允许根集合」——与 resolveSafePath
     //   完全对齐：多根工作区下路径落在【任一】注册文件夹内即放行，仅拦截逃出整个工作区的路径。
@@ -288,7 +294,7 @@ export const assertWithinWorkspace = (absPath: string, base?: string): void => {
         return rel0.startsWith("..") || path.isAbsolute(rel0);
     });
     if (escaped) {
-        throw new Error(`🛑 [SECURITY ALERT] 二次围栏复检发现越界（疑似 TOCTOU 软链接逃逸）：${absPath}`);
+        throw new Error(toolT().pathRecheckEscape(absPath));
     }
 };
 
@@ -300,6 +306,31 @@ export const assertWithinWorkspace = (absPath: string, base?: string): void => {
  * 注：单个敏感文件（.env 等）不在此列——由 auto deny 清单（auto 模式）/ 人工审批（默认模式）处理，避免阻碍常规编辑。
  */
 export const PROTECTED_WRITE_DIRS = ['.git', '.hg', '.svn', '.ssh', '.aws', '.deepseeker-code'];
+
+// ============ 一次性产物 scratch 根（2026-12-01 对标 CC 的临时目录预授权）============
+/**
+ * <os.tmpdir()>/deepseeker-code-scratch：用户未指定去向的一次性产物（预览页 HTML、报告、图表、
+ * 调试脚本等）的默认落点。写围栏（allowedBoundaryRoots）恒并入此根，提示词（systemPrompt.ts
+ * 工具使用准则）引导模型把这类产物写到这里而非项目目录——git status 不再被未跟踪垃圾污染
+ * （实锤：手抄报会话把整套产物建进了仓库根）。单一真相：提示词侧与围栏侧共用本函数。
+ *
+ * 刻意只放行这一个专用子目录、不开整个 os.tmpdir()：worktree 根 union 的收紧纪律（P0-B）同样
+ * 适用——整盘 Temp 会让注入驱动的写落到任意临时路径。目录懒创建 + realpath 缓存（Windows TEMP
+ * 环境变量可能是 8.3 短名形式，包含判定前必须统一 native 形式，与 allowedRootsReal 同套纪律）；
+ * 创建/解析失败退未解析形式——围栏按字符串包含判定，失败方向是「拦」不是「放」。
+ */
+let scratchRootReal: string | null = null;
+export const getScratchRoot = (): string => {
+    if (scratchRootReal) return scratchRootReal;
+    const base = path.join(os.tmpdir(), "deepseeker-code-scratch");
+    try {
+        fsSync.mkdirSync(base, { recursive: true });
+        scratchRootReal = fsSync.realpathSync.native(base);
+    } catch {
+        scratchRootReal = base;
+    }
+    return scratchRootReal;
+};
 
 /**
  * 命令执行子进程的凭证剔除：run_command / run_in_background 的 spawn env 剔除敏感变量，防 LLM 经
@@ -340,7 +371,7 @@ const envPassthruSet = (): Set<string> =>
 export const envDropHint = (dropped: string[]): string =>
     dropped.length === 0
         ? ""
-        : `ℹ️ 已从子进程环境剔除含凭证的变量：${dropped.join("、")}（如确需传入，设 DEEPSEEKER_COMMAND_ENV_PASSTHRU）`;
+        : toolT().envCredDropped(dropped);
 
 /** scrubCommandEnvEx 的返回契约：剔除后的 env + 新两层规则（词元口令名 / 连接串值）剔除的变量名。 */
 export interface ScrubbedCommandEnv {
@@ -552,7 +583,7 @@ export const requestApproval = async (
         return false;
     }
 
-    console.log(`⏳ [审批挂起] ${toolName} | 会话=${ctx.sessionId} | 凭证=${toolCallId}（交由宿主审批）`);
+    console.log(toolT().approvalPending(toolName, ctx.sessionId, toolCallId));
 
     // ★ P1-8 PermissionRequest：审批请求发出前，观察事件（审计/记录）。best-effort，不阻断审批流
     await dispatch('PermissionRequest', { sessionId: ctx.sessionId, cwd: ctx.cwd, toolName, toolCallId, detail: safeDetail, safetyLevel, args }).catch(() => { });
@@ -569,25 +600,32 @@ export const requestApproval = async (
         //   同一套保守作用域（buildScopedAllowRule），区别只在存储层：纯内存（addSessionPermissionRule
         //   入 ctx.sessionId 专属桶）不落盘，会话切换/进程退出即失效，且进程内其它会话不可见。
         //   无法安全作用域时降级 allow-once（与持久路径同纪律）。
-        const ruleStr = buildScopedAllowRule(toolName, args, primaryArg);
+        //   ★ 审批记忆白名单例外（2026-12-01 对齐 CC）：MCP 合成名 / git_commit / worktree 进出 / undo_restore
+        //   经 buildBareAllowRule 落裸名规则——此前无主参数 → null → 降级 allow-once，「本会话内不再问」
+        //   对这批工具同样失效（见 buildBareAllowRule 白名单注释）。
+        const ruleStr = buildScopedAllowRule(toolName, args, primaryArg) ?? buildBareAllowRule(toolName);
         if (ruleStr && addSessionPermissionRule(ruleStr, 'allow', ctx.sessionId)) {
-            console.log(`📌 [审批记忆] 本会话内免审：${ruleStr}（会话结束自动失效，不写配置文件）`);
+            console.log(toolT().approvalSessionRemembered(ruleStr));
         } else {
-            console.log(`♻️ [审批] ${toolName} 本次放行${safetyLevel ? ` (${safetyLevel})` : ''}（未记忆：无法安全生成作用域）`);
+            console.log(toolT().approvalAllowedNoMemo(toolName, safetyLevel ?? ""));
         }
     } else if (decision === 'allow-always') {
         // ★ 持久化 allow 规则（M5 加固）：buildScopedAllowRule 返回保守作用域——命令类落精确串（run_command(npm test)）、
-        //   路径类落顶层目录（edit_file(src/*)）；无法安全作用域（无主参数映射 / MCP / 缺值）时返回 null → 不持久化，
-        //   降级为 allow-once（旧版回退裸工具名会把该工具所有后续调用静默放行，对 MCP DANGER 工具尤其危险）。
+        //   路径类落顶层目录（edit_file(src/*)）；无法安全作用域（无主参数映射 / 缺值）时返回 null → 不持久化，
+        //   降级为 allow-once（旧版回退裸工具名会把该工具所有后续调用静默放行）。
         //   项目级未信任目录时 addPermissionRule 内部降级（不落盘，仅本次生效）。
-        const ruleStr = buildScopedAllowRule(toolName, args, primaryArg);
+        //   ★ 审批记忆白名单例外（2026-12-01 对齐 CC）：MCP 工具无主参数、buildScopedAllowRule 恒 null——旧版
+        //   「总是允许」对 MCP 静默失效、逐次弹审（实锤：playwright 手抄报会话 46 次调用 46 次审批）；
+        //   git_commit 同病（message 逐次不同，精确串规则永不复用）。现经 buildBareAllowRule 落裸名规则
+        //   进项目 settings.json：仅该工具免审，语义 = 用户手动写同一条规则的一键化（白名单与取舍见其注释）。
+        const ruleStr = buildScopedAllowRule(toolName, args, primaryArg) ?? buildBareAllowRule(toolName);
         if (ruleStr) {
             const persisted = await addPermissionRule('project', 'allow', ruleStr).catch(() => false);
             console.log(persisted
-                ? `📌 [审批记忆] 已写持久 allow 规则：${ruleStr}（项目 .deepseeker-code/settings.json），后续命中该作用域免审`
-                : `♻️ [审批] ${toolName} 本次放行${safetyLevel ? ` (${safetyLevel})` : ''}（未持久化：未信任目录或写入失败）`);
+                ? toolT().approvalPersisted(ruleStr)
+                : toolT().approvalAllowedNoPersist(toolName, safetyLevel ?? ""));
         } else {
-            console.log(`♻️ [审批] ${toolName} 本次放行${safetyLevel ? ` (${safetyLevel})` : ''}（未持久化：无法安全生成作用域，避免裸工具名静默放行全部调用）`);
+            console.log(toolT().approvalAllowedUnsafeScope(toolName, safetyLevel ?? ""));
         }
     }
     return approved;

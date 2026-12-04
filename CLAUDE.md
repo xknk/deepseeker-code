@@ -16,7 +16,7 @@ DeepSeeker-Code 的定位是 **单人本地 AI coding 工具**，由 DeepSeek �
 
 - **优先使用箭头函数**（`const fn = (...) => {...}`），减少 `function` 关键字和 `class` 的使用频率。仅当确实需要 hoisting、`this` 绑定或构造函数语义时才用 `function`/`class`；对象方法可用简写（`execute(args){}`，不算 `function` 关键字）。
 - **单测 stdout 已 ASCII 化预载**（`tests/ascii-stdout.mjs`，npm test 自动注入）：node:test v22 的帧管道缺陷（nodejs/node#64061，v22 无上游修复）下，测试/被测代码往 stdout 写非 ASCII 会让全量并发随机挂整文件；预载把 stdout 中文转 `\uXXXX`（stderr 不动；仅 string chunk，含中文 Buffer 仍会触发——当前无此用法）。上游修复进 v22 后可退役（挂账见 `.ai-docs/后续路线.md`）。
-- **提交前先看 `git_status` 过目工作区**，只提交本次任务相关的文件（并行会话可能同仓工作，`git add -A` 式提交会吞入对方的半成品——2026-10 曾实际发生，见施工单 §6.1 轻版替代）。
+- **提交前先看 `git_status` 过目工作区**，只提交本次任务相关的文件（并行会话可能同仓工作，`git add -A` 式提交会吞入对方的半成品——2026-10 曾实际发生，当次的处置是压成一行提示词提醒）。
 
 ## 运行与调试
 
@@ -27,6 +27,7 @@ DeepSeeker-Code 的定位是 **单人本地 AI coding 工具**，由 DeepSeek �
 - 默认监听 `127.0.0.1:3000`；`HOST`/`PORT` 环境变量可覆盖。鉴权：设 `DEEPSEEKER_CODE_TOKEN` 跨重启稳定，否则启动时随机生成并打印到 stdout。
 - 配置位置：声明式 hooks → `~/.deepseeker-code/settings.json` 或 `<项目>/.deepseeker-code/settings.json`；skills → 对应目录下的 `skills/<name>/SKILL.md`；输出风格（output-styles）→ `~/.deepseeker-code/output-styles/<name>.md` 或 `<项目>/.deepseeker-code/output-styles/<name>.md`（frontmatter `name`+`description` + persona 正文，`/output-style <name>` 选用）；状态栏（statusline）→ settings.json 的 `statusLine` 段：`{"statusLine":{"command":"<shell 命令>","padding":0}}`，命令经 stdin 收 JSON 上下文、stdout 首行作底部状态栏；模型切换 → `/model <id>` 直输、`/switch` 弹候选选择器（内置 core `SELECTABLE_MODELS`；VSCode 端可经设置项 `deepseekerCode.models` 追加候选，VSCode 命令面板「DeepSeeker-Code: 切换模型」同款），选择跨重启记住（CLI 存 prefs.json、VSCode 存 workspaceState）。
 - 挂机批处理（batch）→ `deepseeker-code batch add|list|run|clean [--wait-window HH:MM-HH:MM]`：工单放 `<项目>/.deepseeker-code/batch/pending/<id>.md`（frontmatter `title` + `accept` 验收命令**必填** + `setup` 环境准备命令（agent 前在 worktree 内执行，如装依赖）/`budget-yuan`/`timeout-min`/`tools` 可选；正文=任务描述）；`batch run` 串行逐任务执行（worktree 隔离 + setup 备环境 + 审批自动应答：编辑类放行/高危拒绝记录 + worktree 内直跑 accept 验收），报告落 `batch/done/<id>.report.md`，改动 worktree 保留待人工处置；VSCode 端「查看挂机队列」命令 / 动作面板 Batch queue 项只读看队列与报告；`batch-` 前缀会话不参与 `--continue`。`tools` 解锁 `run_command` 时，「解释器直跑仓库内脚本」（node/python/tsx… + 仓库脚本路径、裸 tsc/make/cargo/go）仍被供应链闸门拦截——确需执行再加伪槽位 `interpreter` 显式解锁（N5，2026-10-20）。
+- 一次性产物落点与审批记忆（2026-12-01 对齐 CC）：用户未指定去向的临时产物（预览页/报告/图）默认写 `<os.tmpdir()>/deepseeker-code-scratch/<主题>/`（写围栏恒预授权、undo 兼容；提示词引导，交付物才进项目）。审批记忆白名单：MCP 合成名 `mcp__<server>__<tool>`、`git_commit`、`enter_worktree`/`exit_worktree`、`undo_restore` 的「本会话记住/总是允许」落裸名 allow 规则（总是允许进项目 settings.json）；`ide_run_task` 按任务名精确记忆；`read_mcp_resource`/`get_mcp_prompt` 刻意逐次审（外部内容注入面）。
 
 ## 架构要点
 
