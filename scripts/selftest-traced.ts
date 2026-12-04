@@ -24,7 +24,8 @@ console.log(`[cwd] ${process.cwd()}\n[sessionId] ${sessionId}\n[q] ${question}`)
 const events = async (base: any) => {
     await emitTrace(base);
     if (base.eventType === "llm.request") {
-        console.log(`[llm.request] round=${base.metadata.round} toolsHash=${base.metadata.toolsHash} sysHash=${base.metadata.sysHash} est=${base.usage?.prompt_tokens}`);
+        const segs = (base.metadata.sysSegs ?? []).map((s: [string, string]) => `${s[0]}:${s[1]}`).join(",");
+        console.log(`[llm.request] round=${base.metadata.round} toolsHash=${base.metadata.toolsHash} sysHash=${base.metadata.sysHash} tools=${base.metadata.toolsCount} segs=${segs} est=${base.usage?.prompt_tokens}`);
     }
     if (base.eventType === "llm.response") {
         const u = base.usage ?? {};
