@@ -51,13 +51,15 @@ const makeDetector = (over: Partial<ConstructorParameters<typeof StallDetector>[
     };
 };
 
-/** 标准事件形状：R1 强信号（同参 edit_file ×3 跨 2 轮）在当前假时刻喂入。 */
+/** 标准事件形状：R1 强信号（同参 edit_file ×4 跨 3 轮；spun 面阈值 R1_SPUN_MIN_HITS=4）在当前假时刻喂入。 */
 const feedR1 = (h: Harness, args: any = { path: "src/a.ts", old_str: "x", new_str: "y" }): void => {
     h.det.feed({ type: "round.start", round: 1 });
     h.det.feed({ type: "tool.start", toolCallId: "c1", toolName: "edit_file", args });
     h.det.feed({ type: "tool.start", toolCallId: "c2", toolName: "edit_file", args });
     h.det.feed({ type: "round.start", round: 2 });
     h.det.feed({ type: "tool.start", toolCallId: "c3", toolName: "edit_file", args });
+    h.det.feed({ type: "round.start", round: 3 });
+    h.det.feed({ type: "tool.start", toolCallId: "c4", toolName: "edit_file", args });
 };
 
 /** 心跳事件：只刷新 lastEventAt（R3 面不触发），不产生工具/轮次记录。 */
@@ -76,7 +78,7 @@ test("R1 重复：同 tool+args ×3 跨轮 → 强命中 R1，证据子句带窗
     assert.equal(e.silenceMin, null);
     assert.equal(e.health, null);
     assert.deepEqual(e.strong.map((r) => r.rule), ["R1"]);
-    assert.match(e.strong[0].evidence, /近 10 分钟 edit_file 同参数调用 3 次（跨 2 轮）/);
+    assert.match(e.strong[0].evidence, /近 10 分钟 edit_file 同参数调用 4 次（跨 3 轮，重复之间无其他改动）/);
     assert.deepEqual(e.weak, []);
 });
 
@@ -104,7 +106,7 @@ test("R1 态查询豁免：窗口内有 edit 时，同参 get_git_diff ×3 跨 3
 test("R1 态查询反面：窗口内零 edit 时同参 get_git_diff ×3 仍判 R1（豁免不得制造漏报）", async () => {
     const h = makeDetector();
     h.advance(6);
-    for (const [id, r] of [["d1", 1], ["d2", 2], ["d3", 3]] as const) {
+    for (const [id, r] of [["d1", 1], ["d2", 2], ["d3", 3], ["d4", 4]] as const) {
         h.det.feed({ type: "round.start", round: r });
         h.det.feed({ type: "tool.start", toolCallId: id, toolName: "get_git_diff", args: { path: "src/a.ts" } });
     }
@@ -122,8 +124,109 @@ test("R1 豁免不外溢：窗口内有 edit 时同参 read_file ×3 仍判 R1�
     h.det.feed({ type: "tool.start", toolCallId: "r2", toolName: "read_file", args: { path: "src/a.ts" } });
     h.det.feed({ type: "round.start", round: 3 });
     h.det.feed({ type: "tool.start", toolCallId: "r3", toolName: "read_file", args: { path: "src/a.ts" } });
+    h.det.feed({ type: "round.start", round: 4 });
+    h.det.feed({ type: "tool.start", toolCallId: "r4", toolName: "read_file", args: { path: "src/a.ts" } });
     await h.det.tick();
     assert.deepEqual(h.evals[0].strong.map((r) => r.rule), ["R1"], "同参复读同一文件与 edit 无关，照判");
+});
+
+// ============ R1 健康迭代豁免（12-03 回放评估主修：公开语料 249 条上误报 28%→个位数） ============
+
+test("R1 健康迭代豁免：改一版→跑一次脚本（重复之间有落地改动、结果在变）不判 R1", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    h.det.feed({ type: "round.start", round: 1 });
+    h.det.feed({ type: "tool.start", toolCallId: "e1", toolName: "edit_file", args: { path: "src/a.ts", old_str: "x1", new_str: "y1" } });
+    h.det.feed({ type: "tool.end", toolCallId: "e1", toolName: "edit_file", result: "ok", ok: true });
+    h.det.feed({ type: "tool.start", toolCallId: "r1", toolName: "run_command", args: { command: "python reproduce.py" } });
+    h.det.feed({ type: "tool.end", toolCallId: "r1", toolName: "run_command", result: "AssertionError: case A", ok: false });
+    h.det.feed({ type: "round.start", round: 2 });
+    h.det.feed({ type: "tool.start", toolCallId: "e2", toolName: "edit_file", args: { path: "src/a.ts", old_str: "x2", new_str: "y2" } });
+    h.det.feed({ type: "tool.end", toolCallId: "e2", toolName: "edit_file", result: "ok", ok: true });
+    h.det.feed({ type: "tool.start", toolCallId: "r2", toolName: "run_command", args: { command: "python reproduce.py" } });
+    h.det.feed({ type: "tool.end", toolCallId: "r2", toolName: "run_command", result: "AssertionError: case B", ok: false });
+    h.det.feed({ type: "round.start", round: 3 });
+    h.det.feed({ type: "tool.start", toolCallId: "r3", toolName: "run_command", args: { command: "python reproduce.py" } });
+    h.det.feed({ type: "tool.end", toolCallId: "r3", toolName: "run_command", result: "3 passed in 0.01s", ok: true });
+    await h.det.tick();
+    assert.deepEqual(h.evals[0].strong, [], "「改一版跑一次」的健康调试循环不算空转");
+    assert.deepEqual(h.evals[0].weak, [], "edit 在场也不构成 R2（全只读不成立）");
+});
+
+test("R1 结果一致面：改动落地但每次输出逐字节一致 → 仍判 R1（改了没用照判）", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    h.det.feed({ type: "round.start", round: 1 });
+    h.det.feed({ type: "tool.start", toolCallId: "e1", toolName: "edit_file", args: { path: "src/a.ts", old_str: "x", new_str: "y" } });
+    h.det.feed({ type: "tool.end", toolCallId: "e1", toolName: "edit_file", result: "ok", ok: true });
+    h.det.feed({ type: "tool.start", toolCallId: "r1", toolName: "run_command", args: { command: "python reproduce.py" } });
+    h.det.feed({ type: "tool.end", toolCallId: "r1", toolName: "run_command", result: "ModuleNotFoundError: No module named 'cfg'", ok: false });
+    h.det.feed({ type: "round.start", round: 2 });
+    h.det.feed({ type: "tool.start", toolCallId: "e2", toolName: "edit_file", args: { path: "src/b.ts", old_str: "p", new_str: "q" } });
+    h.det.feed({ type: "tool.end", toolCallId: "e2", toolName: "edit_file", result: "ok", ok: true });
+    h.det.feed({ type: "tool.start", toolCallId: "r2", toolName: "run_command", args: { command: "python reproduce.py" } });
+    h.det.feed({ type: "tool.end", toolCallId: "r2", toolName: "run_command", result: "ModuleNotFoundError: No module named 'cfg'", ok: false });
+    h.det.feed({ type: "round.start", round: 3 });
+    h.det.feed({ type: "tool.start", toolCallId: "r3", toolName: "run_command", args: { command: "python reproduce.py" } });
+    h.det.feed({ type: "tool.end", toolCallId: "r3", toolName: "run_command", result: "ModuleNotFoundError: No module named 'cfg'", ok: false });
+    await h.det.tick();
+    const e = h.evals[0];
+    assert.deepEqual(e.strong.map((r) => r.rule), ["R1"]);
+    assert.match(e.strong[0].evidence, /（跨 3 轮，结果完全相同）/, "改动落地但结果一致=改了没用");
+});
+
+test("R1 无参豁免：argsKey 为 {} 的调用 ×3 跨轮不判 R1（无同一性）", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    for (const [id, r] of [["m1", 1], ["m2", 2], ["m3", 3]] as const) {
+        h.det.feed({ type: "round.start", round: r });
+        h.det.feed({ type: "tool.start", toolCallId: id, toolName: "some_action", args: {} });
+    }
+    await h.det.tick();
+    assert.deepEqual(h.evals[0].strong, [], "无参调用天然同形，没有「同一性」可言");
+});
+
+// ============ R7 错误复发（强；12-03 网格预览 ∪ 后召回 +7~10，阈值=unwedge code_errors=4 跨数据集验证） ============
+
+const feedFail = (h: Harness, id: string, round: number, args: any, result: string): void => {
+    h.det.feed({ type: "round.start", round });
+    h.det.feed({ type: "tool.start", toolCallId: id, toolName: "run_command", args });
+    h.det.feed({ type: "tool.end", toolCallId: id, toolName: "run_command", result, ok: false });
+};
+
+test("R7 错误复发：参数各不相同、同一异常行第 5 次出现 → 强命中 R7（R1 盲区的「换着法子试还是同一个错」）", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    const err = "Traceback (most recent call last):\n  File \"t.py\", line 3\nModuleNotFoundError: No module named 'cfg'";
+    for (let i = 1; i <= 5; i++) feedFail(h, `f${i}`, i, { command: `python attempt_${i}.py` }, err);
+    beat(h);
+    await h.det.tick();
+    const e = h.evals[0];
+    assert.deepEqual(e.strong.map((r) => r.rule), ["R7"], "参数全不同 → R1 不响；同一异常行 ×5 → R7 接住");
+    assert.match(e.strong[0].evidence, /同一错误已第 5 次出现：.*ModuleNotFoundError/);
+});
+
+test("R7 反面：失败 5 次但每次错误都不同 → 不命中", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    const errs = ["ValueError: bad A", "TypeError: bad B", "KeyError: 'C'", "OSError: D denied", "RuntimeError: E"];
+    for (let i = 1; i <= 5; i++) feedFail(h, `f${i}`, i, { command: `python attempt_${i}.py` }, errs[i - 1] as string);
+    beat(h);
+    await h.det.tick();
+    assert.deepEqual(h.evals[0].strong, [], "错误签名各不相同，不构成复发");
+});
+
+test("R7 成功结果不产生签名：多次成功不经 R7 误报", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    for (let i = 1; i <= 5; i++) {
+        h.det.feed({ type: "round.start", round: i });
+        h.det.feed({ type: "tool.start", toolCallId: `p${i}`, toolName: "run_command", args: { command: `python check_${i}.py` } });
+        h.det.feed({ type: "tool.end", toolCallId: `p${i}`, toolName: "run_command", result: "5 passed in 0.01s", ok: true });
+    }
+    beat(h);
+    await h.det.tick();
+    assert.deepEqual(h.evals[0].strong, [], "签名只认失败；参数各异 → R1 也不响");
 });
 
 // ============ R2 只读空转（弱信号） ============

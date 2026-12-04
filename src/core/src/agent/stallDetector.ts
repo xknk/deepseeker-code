@@ -6,7 +6,8 @@
  *  交互影子日志（shadowWatchdog.ts）是同一求值结果的两种消费。
  *
  *  判定两件事：时间过了、钱花了，事推进了吗？规则维度：R1 同参重复 / R2 只读空转（弱）/
- *  R3 事件断流 / R4 烧钱无产出（弱）/ R5 写入方向偏差（弱）/ R6 净进展停滞（强）；健康短路
+ *  R3 事件断流 / R4 烧钱无产出（弱）/ R5 写入方向偏差（弱）/ R6 净进展停滞（强）/ R7 错误复发（强，
+ *  同一异常第 5 次重现——「换着法子试还是同一个错」的心智模型循环）；健康短路
  *  （diff 显著增长或新文件）是 R2/R4 的反证。R3 是否直杀、R1/R6 是否升级二层裁决均归政策层——
  *  detector 只出「面」，不出「动作」。
  *
@@ -15,6 +16,7 @@
  *  进程 / 文件 tail（batch 方案 §2 边界）。时钟/调度器可注入，测试零真 sleep。
  */
 import { execFile } from "child_process";
+import { createHash } from "node:crypto";
 
 // ============ 常量（先跑数据再谈调参——刻意不做成工单可配项，batch 方案 §8） ============
 
@@ -24,8 +26,14 @@ export const CHECK_INTERVAL_SEC = 60;
 export const GRACE_MIN = 5;
 /** R1 重复模式窗口（分钟）：同 (tool, 规范化 args) 出现次数计数窗口。 */
 export const R1_WINDOW_MIN = 10;
-/** R1 触发阈值：窗口内同形调用 ≥3 次。 */
+/** R1 触发阈值：窗口内同形调用 ≥3 次（同结果面）；「重复之间无其他改动」面用 R1_SPUN_MIN_HITS。 */
 const R1_MIN_HITS = 3;
+/** R1「重复之间无其他改动」面的触发下限：12-03 变体网格——错误签名面（R7）加入后把该面从 3 提到 4，
+ *  恰好抵消新增误报（K 配置：召回 +5 / 误报 +1，249 条公开语料实测）。 */
+const R1_SPUN_MIN_HITS = 4;
+/** R7 触发阈值：同一错误签名全程第 5 次出现（即 4 次更早出现；unwedge code_errors=4，
+ *  其在四个公开数据集上交叉验证过的发货阈值，12-03 网格预览 ∪ 后召回 +7~10 / 误报 +2）。 */
+const R7_MIN_HITS = 5;
 /** R2 只读空转窗口（分钟）。 */
 const R2_WINDOW_MIN = 15;
 /** R2 触发下限：窗口内工具调用数（少于该数不构成「空转」）。 */
@@ -96,6 +104,38 @@ const similarSigOf = (args: any): string => {
 /** edit 类调用目标路径提取：覆盖 registry 实际参数名（path / move_file 的 source|destination）。 */
 const editTargetOf = (args: any): string => normPath(String(args?.path ?? args?.source ?? args?.destination ?? args?.file_path ?? ""));
 
+/** tool.end 结果指纹：空白归一后哈希截 12 字（""=无结果）。只存指纹不存原文——调用记录不落结果内容。
+ *  12-03 回放评估：「同命令+同结果」是全场最有区分力的空转信号（召回 67% / 误报 8%），判定层此前看不见它。 */
+const resultKeyOf = (result: unknown): string => {
+    let s: string;
+    if (typeof result === "string") s = result;
+    else { try { s = JSON.stringify(result ?? ""); } catch { s = String(result); } }
+    s = s.replace(/\s+/g, " ").trim().slice(0, 2000);
+    return s ? createHash("sha1").update(s).digest("hex").slice(0, 12) : "";
+};
+
+// —— 错误签名（R7 面）——
+const EXCEPTION_LINE_RE = /^\s*([A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt)\b.*)$/gm;
+const _SIG_VIEWER = /^\s*(?:\d+:|Line \d+:)/;
+const _SIG_ADDR = /0x[0-9a-fA-F]{4,}/g;
+const _SIG_TS = /\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?/g;
+const _SIG_DUR = /\b\d+(?:\.\d+)?\s?(?:s|ms|sec|seconds)\b/g;
+const _SIG_TMP = /\/tmp\/[\w./-]+/g;
+
+/** 失败结果的错误签名：最后一条 XxxError/Exception 行，否则首条提及 error/fail/not found/denied 的行，
+ *  否则首行；地址/时间戳/时长/tmp 路径归一后截 200 字（签名行原文入证据，供 AUX 与报告判读）。
+ *  成功结果一律 ""——签名只认失败。形状与阈值对齐 unwedge code_errors=4（跨数据集验证过）。 */
+const errorSigOf = (result: string, ok: boolean): string => {
+    if (ok) return "";
+    const kept = result.split("\n").filter((l) => l.trim() && !_SIG_VIEWER.test(l));
+    if (!kept.length) return "";
+    const text = kept.join("\n");
+    const exceptions = [...text.matchAll(EXCEPTION_LINE_RE)].map((m) => m[1] as string);
+    const line = exceptions.length ? exceptions[exceptions.length - 1] as string : (kept.find((ln) => /error|fail|not found|denied/i.test(ln)) ?? kept[0] ?? "");
+    if (!line) return "";
+    return line.replace(_SIG_ADDR, "0x_").replace(_SIG_TS, "<ts>").replace(_SIG_DUR, "<dur>").replace(_SIG_TMP, "/tmp/_").replace(/\s+/g, " ").trim().slice(0, 200);
+};
+
 /**
  * R5 任务目标路径集合提取（batch：从工单正文 + accept/setup 命令文本；交互无工单 → 空集整条关闭）：
  * 路径线索正则，提取不到 → 返回空集，R5 整条关闭（缺省保守，batch 方案 §4）。
@@ -139,6 +179,12 @@ export interface CallRec {
     isStateQuery: boolean;
     target: string;
     argsDigest: string;
+    /** tool.end 回填：结果指纹（""=未收到结果/无结果）。「同命令+同结果」判定面（12-03 回放评估）。 */
+    resultKey: string;
+    /** tool.end 回填：该次调用是否可能改变工作区状态（成功且非只读）。没喂 tool.end 的宿主恒 false——退化为旧口径。 */
+    changesState: boolean;
+    /** tool.end 回填：失败结果的错误签名（""=成功/无结果）。R7 全程复发计数的判定面。 */
+    errorSig: string;
     t: number;
     round: number;
 }
@@ -153,7 +199,7 @@ export interface StallEvaluation {
     silenceMin: number | null;
     /** 健康短路文案（R2/R4 反证：正在产出的慢任务）。 */
     health: string | null;
-    /** 强规则命中（R1/R6）：batch 据此升级二层裁决。 */
+    /** 强规则命中（R1/R6/R7）：batch 据此升级二层裁决。 */
     strong: { rule: string; evidence: string }[];
     /** 弱规则命中（R2/R4/R5）：仅作证据，不单独触发动作。 */
     weak: { rule: string; evidence: string }[];
@@ -289,12 +335,28 @@ export class StallDetector {
                 isStateQuery: STATE_QUERY_TOOLS.has(toolName),
                 target: editTargetOf(args),
                 argsDigest: digest.slice(0, 120),
+                resultKey: "",
+                changesState: false,
+                errorSig: "",
                 t,
                 round: this.roundNo,
             });
             if (this.calls.length > 512) this.calls.splice(0, this.calls.length - 512);
+            return;
         }
-        // tool.end：无需单独存储——ok 信息仅证据链打磨用，start 记录已含判定所需全部字段
+        if (evt.type === "tool.end") {
+            // 结果回填（12-03 回放评估）：指纹进 R1「同命令+同结果」面，ok 定 changesState（R1 健康迭代豁免用）。
+            const id = String(evt.toolCallId ?? "");
+            for (let i = this.calls.length - 1; i >= 0; i--) {
+                const c = this.calls[i]!;
+                if (c.toolCallId === id) {
+                    c.resultKey = resultKeyOf(evt.result);
+                    c.changesState = evt.ok !== false && !c.isReadonly;
+                    c.errorSig = errorSigOf(String(evt.result ?? ""), evt.ok !== false);
+                    return;
+                }
+            }
+        }
     }
 
     /** 判定一步（测试可直接驱动；生产由 scheduler 每 tick 调）。自身异常绝不外泄。 */
@@ -366,7 +428,7 @@ export class StallDetector {
         }
 
         // 程序规则评估（R1/R6 强信号；R2/R4/R5 弱信号仅作证据）
-        const strong = [this.r1Check(t), this.r6Check()].filter((r) => r !== null) as { rule: string; evidence: string }[];
+        const strong = [this.r1Check(t), this.r6Check(), this.r7Check()].filter((r) => r !== null) as { rule: string; evidence: string }[];
         const weak = [this.r2Check(t), this.r4Check(t), this.r5Check(t)].filter((r) => r !== null) as { rule: string; evidence: string }[];
         await this.opts.onEvaluation({ t, skipped: null, silenceMin: null, health: null, strong, weak });
     }
@@ -375,24 +437,55 @@ export class StallDetector {
 
     /** R1 重复模式：同 (tool, 规范化 args) 窗口内 ≥3 次且跨轮（轮内重复 repeatBreaker 已管）。
      *  态查询类豁免：窗口内有 edit 落地时，同参 diff/status/log 复查是验证动作不计入
-     *  （STATE_QUERY_TOOLS 注释含 11-20 误报还原）。 */
+     *  （STATE_QUERY_TOOLS 注释含 11-20 误报还原）。
+     *  健康迭代豁免（12-03 回放评估主修：公开语料上误报 28%→个位数）：重复还须「可疑」——
+     *  见 suspiciousRepeats；无参调用（argsKey="{}"）无同一性，整类不计。 */
     private r1Check(t: number): { rule: string; evidence: string } | null {
         const windowHasEdit = this.calls.some((c) => c.isEdit && t - c.t <= R1_WINDOW_MIN * MIN);
-        const groups = new Map<string, { tool: string; n: number; rounds: Set<number> }>();
+        const groups = new Map<string, { tool: string; n: number; rounds: Set<number>; recs: CallRec[] }>();
         for (const c of this.calls) {
             if (t - c.t > R1_WINDOW_MIN * MIN) continue;
             if (c.isStateQuery && windowHasEdit) continue;
+            if (c.argsKey === "{}") continue;
             const key = `${c.toolName} ${c.argsKey}`;
-            const g = groups.get(key) ?? { tool: c.toolName, n: 0, rounds: new Set<number>() };
+            const g = groups.get(key) ?? { tool: c.toolName, n: 0, rounds: new Set<number>(), recs: [] };
             g.n += 1;
             g.rounds.add(c.round);
+            g.recs.push(c);
             groups.set(key, g);
         }
         for (const g of groups.values()) {
-            if (g.n >= R1_MIN_HITS && g.rounds.size >= 2) {
-                return { rule: "R1", evidence: `近 ${R1_WINDOW_MIN} 分钟 ${g.tool} 同参数调用 ${g.n} 次（跨 ${g.rounds.size} 轮）` };
+            if (g.n < R1_MIN_HITS || g.rounds.size < 2) continue;
+            const why = this.suspiciousRepeats(g.recs);
+            if (!why) continue;
+            return { rule: "R1", evidence: `近 ${R1_WINDOW_MIN} 分钟 ${g.tool} 同参数调用 ${g.n} 次（跨 ${g.rounds.size} 轮，${why}）` };
+        }
+        return null;
+    }
+
+    /** 重复的「可疑」判定（11-20 态查询豁免的一般化，12-03 回放评估）：返回证据子句；null=健康迭代不判 R1。
+     *  ①「重复之间无其他改动」：相邻两次重复之间没有「别的」可能改变状态的动作落地——纯原地打转。
+     *    按调用序号划界（非时间戳）：并行批的同轮事件共享毫秒，时间划界会把「之间」扫成空集。
+     *  ②「结果完全相同」：各次结果指纹一致——改动落地了也没用，世界没变。
+     *  「改一版→跑一次脚本」的健康调试循环两条都不满足，不再误报。 */
+    private suspiciousRepeats(recs: CallRec[]): string | null {
+        const key = (c: CallRec): string => `${c.toolName} ${c.argsKey}`;
+        const idxOf = new Map<CallRec, number>(this.calls.map((c, i) => [c, i]));
+        let spun = true;
+        for (let i = 1; i < recs.length && spun; i++) {
+            const prev = recs[i - 1]!;
+            const lo = idxOf.get(prev) ?? -1;
+            const hi = idxOf.get(recs[i]!) ?? -1;
+            if (lo < 0 || hi <= lo) continue; // 乱序/已淘汰：视为之间无动作
+            const anchor = key(prev);
+            for (let k = lo + 1; k < hi && spun; k++) {
+                const c = this.calls[k]!;
+                if (c.changesState && key(c) !== anchor) spun = false;
             }
         }
+        if (spun && recs.length >= R1_SPUN_MIN_HITS) return "重复之间无其他改动";
+        const rks = recs.map((c) => c.resultKey).filter(Boolean);
+        if (rks.length >= 2 && new Set(rks).size === 1) return "结果完全相同";
         return null;
     }
 
@@ -440,6 +533,22 @@ export class StallDetector {
         const edits = this.calls.filter((e) => e.isEdit && e.t >= a.t).length;
         if (edits === 0) return null;
         return { rule: "R6", evidence: `净变更 ${a.net}→${b.net}→${c.net} 行（连续 2 窗口 ±${R6_STALL_BAND} 内）期间 ${edits} 次 edit` };
+    }
+
+    /** R7 错误复发（强，12-03 回放评估机制预览 ∪ 后召回 +7~10）：同一错误签名**全程**（不设滑窗——隔了几十轮
+     *  回到同一个错恰是最典型信号）计到第 R7_MIN_HITS 次出现。抓「每次试法不同、但卡在同一个错上」的心智模型
+     *  循环——R1（同参）与 R1 同结果面（输出逐字节）的盲区。只认失败结果（签名只由失败产生）。 */
+    private r7Check(): { rule: string; evidence: string } | null {
+        const counts = new Map<string, { n: number; last: CallRec }>();
+        for (const c of this.calls) {
+            if (!c.errorSig) continue;
+            const g = counts.get(c.errorSig);
+            if (g) { g.n += 1; g.last = c; } else counts.set(c.errorSig, { n: 1, last: c });
+        }
+        for (const g of counts.values()) {
+            if (g.n >= R7_MIN_HITS) return { rule: "R7", evidence: `同一错误已第 ${g.n} 次出现：${g.last.errorSig.slice(0, 80)}` };
+        }
+        return null;
     }
 
     /** 健康短路：净变更显著增长或新文件出现 → 直接 normal（R2/R4 弱信号的反证）。 */
