@@ -287,6 +287,8 @@ Most project docs are written in Chinese:
 | [src/cli/README.md](./src/cli/README.md) | Terminal CLI usage & configuration (npm listing) |
 | [src/vscode/README.md](./src/vscode/README.md) | VS Code extension usage & configuration (marketplace listing) |
 
+> **Building your own agent?** The failure classes behind these mechanisms are packaged as two open Agent Skills — [agent-approval-audit](https://github.com/xknk/agent-builder-skills/blob/main/skills/agent-approval-audit/SKILL.md) (find where a tool call can run without asking) and [agent-silent-failure-triage](https://github.com/xknk/agent-builder-skills/blob/main/skills/agent-silent-failure-triage/SKILL.md) (a symptom-indexed guide for silent runtime failures). Repo: [agent-builder-skills](https://github.com/xknk/agent-builder-skills).
+
 ## License
 
 MIT
