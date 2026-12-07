@@ -2,9 +2,13 @@
 
 [English](./README.md) | [简体中文](./README_zh-CN.md)
 
+[![npm version](https://img.shields.io/npm/v/deepseeker-code)](https://www.npmjs.com/package/deepseeker-code) [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/deepseeker-code.deepseeker-code)](https://marketplace.visualstudio.com/items?itemName=deepseeker-code.deepseeker-code) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE) ![Node](https://img.shields.io/badge/node-%E2%89%A520-green)
+
 > A DeepSeek-powered AI coding assistant built on a fully self-developed agentic architecture: agent loop + tool system + MCP + Hooks + Skills + declarative sub-agents + plan mode + undo.
 
 DeepSeeker-Code is a self-built agentic coding engine with three entry points sharing one core. The core is a streaming agent loop equipped with a complete toolchain (read/write files, run commands, search, web fetch), an approval gateway, context compaction, and session persistence — plus four extension mechanisms (MCP / Hooks / Skills / sub-agents). The three entry points — VS Code extension, terminal CLI, and HTTP server — share the same engine and the same `~/.deepseeker-code/` data directory; sessions can be resumed across entry points within the same project.
+
+![DeepSeeker-Code terminal CLI — a streaming agent loop with tool calls, diff approval, and a live cost / cache status bar](./docs/images/terminal-cli-en.png)
 
 ## Positioning
 
@@ -35,6 +39,8 @@ code --install-extension deepseeker-code-<version>.vsix
 ```
 
 Set `deepseekerCode.apiKey` in Settings, then run `DeepSeeker-Code: Open Chat` from the Command Palette (or `Ctrl+Esc`). **Self-contained — no separate CLI install needed**; the core engine is bundled into the extension. See the [extension README](./src/vscode/README.md) (Chinese).
+
+![DeepSeeker-Code in VS Code — sidebar chat with side-by-side diffs, the approval gateway, and a cost / context-health HUD on the composer](./docs/images/vscode-panel-en.png)
 
 ### Terminal CLI
 
@@ -75,6 +81,8 @@ Listens on `127.0.0.1:3000` by default; the auth token is printed to stdout on s
 - **Session persistence**: per-workspace transcripts, resumable via `/sessions`.
 - **Bilingual interface (zh/en)**: the entire user-facing surface — CLI local command echoes, the `/usage`-family observability output, batch management/progress/reports, and the full VS Code webview and host UI (command titles, settings descriptions, dialogs) — switches with `/lang zh|en`; the choice persists across restarts, and unlisted strings fall back to Chinese.
 
+![Four extension mechanisms — Hooks inspect the pipeline, Skills open on demand, MCP plugs in peripherals, sub-agents fork parallel work](./docs/images/extensions-en.png)
+
 ---
 
 ## Configuration (three layers)
@@ -90,6 +98,8 @@ The data directory defaults to `~/.deepseeker-code/` (override with `DEEPSEEKER_
 ---
 
 ## Unattended batch & scheduled sync
+
+![The night shift — a work ticket's frontmatter contract and the four-step unattended pipeline: isolated checkout, layered approval auto-answering, acceptance gate, morning-after report](./docs/images/batch-nightshift-en.png)
 
 `deepseeker-code batch` runs queued work tickets unattended; `batch sync` pulls labeled GitHub/GitLab issues into the local ticket queue. One-time setup:
 
@@ -212,6 +222,8 @@ deepseeker-code batch listen feishu
 ---
 
 ## Architecture (monorepo)
+
+![DeepSeeker-Code architecture — entry layer, agent core, tool layer, and the DeepSeek model base](./docs/images/architecture-en.png)
 
 ```text
 deepseeker-code/                 # pnpm workspace (src/*)

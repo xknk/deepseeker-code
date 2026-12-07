@@ -8,7 +8,10 @@
  *    主(depth 0)/子(depth >0) toolsHash 不同是设计使然（子代理工具集本就不同），不算漂移；
  *  - toolsHash 同、sysHash 不同 → message[0] 注入漂移（locale/skills/memory/projectGuide）；
  *  - 全同但首轮命中低 → DS 服务端缓存 TTL/LRU 驱逐（时间间隔越久越可能），非本地问题。
- * 运行：npx tsx --tsconfig src/core/tsconfig.json scripts/cache-fingerprint-report.ts
+ * T1 分段归因（2026-12-04）：trace 带 sysSegs/toolsCount 后，新增「分段归因」（同工具表前驱 run 逐段
+ *  比对，首个变动段=分歧点）与「段漂移统计」（每段名出现过的哈希种数）；旧 trace 无该字段显示「无分段」。
+ * 运行：npx tsx --tsconfig src/core/tsconfig.json scripts/cache-fingerprint-report.ts [--all]
+ *  - --all：不剔除 selftest- 开头的会话（受控实验 trace，对比实验要用它）。
  */
 import fs from "fs";
 import path from "path";
@@ -16,8 +19,13 @@ import os from "os";
 
 const TRACE_ROOT = path.join(os.homedir(), ".deepseeker-code", "trace");
 if (!fs.existsSync(TRACE_ROOT)) { console.log("trace 目录不存在"); process.exit(0); }
+const INCLUDE_SELFTEST = process.argv.includes("--all");
 
-type Row = { session: string; depth: number; toolsHash?: string; sysHash?: string; r1Real?: number; r1Hit?: number; ts: string };
+type Row = {
+    session: string; depth: number; toolsHash?: string; sysHash?: string;
+    sysSegs?: [string, string][]; toolsCount?: number;
+    r1Real?: number; r1Hit?: number; ts: string;
+};
 const rows: Row[] = [];
 
 const walk = (dir: string) => {
@@ -41,7 +49,12 @@ const parseFile = (file: string): Row[] => {
         if (e.eventType === "llm.request") {
             if (bySession.has(sid)) continue;
             const m = e.metadata ?? {};
-            bySession.set(sid, { session: sid, depth: Number(m.depth ?? 0), toolsHash: m.toolsHash, sysHash: m.sysHash, ts: e.timestamp ?? "", r1Real: undefined, r1Hit: undefined });
+            bySession.set(sid, {
+                session: sid, depth: Number(m.depth ?? 0), toolsHash: m.toolsHash, sysHash: m.sysHash,
+                sysSegs: Array.isArray(m.sysSegs) ? m.sysSegs as [string, string][] : undefined,
+                toolsCount: Number.isFinite(m.toolsCount) ? Number(m.toolsCount) : undefined,
+                ts: e.timestamp ?? "", r1Real: undefined, r1Hit: undefined,
+            });
         } else if (e.eventType === "llm.response") {
             const row = bySession.get(sid);
             if (row && row.r1Real == null) {
@@ -61,9 +74,12 @@ const shortId = (sid: string): string => {
 };
 
 walk(TRACE_ROOT);
-// 剔除 selftest 会话（selftest-traced 等受控实验，混入会污染 toolsHash 分布统计，同 cache-by-round 惯例）
-for (let i = rows.length - 1; i >= 0; i--) {
-    if (rows[i].session.startsWith("selftest-")) rows.splice(i, 1);
+// 剔除 selftest 会话（selftest-traced 等受控实验，混入会污染 toolsHash 分布统计，同 cache-by-round 惯例）；
+// --all 保留（T2 复跑等受控实验的对比要靠它）
+if (!INCLUDE_SELFTEST) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+        if (rows[i].session.startsWith("selftest-")) rows.splice(i, 1);
+    }
 }
 if (rows.length === 0) { console.log("暂无带指纹的 trace（埋点后产生的新会话才会有）。跑几个真实会话后再来。"); process.exit(0); }
 
@@ -96,4 +112,53 @@ for (const r of rows) {
     seen.set(key, n);
     const pct = r.r1Real ? `${Math.round((r.r1Hit! / r.r1Real) * 100)}%` : "?";
     console.log(`${String(r.ts).slice(0, 19).padEnd(23)} ${String(r.depth).padEnd(2)} ${key.padEnd(24)} ${`#${n}`.padEnd(8)} ${pct}  (${r.r1Hit ?? "?"}/${r.r1Real ?? "?"})`);
+}
+
+// —— 分段归因（T1，2026-12-04）：depth 0 主 run 与「此前最近的同 toolsHash 主 run」逐段比 sysSegs ——
+//   首个变动段 = 分歧点（tpl=模板头 / LOCALE=语言 / OUTPUT_STYLE / SKILL_CATALOG / AGENT_CATALOG /
+//   PROJECT_GUIDE / MEMORY）。旧 trace 无 sysSegs → 显示「无分段」；无同工具表前驱 → 只登记不比。
+/** 两 run 的 sysSegs 差异段名：哈希变=裸段名；新增=+名；缺失=-名；无差异=空数组。 */
+const segDiff = (a: [string, string][], b: [string, string][]): string[] => {
+    const ma = new Map(a);
+    const mb = new Map(b);
+    const out: string[] = [];
+    for (const [name, h] of b) {
+        const ha = ma.get(name);
+        if (ha === undefined) out.push(`+${name}`);
+        else if (ha !== h) out.push(name);
+    }
+    for (const name of ma.keys()) if (!mb.has(name)) out.push(`-${name}`);
+    return out;
+};
+const mains = rows.filter(r => r.depth === 0);
+const lastByTools = new Map<string, Row>();
+console.log(`\n分段归因（depth 0 主 run，与此前最近同 toolsHash run 比 sysSegs；首个变动段=分歧点）`);
+console.log("时间序                 session                        tools 首轮命中   变动段");
+console.log("-".repeat(104));
+for (const r of mains) {
+    const prev = r.sysSegs ? lastByTools.get(r.toolsHash!) : undefined;
+    let diff = "无分段";
+    if (r.sysSegs && prev?.sysSegs) {
+        const names = segDiff(prev.sysSegs, r.sysSegs);
+        diff = names.length === 0 ? "（段全同）" : `${names.join(" ")} ←分歧点:${names[0].replace(/^[+-]/, "")}`;
+    } else if (r.sysSegs && !prev) {
+        diff = "（无同工具表前驱）";
+    }
+    const hit = r.r1Real ? `${Math.round((r.r1Hit! / r.r1Real) * 100)}%` : "?";
+    console.log(`${String(r.ts).slice(0, 19).padEnd(23)} ${shortId(r.session).padEnd(30)} ${String(r.toolsCount ?? "?").padEnd(5)} ${hit.padEnd(8)} ${diff}`);
+    if (r.sysSegs) lastByTools.set(r.toolsHash!, r);
+}
+
+// —— 段漂移统计（T1）：每个段名在主 run 里出现过几种哈希（1=恒定；>1=该段动过，即 sysHash 漂的构成）——
+const segHashes = new Map<string, Set<string>>();
+for (const r of mains) for (const [name, h] of r.sysSegs ?? []) {
+    if (!segHashes.has(name)) segHashes.set(name, new Set());
+    segHashes.get(name)!.add(h);
+}
+if (segHashes.size > 0) {
+    console.log(`\n段漂移统计（depth 0 主 run，段名 → 不同哈希种数；1=恒定）`);
+    for (const [name, hs] of [...segHashes.entries()].sort((x, y) => y[1].size - x[1].size))
+        console.log(`  ${name.padEnd(18)} ${hs.size}`);
+} else {
+    console.log(`\n段漂移统计：主 run 均无 sysSegs（T1 埋点上线前旧 trace）——新会话产生后这里出分布。`);
 }

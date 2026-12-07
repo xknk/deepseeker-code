@@ -1,3 +1,9 @@
+## 1.0.83
+
+**README 配图（市场页改版，无代码变化）**：
+
+- **市场页配图**：插件 README 置顶加入产品界面图（侧边栏对话 + 左右对比 diff + 审批网关 + 成本/上下文健康 HUD 全景），「架构」节加入四层架构总览图——图片经 jsdelivr 引仓库 `docs/images/`（`cdn.jsdelivr.net/gh/xknk/deepseeker-code@main`），市场页与 GitHub 根 README 同源同款。插件本体（dist/）零变化，纯 listing 页改版。
+
 ## 1.0.82
 
 **core 屏显串双语化（修复「切英文后工作消息仍夹中文」，GitHub issue #5）+ 用户规则优先级显式化 + 重复检索轻推误报修复（core 引擎）**：

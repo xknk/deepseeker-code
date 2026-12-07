@@ -34,6 +34,32 @@ const sha1short = (s: string): string => createHash('sha1').update(s).digest('he
  *  指纹值不变 → trace 字段与原实现逐字节一致，不影响任何缓存判定。 */
 const toolsFingerprintCache = new WeakMap<object, string>();
 
+/** message[0] 注入边界正则：与 injectMarkedBlock 的追加形态（`\n\n${fence}\n${body}`）同构——
+ *  段名只收大写/下划线（注入器约定 ⟦DSC:XXX⟧）；不匹配该形态的 ⟦DSC:…⟧ 字样（摘要槽 ARCHIVE-*、
+ *  正文引用的 fence 等）不切。与注入器同一假设：fence 是罕用串，正文逐字节复现该形态按边界处理。 */
+const SYS_SEGMENT_RE = /\n\n⟦DSC:([A-Z_]+)⟧\n/g;
+
+/**
+ * message[0] 按 fence 切段（T1 分段归因，2026-12-04）：纯函数，供 buildPrefixFingerprint 与单测用。
+ *  - 切分点 = 每个 `\n\n⟦DSC:XXX⟧\n` 的起始处（开头的 `\n\n` 归下一段）；
+ *  - 第一个 fence 之前的内容是模板头，段名 `tpl`；其余段名取 fence 里的 XXX；
+ *  - 无损：各段文本按序拼回恒等于原 content（边界单调、末段吃到串尾）；
+ *  - 无 fence → 只有 tpl 一段（其哈希 == sysHash）。段文本的哈希由调用方算，这里只切不哈希。
+ */
+export const splitSystemSegments = (content: string): Array<[string, string]> => {
+    const segs: Array<[string, string]> = [];
+    let prev = 0;
+    let prevName = 'tpl';
+    SYS_SEGMENT_RE.lastIndex = 0; // 模块级正则带 g 旗标，重入必须复位（前次调用可能停在非零 lastIndex）
+    for (let m = SYS_SEGMENT_RE.exec(content); m !== null; m = SYS_SEGMENT_RE.exec(content)) {
+        segs.push([prevName, content.slice(prev, m.index)]);
+        prev = m.index;
+        prevName = m[1];
+    }
+    segs.push([prevName, content.slice(prev)]);
+    return segs;
+};
+
 /**
  * 前缀分段指纹（P0 缓存诊断；M1 首步提为纯函数以便单测钉住定义，2026-11-04）：
  *  - toolsHash = sha1short(JSON.stringify(cleanedToolSchemas))——工具表分歧（env 门控漂移 / 版本迭代）；
@@ -43,22 +69,33 @@ const toolsFingerprintCache = new WeakMap<object, string>();
  *    由此排除 r54「压缩写槽」候选根因（若写槽 sumHash 必变）——指纹三段全恒定时分歧点必在 message[2] 起
  *    （活动历史被改写），B 项归因方向据此定向。空槽/无槽位 message[1]?.content ?? '' → 同一空串 hash。
  *  - msgCount  = message.length。
+ *  ★ T1 分段增字段（2026-12-04）：sysHash 一漂时可直接定位到漂的是哪一段（tpl/语言/输出风格/技能/
+ *    子代理/项目指引/记忆），把「索引漂移」从推断变可实测。纯 trace 增字段，不改任何缓存判定：
+ *    - sysSegs   = [[段名, sha1short(段文本)], ...] 按原顺序（splitSystemSegments 切段后逐段哈希）；
+ *    - toolsCount = cleanedToolSchemas.length——工具数一变即知有 MCP 服务器掉了（toolsHash 变的定性补充）。
+ *    每轮现算（7 次 sha1 over ~10KB，可忽略），与 sysHash 同节奏；旧 trace 无这两个字段，读侧按缺省处理。
  */
 export const buildPrefixFingerprint = (message: Msg[], cleanedToolSchemas: any[]): {
     toolsHash: string; sysHash: string; sumHash: string; msgCount: number;
-} => ({
-    toolsHash: (() => {
-        let h = toolsFingerprintCache.get(cleanedToolSchemas as object);
-        if (h === undefined) {
-            h = sha1short(JSON.stringify(cleanedToolSchemas));
-            toolsFingerprintCache.set(cleanedToolSchemas as object, h);
-        }
-        return h;
-    })(),
-    sysHash: sha1short(String((message[0] as any)?.content ?? '')),
-    sumHash: sha1short(String((message[1] as any)?.content ?? '')),
-    msgCount: message.length,
-});
+    sysSegs: Array<[string, string]>; toolsCount: number;
+} => {
+    const sysContent = String((message[0] as any)?.content ?? '');
+    return {
+        toolsHash: (() => {
+            let h = toolsFingerprintCache.get(cleanedToolSchemas as object);
+            if (h === undefined) {
+                h = sha1short(JSON.stringify(cleanedToolSchemas));
+                toolsFingerprintCache.set(cleanedToolSchemas as object, h);
+            }
+            return h;
+        })(),
+        sysHash: sha1short(sysContent),
+        sumHash: sha1short(String((message[1] as any)?.content ?? '')),
+        msgCount: message.length,
+        sysSegs: splitSystemSegments(sysContent).map(([name, text]) => [name, sha1short(text)] as [string, string]),
+        toolsCount: cleanedToolSchemas.length,
+    };
+};
 
 /** 退避上限（ms）：服务器给天价 Retry-After 时封顶，防止 agent 被单次限流冻结半小时+。 */
 const RETRY_BACKOFF_CAP_MS = 30_000;

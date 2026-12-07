@@ -2,9 +2,13 @@
 
 [English](./README.md) | 简体中文
 
+[![npm version](https://img.shields.io/npm/v/deepseeker-code)](https://www.npmjs.com/package/deepseeker-code) [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/deepseeker-code.deepseeker-code)](https://marketplace.visualstudio.com/items?itemName=deepseeker-code.deepseeker-code) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE) ![Node](https://img.shields.io/badge/node-%E2%89%A520-green)
+
 > 基于 DeepSeek 的 AI 编码助手（自研 agentic 架构）：agent 主循环 + 工具系统 + MCP + Hooks + Skills + 声明式子 Agent + 计划模式 + Undo 回退。
 
 DeepSeeker-Code 是一套自研的 agentic 编码引擎，外加三个共享同一 core 的入口。core 是一个流式 agent 主循环，配备完整的工具链（读写文件 / 跑命令 / 搜索 / 网页抓取）、审批网关、上下文压缩、会话持久化，以及 MCP / Hooks / Skills / 子 Agent 四套扩展机制。三个入口——VS Code 插件、终端 CLI、HTTP 服务——共享同一引擎和 `~/.deepseeker-code/` 数据目录，同一项目下会话可互续。
+
+![DeepSeeker-Code 终端 CLI——流式 agent 主循环：工具调用、diff 审批、成本/缓存实时状态栏](./docs/images/terminal-cli-zh.png)
 
 ## 产品定位
 
@@ -35,6 +39,8 @@ code --install-extension deepseeker-code-<version>.vsix
 ```
 
 在设置里填 `deepseekerCode.apiKey`，命令面板 `DeepSeeker-Code: 打开聊天`（或 `Ctrl+Esc`）。**自包含，无需另装 CLI**——core 引擎已内联进插件。详见 [插件 README](./src/vscode/README.md)。
+
+![DeepSeeker-Code VS Code 插件——侧边栏对话、左右对比 diff、审批网关、输入框成本/上下文健康 HUD](./docs/images/vscode-panel-zh.png)
 
 ### 终端 CLI
 
@@ -75,6 +81,8 @@ npx tsx --tsconfig src/core/tsconfig.json src/core/src/serve/index.ts
 - **会话持久化**：按工作区隔离的 transcript，可 `/sessions` 续接。
 - **双语界面（zh/en）**：全部用户可见文案——CLI 本地命令回显、`/usage` 族观测输出、挂机批处理的管理/进度/报告、VSCode 插件 webview 与宿主 UI（命令标题/设置描述/对话框）——`/lang zh|en` 一键切换，选择跨重启记住，未覆盖词条回退中文。
 
+![四套扩展机制——Hooks 管流程、Skills 管知识、MCP 管工具、子代理管分身](./docs/images/extensions-zh.png)
+
 ---
 
 ## 配置（三层）
@@ -90,6 +98,8 @@ npx tsx --tsconfig src/core/tsconfig.json src/core/src/serve/index.ts
 ---
 
 ## 挂机批处理与定时同步
+
+![挂机批处理——工单 frontmatter 契约与四步管线：隔离检出 / 分层审批自动应答 / 验收闸门 / 早晨收货](./docs/images/batch-nightshift-zh.png)
 
 `deepseeker-code batch` 挂机跑工单队列；`batch sync` 把 GitHub/GitLab 上打了 label 的 issue 拉成本地工单（多入口流水线）。一次性配置：
 
@@ -211,6 +221,8 @@ deepseeker-code batch listen feishu
 ---
 
 ## 架构（Monorepo）
+
+![DeepSeeker-Code 架构总览——入口层 / Agent 内核 / 工具层 / 模型底座 四层](./docs/images/architecture-zh.png)
 
 ```text
 deepseeker-code/                 # pnpm workspace（src/*）
