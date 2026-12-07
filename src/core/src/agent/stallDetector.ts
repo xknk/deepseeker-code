@@ -467,6 +467,12 @@ export class StallDetector {
      *  ①「重复之间无其他改动」：相邻两次重复之间没有「别的」可能改变状态的动作落地——纯原地打转。
      *    按调用序号划界（非时间戳）：并行批的同轮事件共享毫秒，时间划界会把「之间」扫成空集。
      *  ②「结果完全相同」：各次结果指纹一致——改动落地了也没用，世界没变。
+     *  ③ 自身结果发散反证（2026-12-07 外部复刻发现：轮询等待场景）：**非只读**工具的重复自身非空
+     *    指纹出现 >1 种 = 外部世界在动，重复是重新测量而非原地打转——反证掉 spun 面（健康轮询如
+     *    「同参 run_command 查后台任务状态、输出逐次变化」不该被①误伤，Jackson Ly 案例）。只读类
+     *    不享此反证：其结果变化常是观察游走（open/scroll 反复读同一文件，每次片段不同——249 条
+     *    公开语料回放实测 3 条 burn 真打转被泛化反证误豁免），世界并没动。空指纹（宿主未喂
+     *    tool.end）不参与发散判断，退化路径口径不变。
      *  「改一版→跑一次脚本」的健康调试循环两条都不满足，不再误报。 */
     private suspiciousRepeats(recs: CallRec[]): string | null {
         const key = (c: CallRec): string => `${c.toolName} ${c.argsKey}`;
@@ -483,8 +489,9 @@ export class StallDetector {
                 if (c.changesState && key(c) !== anchor) spun = false;
             }
         }
-        if (spun && recs.length >= R1_SPUN_MIN_HITS) return "重复之间无其他改动";
         const rks = recs.map((c) => c.resultKey).filter(Boolean);
+        if (new Set(rks).size > 1 && !recs[0]!.isReadonly) spun = false; // ③ 非只读的自身结果发散 = 重新测量
+        if (spun && recs.length >= R1_SPUN_MIN_HITS) return "重复之间无其他改动";
         if (rks.length >= 2 && new Set(rks).size === 1) return "结果完全相同";
         return null;
     }

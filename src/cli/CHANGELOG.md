@@ -2,7 +2,12 @@
 
 ## 1.0.80
 
-README 配图（npm 页改版，无代码变化）：npm 列表页安装命令下置顶加入终端 CLI 全景图（工具调用 / diff 审批 / 成本缓存状态栏），图片经 jsdelivr 引仓库 `docs/images/`（`cdn.jsdelivr.net/gh/xknk/deepseeker-code@main`），与 GitHub 根 README 同源同款；包内容除 README 外无变化。
+README 配图（npm 页改版）+ 看门狗轮询等待误报修复 + 前缀指纹分段哈希（发版线并入）：
+
+- **README 配图**：npm 列表页安装命令下置顶加入终端 CLI 全景图（工具调用 / diff 审批 / 成本缓存状态栏），图片经 jsdelivr 引仓库 `docs/images/`（`cdn.jsdelivr.net/gh/xknk/deepseeker-code@main`），与 GitHub 根 README 同源同款。
+- **看门狗 spun 面结果发散反证（轮询/等待误报修复，外部复刻发现）**：非只读工具的重复调用若自身结果指纹发散（如同参轮询后台任务、输出逐次变化），说明外部世界在动——反证掉「重复之间无其他改动」面，健康轮询不再误判打转（外部读者自复刻 R1 跑 30 天真实会话发现的等待误报）；只读类刻意不享此反证（其结果变化常是观察游走而非世界在动，泛化版在 249 条公开失控语料上漏 3 条 burn 真打转，收窄后零差异）；守门测试 +4 夹具。
+- **前缀指纹分段哈希（T1）**：trace 的 llm.request 前缀指纹新增 sysSegs（system 段按 fence 无损切段逐段哈希）+ toolsCount——缓存命中率下降时可分段归因「哪一段变了」，报告脚本支持分段归因 / 段漂移统计 / --all。
+- **工具表体积守门（T4，测试）**：agentTools 全量 schema 总字节 ≤45,000 的守门测试（实测 41.6KB，防 schema 无声回潮）。
 
 ## 1.0.79
 

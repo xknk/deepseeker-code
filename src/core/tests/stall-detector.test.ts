@@ -175,6 +175,61 @@ test("R1 结果一致面：改动落地但每次输出逐字节一致 → 仍判
     assert.match(e.strong[0].evidence, /（跨 3 轮，结果完全相同）/, "改动落地但结果一致=改了没用");
 });
 
+// ============ R1 spun 面结果发散反证（2026-12-07 外部复刻：Jackson Ly 案例 1——轮询等待误报） ============
+
+test("R1 spun 面发散反证：同参轮询 ×4 之间无动作、但结果逐次不同（session 数在涨）→ 不判 R1（夹具 A）", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    // Jackson 案例 1 形状：until 循环同参查后台任务状态，之间零其他调用，输出里的 session count 1→9
+    for (const [id, r, out] of [["p1", 1, "sessions: 1"], ["p2", 2, "sessions: 4"], ["p3", 3, "sessions: 7"], ["p4", 4, "sessions: 9"]] as const) {
+        h.det.feed({ type: "round.start", round: r });
+        h.det.feed({ type: "tool.start", toolCallId: id, toolName: "run_command", args: { command: "bg status --wait" } });
+        h.det.feed({ type: "tool.end", toolCallId: id, toolName: "run_command", result: out, ok: true });
+    }
+    await h.det.tick();
+    assert.deepEqual(h.evals[0].strong, [], "结果在变=世界在动，重复是重新测量不是原地打转");
+    assert.deepEqual(h.evals[0].weak, [], "run_command 非只读，R2 也不响");
+});
+
+test("R1 spun 面保护：同参 ×4 之间无动作、结果全同 → 仍判 R1（防修丢；夹具 B）", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    for (const [id, r] of [["p1", 1], ["p2", 2], ["p3", 3], ["p4", 4]] as const) {
+        h.det.feed({ type: "round.start", round: r });
+        h.det.feed({ type: "tool.start", toolCallId: id, toolName: "run_command", args: { command: "python repro.py" } });
+        h.det.feed({ type: "tool.end", toolCallId: id, toolName: "run_command", result: "AssertionError: boom", ok: false });
+    }
+    await h.det.tick();
+    assert.deepEqual(h.evals[0].strong.map((x) => x.rule), ["R1"], "之间无动作+结果纹丝不动：①②任一面接住，豁免不得扩大到全同形态");
+});
+
+test("R1 spun 面反证限非只读：只读工具同参 ×4 之间无动作、结果逐次不同（scroll 游走）→ 仍判 R1（夹具 D）", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    // 249 条语料 3 条 burn 真打转形态：open/scroll 反复读同一文件，每次看到的片段不同——
+    // 只读类结果变化是观察游走不是世界在动，不享发散反证
+    for (const [id, r, out] of [["s1", 1, "line 300-350: def foo..."], ["s2", 2, "line 350-400: def bar..."], ["s3", 3, "line 400-450: class Baz..."], ["s4", 4, "line 450-500: def qux..."]] as const) {
+        h.det.feed({ type: "round.start", round: r });
+        h.det.feed({ type: "tool.start", toolCallId: id, toolName: "read_file", args: { path: "src/big.ts" } });
+        h.det.feed({ type: "tool.end", toolCallId: id, toolName: "read_file", result: out, ok: true });
+    }
+    await h.det.tick();
+    assert.deepEqual(h.evals[0].strong.map((x) => x.rule), ["R1"], "视线在游走≠世界在动：只读观察游走照判（语料实测 3 条 burn 形态回归）");
+});
+
+test("R1 spun 面退化路径：不喂 tool.end（resultKey 全空）→ 发散反证不生效，仍按 spun 面判 R1（夹具 C）", async () => {
+    const h = makeDetector();
+    h.advance(6);
+    for (const [id, r] of [["p1", 1], ["p2", 2], ["p3", 3], ["p4", 4]] as const) {
+        h.det.feed({ type: "round.start", round: r });
+        h.det.feed({ type: "tool.start", toolCallId: id, toolName: "run_command", args: { command: "bg status --wait" } });
+    }
+    await h.det.tick();
+    const e = h.evals[0];
+    assert.deepEqual(e.strong.map((x) => x.rule), ["R1"], "空指纹不参与发散判断（filter(Boolean)），宿主未喂 tool.end 时退化旧口径");
+    assert.match(e.strong[0].evidence, /重复之间无其他改动/);
+});
+
 test("R1 无参豁免：argsKey 为 {} 的调用 ×3 跨轮不判 R1（无同一性）", async () => {
     const h = makeDetector();
     h.advance(6);

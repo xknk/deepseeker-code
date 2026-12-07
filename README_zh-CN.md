@@ -284,6 +284,8 @@ VS Code 插件：`cd src/vscode && npm install && npm run build`（或 `npm run 
 | [src/cli/README.md](./src/cli/README.md) | 终端 CLI 使用与配置（npm 发布档） |
 | [src/vscode/README.md](./src/vscode/README.md) | VS Code 插件使用与配置（商城发布档） |
 
+> **自己也在造 agent？** 这些机制背后的故障类已打包成两个开源 Agent Skill —— [agent-approval-audit](https://github.com/xknk/agent-builder-skills/blob/main/skills/agent-approval-audit/SKILL.md)（审计审批层，找出工具调用不经确认就执行的路径）和 [agent-silent-failure-triage](https://github.com/xknk/agent-builder-skills/blob/main/skills/agent-silent-failure-triage/SKILL.md)（按症状反查静默故障）。仓库：[agent-builder-skills](https://github.com/xknk/agent-builder-skills)。
+
 ## License
 
 MIT
