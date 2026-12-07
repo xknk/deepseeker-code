@@ -11,6 +11,8 @@ cd 你的项目
 deepseeker-code
 ```
 
+![DeepSeeker-Code 终端 CLI——流式 agent 主循环：工具调用、diff 审批、成本/缓存实时状态栏](https://cdn.jsdelivr.net/gh/xknk/deepseeker-code@main/docs/images/terminal-cli-zh.png)
+
 DeepSeeker-Code 在你的终端里跑一个自主 agent：流式逐字输出、可折叠思考过程、工具调用卡（编辑类附红绿 diff 预览）、行内 Markdown 渲染（标题加粗、列表对齐）、审批模态、两阶段计划模式（计划 / 自动模式下输入框带边框与模式徽标）、会话恢复、长任务自动压缩且归档细节可经 recall 检索召回。支持 `!<命令>` shell 直执行（不经模型、本机直跑，输出进下轮上下文）。**in-process 直驱引擎**——不走 HTTP/端口，工具审批走 Ink 原生模态。
 
 > 另有 **VS Code 插件**版本（同名 `deepseeker-code`），与终端版同源共享 core 引擎和 `~/.deepseeker-code/` 数据目录，同一项目下会话可互续。

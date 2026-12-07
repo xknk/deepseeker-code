@@ -9,6 +9,8 @@ DeepSeeker-Code 把一个完整的 agent 编码引擎塞进 VS Code 的一个聊
 - **自包含，无需另装 CLI**：整个 core 引擎已内联进插件，只需填一个 DeepSeek API Key 即可用。
 - **与终端版 CLI 同源**：两者共享同一套 core 引擎和 `~/.deepseeker-code/` 数据目录，同一项目下会话可互续。
 
+![DeepSeeker-Code VS Code 插件——侧边栏对话、左右对比 diff、审批网关、成本/上下文健康 HUD](https://cdn.jsdelivr.net/gh/xknk/deepseeker-code@main/docs/images/vscode-panel-zh.png)
+
 ---
 
 ## 安装
@@ -241,6 +243,8 @@ MCP 配置（`mcp.json`，独立文件）：
 ---
 
 ## 架构
+
+![DeepSeeker-Code 架构总览——入口层 / Agent 内核 / 工具层 / 模型底座 四层](https://cdn.jsdelivr.net/gh/xknk/deepseeker-code@main/docs/images/architecture-zh.png)
 
 ```text
 ┌─────────────────────────────┐        ┌──────────────────────────────┐

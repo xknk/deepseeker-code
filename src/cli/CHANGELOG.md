@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.80
+
+README 配图（npm 页改版，无代码变化）：npm 列表页安装命令下置顶加入终端 CLI 全景图（工具调用 / diff 审批 / 成本缓存状态栏），图片经 jsdelivr 引仓库 `docs/images/`（`cdn.jsdelivr.net/gh/xknk/deepseeker-code@main`），与 GitHub 根 README 同源同款；包内容除 README 外无变化。
+
 ## 1.0.79
 
 core 屏显串双语化（修复「切英文后工作消息仍夹中文」，GitHub issue #5；全量 core + cli 全绿）：
