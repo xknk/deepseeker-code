@@ -1,3 +1,11 @@
+## 1.0.84
+
+**连接级错误自愈（本机代理切换不再一轮死）+ 断点根因透传**：
+
+- **流式连接错误重试**：openai SDK v6 把一切 fetch 层失败包成 APIConnectionError（message 恒为 "Connection error."），旧瞬态分类正则（ECONNRESET/ECONNREFUSED…）不命中 → 流式路径判非瞬态、零重试——2026-12-09 生产实证：关闭本机代理（Clash Verge）瞬间，新建会话亚 10ms「Connection error.」直接终结整轮，同窗长会话因已建立连接无感。现在分类器补识别 SDK 包装类型（instanceof + message/cause.code 兜底），流式恢复 1s→2s→4s 应用层退避，与非流式路径（SDK 内建 4 次）行为对齐；约 7 秒内的网络抖动自愈，重试预算与 429 共享、不放大账号级限流。
+- **断点根因透传**：cause 链根因（如 `connect ECONNREFUSED 127.0.0.1:7897`——代理已关的本机地址）拼进错误消息，trace / stderr / 上屏 final 全链可见；上屏 final 从无信息的「（发生错误）」升级为带根因与恢复指引（检查本机代理/网络，恢复后回复"继续"接续）。LLM 请求本身从不走本机代理（直连 api.deepseek.com），受影响纯因关代理动作打断全机路由。
+- 守门测试 ×5：分类器正反例（SDK 包装类型 / message 兜底 / cause.code 兜底 / 400 与用户中止不误判）+ 重试门集成（conn→ok 两 call 完成、预算封顶仍 error 且 message 带根因）。
+
 ## 1.0.83
 
 **README 配图（市场页改版）+ 看门狗轮询等待误报修复 + 前缀指纹分段哈希（发版线并入）**：

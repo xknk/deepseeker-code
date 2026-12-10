@@ -7,6 +7,7 @@
  *    buildAssistantMessage（写入挂载）。通用 agent 层零感知该字段——为多厂商铺路（换 provider 即换思考字段协议）。
  *    （ReplayProvider 回放 DeepSeek wire 格式，自带同名字段读写，不在此约束内。）
  */
+import { APIConnectionError } from "openai";
 import { LLMProvider, AssistantParts } from "../../provider.ts";
 import { Msg } from "@/session/contextCore.ts";
 import { outMsg, toolMsg, MsgParams } from "../../type.ts";
@@ -126,14 +127,24 @@ const isImageUnsupportedError = (e: any): boolean => {
  * 识别 API「瞬时」错误（可安全原样重试）：429 限流、5xx 服务端错误、连接级网络复位/超时。
  * 漏判代价 = 用户被一次偶发限流/抖动中断长任务（高），误判代价 = 多一次廉价重试（低），故取宽匹配。
  * 从 llm/model.ts isTransientApiError 搬迁，逻辑等价。
+ *
+ * ★ openai SDK v6 连接错误包装（2026-12-09 生产实证补）：一切 fetch 层失败被包成 APIConnectionError
+ *   （message 恒为 "Connection error."，超时子类恒为 "Request timed out."），真实原因（ECONNREFUSED 等）
+ *   藏在 cause 链里——两个旧正则都不命中 → 流式路径判非瞬态、不重试。实证场景：本机代理关闭瞬间，
+ *   新会话亚 10ms Connection error 直接终结整轮（同窗长会话因已有连接不受影响）。SDK 非流式路径
+ *   （maxRetries=4）对连接失败本就自动重试（client.js fetch reject 分支），流式路径 maxRetries=0
+ *   单层归本分类器——补上即两层行为对齐。instanceof 之外保留 message 兜底（桩/回放 provider 无 SDK 类型）。
  */
+const TRANSIENT_NET_RE = /ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|socket hang up|fetch failed|network error|write EPIPE|other side closed/i;
 const isTransientError = (e: any): boolean => {
     if (!e) return false;
     const status = e.status ?? e.response?.status;
     if (status === 429 || (status >= 500 && status <= 599)) return true;
+    if (e instanceof APIConnectionError) return true;   // 含子类 APIConnectionTimeoutError
     const msg = typeof e.message === 'string' ? e.message : '';
-    // 连接级瞬时错误（SDK / Node fetch 上抛）：复位、超时、瞬时 DNS、socket 挂起、连接拒绝、对端关闭
-    return /ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|socket hang up|fetch failed|network error|write EPIPE|other side closed/i.test(msg);
+    if (/^Connection error\.$|^Request timed out\.$/i.test(msg)) return true;
+    const causeCode = typeof e?.cause?.code === 'string' ? e.cause.code : '';
+    return TRANSIENT_NET_RE.test(msg) || TRANSIENT_NET_RE.test(causeCode);
 };
 
 /**

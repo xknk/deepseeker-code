@@ -1,0 +1,109 @@
+/**
+ * @file tests/connection-error-retry.test.ts
+ * @description 连接级错误重试守门（2026-12-09 生产实证：本机代理关闭瞬间，两个新会话亚 10ms
+ *  "Connection error." 直接终结整轮——openai v6 把一切 fetch 层失败包成 APIConnectionError，
+ *  message 恒为 "Connection error."，旧 isTransientError 正则不命中 → 流式路径判非瞬态不重试）。
+ *  1. 真实分类器：APIConnectionError / APIConnectionTimeoutError / message 兜底 / cause.code 兜底
+ *     均判瞬态；400 / 用户中止 / 随机错误不误判。
+ *  2. 集成（真实分类器过 streamInference 重试门）：conn → ok 两 calls 完成，不再一轮死。
+ *  3. 终态透传：cause 链根因（connect ECONNREFUSED 127.0.0.1:7897）拼进 err.message——trace /
+ *     stderr / 上屏 final 可见真实断点，不再只有 "Connection error."。
+ *  沙盒：DEEPSEEKER_CODE_DATA_DIR 必须在 import core 之前设置 → 全动态 import（仓库惯例）。
+ *  注：用例 3 走满 3 次重试预算（1s+2s+4s 退避），全文件 ~8s。
+ */
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+// —— 沙盒先于一切动态 import（config 模块加载期即读 dataDir）——
+const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), "dsc-conn-retry-"));
+process.env.DEEPSEEKER_CODE_DATA_DIR = SANDBOX;
+process.env.WORKSPACE_ROOT = SANDBOX;
+
+const { deepseekProvider } = await import("@/llm/providers/deepseek/index.ts");
+const { APIConnectionError, APIConnectionTimeoutError, APIUserAbortError } = await import("openai");
+const { setActiveProvider, resetActiveProvider } = await import("@/llm/model.ts");
+
+const refusedCause = () => Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:7897"), { code: "ECONNREFUSED" });
+
+describe("连接级错误分类（deepseekProvider.isTransientError）", () => {
+    it("SDK 包装类型判瞬态：APIConnectionError / Timeout 子类 / 空参默认 message", () => {
+        assert.equal(deepseekProvider.isTransientError(new APIConnectionError({})), true);
+        assert.equal(deepseekProvider.isTransientError(new APIConnectionError({ cause: refusedCause() })), true);
+        assert.equal(deepseekProvider.isTransientError(new APIConnectionError({ message: "custom msg" })), true);
+        assert.equal(deepseekProvider.isTransientError(new APIConnectionTimeoutError()), true);
+    });
+    it("message / cause.code 兜底（桩 provider 无 SDK 类型）", () => {
+        assert.equal(deepseekProvider.isTransientError(Object.assign(new Error("Connection error."), { cause: refusedCause() })), true);
+        assert.equal(deepseekProvider.isTransientError(new Error("Connection error.")), true);
+        assert.equal(deepseekProvider.isTransientError(new Error("Request timed out.")), true);
+        assert.equal(deepseekProvider.isTransientError(Object.assign(new Error("x"), { cause: { code: "ECONNREFUSED" } })), true);
+        assert.equal(deepseekProvider.isTransientError(new Error("other side closed")), true);
+    });
+    it("不误判：400 / 用户中止 / 随机错误 / 空值", () => {
+        const e400: any = new Error("400 bad request");
+        e400.status = 400;
+        assert.equal(deepseekProvider.isTransientError(e400), false);
+        assert.equal(deepseekProvider.isTransientError(new APIUserAbortError()), false);
+        assert.equal(deepseekProvider.isTransientError(new Error("some random failure")), false);
+        assert.equal(deepseekProvider.isTransientError(undefined), false);
+    });
+});
+
+// —— 集成：真实分类器过 streamInference 重试门（混合 provider：真分类器 + 桩 streamChat）——
+type Step = "conn" | "ok";
+
+const makeHybridProvider = (script: Step[]) => {
+    let n = 0;
+    return {
+        ...deepseekProvider,
+        streamChat: async function* () {
+            const step = script[n];
+            n++;
+            if (step === "conn") throw Object.assign(new Error("Connection error."), { cause: refusedCause() });
+            yield { kind: "usage", usage: { prompt_tokens: 10, completion_tokens: 1 } };
+        },
+    };
+};
+
+const driveInference = async (provider: any) => {
+    setActiveProvider(provider);
+    const captured: any[] = [];
+    try {
+        const ctx: any = {
+            message: [{ role: "system", content: "s" }, { role: "user", content: "q" }],
+            nudgeMsg: null, sessionId: `conn-retry-${Date.now()}`, depth: 0, round: 1, startTime: performance.now(),
+            userDecisionSource: "llm", llmDecisionSource: "llm", signal: undefined,
+            cleanedToolSchemas: [], model: undefined, thinkingLevel: undefined,
+            events: (b: any) => { captured.push(b); return Promise.resolve(); },
+            keepRecentUnits: 5, compactRatio: 0.72, modelWindow: 250000, toolsTokens: 0,
+        };
+        const gen = (await import("@/agent/streamInference.ts")).streamInference(ctx);
+        const yielded: any[] = [];
+        let v = await gen.next();
+        while (!v.done) { yielded.push(v.value); v = await gen.next(); }
+        return { yielded, result: v.value, captured };
+    } finally {
+        resetActiveProvider();
+    }
+};
+
+describe("连接级错误过 streamInference 重试门", () => {
+    it("conn → ok：重试后完成，不再一轮死（改前第 1 call 即 error）", async () => {
+        const provider = makeHybridProvider(["conn", "ok"]);
+        const { result } = await driveInference(provider);
+        assert.equal(result.kind, "completed", "连接错误应触发应用层重试后成功");
+        assert.equal(result.assistantMessage?.role, "assistant");
+    });
+
+    it("conn 耗尽 3 次重试 → error，且 message 带 cause 链根因（上屏/trace 可见真实断点）", { timeout: 30_000 }, async () => {
+        const provider = makeHybridProvider(["conn", "conn", "conn", "conn"]);
+        const { result, captured } = await driveInference(provider);
+        assert.equal(result.kind, "error", "预算封顶仍应 error（重试不放大预算）");
+        assert.match(String(result.error?.message), /^Connection error\.（connect ECONNREFUSED 127\.0\.0\.1:7897）$/);
+        const errEvent = captured.find((b) => b.eventType === "llm.error");
+        assert.match(String(errEvent?.payload?.output), /ECONNREFUSED 127\.0\.0\.1:7897/, "trace payload 同样带根因");
+    });
+});

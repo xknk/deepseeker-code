@@ -415,7 +415,12 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             }
             if (infResult.kind === 'error') {
                 stopReason = 'error';
-                yield { type: 'final', text: lastContent || agentT().errorFinal };
+                // ★ 连接级失败单独成 final（2026-12-09 代理关闭实证）：streamInference 已把 cause 根因拼进
+                //   message，这里带出取代无信息的「发生错误」——用户当场可见 ECONNREFUSED 127.0.0.1:7897
+                //   这类线索；其他错误维持原口径不变。
+                const errMsg = infResult.error instanceof Error ? infResult.error.message : '';
+                yield { type: 'final', text: lastContent
+                    || (/^(Connection error\.|Request timed out\.)/.test(errMsg) ? agentT().errorFinalConn(errMsg) : agentT().errorFinal) };
                 return;
             }
             // ★ 用本轮真实 usage 校准估算系数 + 记录缓存数据（供下一轮 ensureFitsWindow 缓存感知判定）。
