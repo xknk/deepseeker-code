@@ -28,6 +28,7 @@ import { writeSidecarArchive } from "@/session/sidecar.ts";
 import { sliceHeadNoSplit } from "@/session/content.ts";
 import { RunAgentEvents, PermissionMode, AuxUsageReporter } from "./type.ts";
 import { UIEvent, TraceDecisionSource } from "@/observability/type.ts";
+import { withToolTraceSpan, captureAgentError } from "@/observability/sentryTrace.ts";
 import { RequestApprovalFn, RequestQuestionFn, RequestIdeActionFn } from "@/host/type.ts";
 
 // ★ #8b（2026-09-16）：成败前缀嗅探通道（FAILED_PREFIXES + explicitOk）结构性退役——
@@ -531,39 +532,49 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
 const executeTool = async (ctx: ToolCallContext, toolCall: any, state: ToolCallState, toolCtx: ToolContext): Promise<void> => {
     const { sessionId, depth, round, startTime, llmDecisionSource, signal, events } = ctx;
     const { calledName, calledArgs, matchedTool } = state;
-    try {
-        events({ sessionId, eventType: 'tool.execute.start', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin' }, payload: { output: JSON.stringify(calledArgs) } });
-        // 执行工具（取消由 ctx.abortSignal 驱动；长任务走 isSync:false 后台模式，不挂固定 timeout）
-        const execRet = matchedTool.function.execute(calledArgs, toolCtx);
-        // ★ #8b：两条收集路径均已结构化——string 自动归一 success，toolFailure() 返回体携带 failed
-        const collected: ToolExecuteResult = state.isBgTool
-            ? await runBackgroundTool(execRet as any, state.lockKey, calledName, signal)
-            : await collectToolResult(execRet, (chunk) => toolCtx.emitProgress?.(chunk), signal);
-        state.result = collected.content;
-        state.resultStatus = collected.status;
-        state.imageAttachments = collected.images;
-        if (collected.status === 'failed') state.errorCategory = collected.errorCategory ?? 'runtime';
-        // verifyResult 判定：FAILED 时置结构化失败并前置警告（防模型对报错产生"成功"幻觉）。
-        //   ★ #8b：ok 不再依赖「【系统判定」文案前缀——状态由 verdict 直接驱动，文案仅保留提示职责。
-        if (matchedTool.function.verifyResult) {
-            const verdict = matchedTool.function.verifyResult(state.result, toolCtx);
-            if (verdict.status === ToolExecutionResultStatus.FAILED) {
-                state.result = `【系统判定：执行失败】${verdict.summary ?? ''}\n请正视下方输出，不要乐观假设成功。\n\n${state.result}`;
-                state.resultStatus = 'failed';
-                state.errorCategory = verdict.errorCategory ?? 'unknown';
+    // ★ Sentry Agent Tracing（2026-12 挑战赛集成，默认关闭）：gen_ai.execute_tool span 包住执行段
+    //   （provenance/post-hooks 属记账，不入 span）。三分支按真实结果回填 tool.ok / error_category。
+    await withToolTraceSpan(calledName, calledArgs, toolCall.id, async (traceMeta) => {
+        try {
+            events({ sessionId, eventType: 'tool.execute.start', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin' }, payload: { output: JSON.stringify(calledArgs) } });
+            // 执行工具（取消由 ctx.abortSignal 驱动；长任务走 isSync:false 后台模式，不挂固定 timeout）
+            const execRet = matchedTool.function.execute(calledArgs, toolCtx);
+            // ★ #8b：两条收集路径均已结构化——string 自动归一 success，toolFailure() 返回体携带 failed
+            const collected: ToolExecuteResult = state.isBgTool
+                ? await runBackgroundTool(execRet as any, state.lockKey, calledName, signal)
+                : await collectToolResult(execRet, (chunk) => toolCtx.emitProgress?.(chunk), signal);
+            state.result = collected.content;
+            state.resultStatus = collected.status;
+            state.imageAttachments = collected.images;
+            if (collected.status === 'failed') state.errorCategory = collected.errorCategory ?? 'runtime';
+            // verifyResult 判定：FAILED 时置结构化失败并前置警告（防模型对报错产生"成功"幻觉）。
+            //   ★ #8b：ok 不再依赖「【系统判定」文案前缀——状态由 verdict 直接驱动，文案仅保留提示职责。
+            if (matchedTool.function.verifyResult) {
+                const verdict = matchedTool.function.verifyResult(state.result, toolCtx);
+                if (verdict.status === ToolExecutionResultStatus.FAILED) {
+                    state.result = `【系统判定：执行失败】${verdict.summary ?? ''}\n请正视下方输出，不要乐观假设成功。\n\n${state.result}`;
+                    state.resultStatus = 'failed';
+                    state.errorCategory = verdict.errorCategory ?? 'unknown';
+                }
             }
+            // ★ #8b：end 事件按结构化成败分流（原硬编码 ok:true——toolFailure 字符串返回时误报成功）
+            if (state.resultStatus === 'success') {
+                events({ sessionId, eventType: 'tool.execute.end', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: true }, payload: { output: state.result } });
+                traceMeta.ok = true;
+            } else {
+                events({ sessionId, eventType: 'tool.failed', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: false, attempt: round, errorCategory: state.errorCategory ?? 'unknown' }, payload: { output: state.result } });
+                traceMeta.ok = false;
+                traceMeta.errorCategory = state.errorCategory ?? 'unknown';
+            }
+        } catch (err) {
+            console.error(agentT().toolExecConsoleError(calledName), err);
+            failResult(state, agentT().toolExecFail(err instanceof Error ? err.message : String(err)));
+            events({ sessionId, eventType: 'tool.failed', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: false, attempt: round, errorCategory: state.errorCategory ?? 'runtime' }, payload: { output: state.result } });
+            captureAgentError(err, { tool: calledName, round, sessionId });
+            traceMeta.ok = false;
+            traceMeta.errorCategory = state.errorCategory ?? 'runtime';
         }
-        // ★ #8b：end 事件按结构化成败分流（原硬编码 ok:true——toolFailure 字符串返回时误报成功）
-        if (state.resultStatus === 'success') {
-            events({ sessionId, eventType: 'tool.execute.end', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: true }, payload: { output: state.result } });
-        } else {
-            events({ sessionId, eventType: 'tool.failed', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: false, attempt: round, errorCategory: state.errorCategory ?? 'unknown' }, payload: { output: state.result } });
-        }
-    } catch (err) {
-        console.error(agentT().toolExecConsoleError(calledName), err);
-        failResult(state, agentT().toolExecFail(err instanceof Error ? err.message : String(err)));
-        events({ sessionId, eventType: 'tool.failed', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: false, attempt: round, errorCategory: state.errorCategory ?? 'runtime' }, payload: { output: state.result } });
-    }
+    });
     // ★ P0-A provenance 标记（评审修复 A6，2026-11-23，S3）：成败都标记。原「仅成功标记：失败输出非注入面」
     //   的注释前提不成立——run_command 非零退出即判 failed，其 stdout/stderr 照样回灌模型；抛异常路径工具
     //   可能已产出部分输出。凡声明 externalContent 且【确实执行过】（进到本函数 = 已过全部门禁、未被审批
