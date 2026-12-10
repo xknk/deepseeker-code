@@ -252,7 +252,11 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
             // ★ Sentry gen_ai.chat span（挑战赛集成，默认关闭）：每次尝试一条——重试风暴瀑布图直接可见
             let chatTrace: ChatTraceHandle | null = null;
             try {
-                chatTrace = startChatTraceSpan({ model: model?.trim() || MODEL_NAME, round, toolCount: cleanedToolSchemas.length, thinkingLevel });
+                chatTrace = startChatTraceSpan({
+                    model: model?.trim() || MODEL_NAME, round, toolCount: cleanedToolSchemas.length, thinkingLevel,
+                    // ★ Conversations 回放正文（内容开关门控在模块内）：请求视图逐条取文本
+                    messages: inferenceMessages.map(m => ({ role: String((m as any).role), content: msgText((m as any).content) })),
+                });
                 // ★ 消费标准化 ProviderStreamChunk（provider 已把 DeepSeek/OpenAI delta+usage 映射好）。
                 //   reasoning_content 字段名不再出现于此（provider 内映射为 kind:'reasoning'）。
                 for await (const chunk of activeProvider.streamChat(inferenceMessages, cleanedToolSchemas, { signal, model, thinkingLevel })) {
@@ -299,7 +303,13 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                     chatTrace?.end({ note: 'empty_stream_retry' });
                     continue;
                 }
-                chatTrace?.end({ usage: lastUsage, toolCalls: toolCallsBuf.size, outputChars: contentBuf.length + reasoningBuf.length });
+                chatTrace?.end({
+                    usage: lastUsage, toolCalls: toolCallsBuf.size, outputChars: contentBuf.length + reasoningBuf.length,
+                    responseText: contentBuf || undefined,
+                    responseToolCalls: toolCallsBuf.size > 0
+                        ? [...toolCallsBuf.values()].map(tc => ({ id: tc.id, name: tc.function.name, arguments: tc.function.arguments }))
+                        : undefined,
+                });
                 break; // 流正常结束（含用户中止经 provider 干净 break）→ 跳出重试循环
             } catch (streamErr) {
                 // 用户中止：provider 已干净 break 不会到此；防御性判断交外层 signal.aborted 分支处理

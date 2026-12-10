@@ -56,6 +56,12 @@ const capText = (s: unknown): string => {
     return str.length <= SPAN_ATTR_CAP ? str : str.slice(0, SPAN_ATTR_CAP) + `…[capped ${str.length}]`;
 };
 
+/** 内容采集总开关（Conversations 回放需要 inputs/outputs；红线场景 DISABLE_CONTENT=1 一键关）。 */
+const contentEnabled = (): boolean => process.env[DISABLE_CONTENT_ENV] !== '1';
+
+/** 请求消息序列化上限（字符）——对话历史逐轮增长，超限截尾保近期消息。 */
+const MESSAGES_ATTR_CAP = 30_000;
+
 /**
  * 懒加载 + init（幂等、并发安全）。返回加载后的模块或 null（降级）。
  * 失败面全部吞掉：依赖缺失（ERR_MODULE_NOT_FOUND）/ DSN 非法 / init 抛错 → null，本进程不再重试。
@@ -216,35 +222,57 @@ export type ChatTraceHandle = {
         outputChars?: number;
         error?: unknown;
         note?: string;   // 重试/空流等尝试结局标注（agent.note 属性）
+        responseText?: unknown;        // 本轮模型正文（Conversations 回放；内容开关门控）
+        responseToolCalls?: unknown;   // 本轮模型 tool_calls（JSON 化后进属性；内容开关门控）
     }) => void;
 };
 
 /**
- * LLM 调用 span：`gen_ai.chat`（op/属性名对齐官方范式）。在 streamChat 消费段创建（父=当前根 span），
- * 尝试结束/重试/失败时经 handle.end 收口。禁用时返回 null（调用方 ?.end 短路）。
+ * 请求消息序列化（Conversations 回放约定：role/content 数组的 JSON 串，对齐官方示例的
+ * gen_ai.request.messages 形态）。单条 content 截 2000 字符、整体超 30K 从头丢消息（保近期——
+ * 对话近期上下文才是回放重点）。
+ */
+const capSerializedMessages = (messages: Array<{ role: string; content: string }>): string => {
+    const perMsgCap = 2_000;
+    const shaped = messages.map(m => ({ role: m.role, content: m.content.length <= perMsgCap ? m.content : m.content.slice(0, perMsgCap) + '…' }));
+    let json = JSON.stringify(shaped);
+    if (json.length <= MESSAGES_ATTR_CAP) return json;
+    for (let drop = 1; drop < shaped.length - 3; drop++) {
+        json = JSON.stringify(shaped.slice(drop));
+        if (json.length <= MESSAGES_ATTR_CAP) return json;
+    }
+    return capText(json);
+};
+
+/**
+ * LLM 调用 span：`gen_ai.chat`（op/属性名对齐官方手动埋点范式 getsentry/llm-manual-agent-monitoring-example）。
+ * 在 streamChat 消费段创建（父=当前根 span），尝试结束/重试/失败时经 handle.end 收口。
+ * 消息正文（gen_ai.request.messages / gen_ai.response.text）仅在内容开关开启时上报
+ * （Conversations 回放数据源；DISABLE_CONTENT=1 时只有计量与元数据）。禁用时返回 null（调用方 ?.end 短路）。
  */
 export const startChatTraceSpan = (info: {
     model?: string;
     round: number;
     toolCount: number;
     thinkingLevel?: string;
+    messages?: Array<{ role: string; content: string }>;
 }): ChatTraceHandle | null => {
     if (!agentTracingEnabled() || !sentry) return null;
     try {
+        const requestAttrs: Record<string, unknown> = {
+            'gen_ai.operation.name': 'chat',
+            'gen_ai.system': 'deepseek',
+            'gen_ai.request.model': String(info.model ?? ''),
+            ...(info.thinkingLevel ? { 'gen_ai.request.thinking_level': info.thinkingLevel } : {}),
+            'agent.round': info.round,
+            'agent.tool_count': info.toolCount,
+        };
+        if (contentEnabled() && info.messages?.length) {
+            requestAttrs['gen_ai.request.messages'] = capSerializedMessages(info.messages);
+        }
         let span: any;
         sentry.startSpanManual(
-            {
-                name: `chat ${info.model || 'unknown'}`,
-                op: 'gen_ai.chat',
-                attributes: {
-                    'gen_ai.operation.name': 'chat',
-                    'gen_ai.system': 'deepseek',
-                    'gen_ai.request.model': String(info.model ?? ''),
-                    ...(info.thinkingLevel ? { 'gen_ai.request.thinking_level': info.thinkingLevel } : {}),
-                    'agent.round': info.round,
-                    'agent.tool_count': info.toolCount,
-                },
-            },
+            { name: `chat ${info.model || 'unknown'}`, op: 'gen_ai.chat', attributes: requestAttrs },
             (s: any) => { span = s; },
         );
         let done = false;
@@ -254,16 +282,22 @@ export const startChatTraceSpan = (info: {
                 done = true;
                 try {
                     const errMsg = e.error instanceof Error ? e.error.message : e.error != null ? String(e.error) : undefined;
-                    span?.setAttributes({
+                    const responseAttrs: Record<string, unknown> = {
                         ...(e.usage?.prompt_tokens != null ? { 'gen_ai.usage.input_tokens': e.usage!.prompt_tokens } : {}),
                         ...(e.usage?.completion_tokens != null ? { 'gen_ai.usage.output_tokens': e.usage!.completion_tokens } : {}),
                         ...(e.usage?.total_tokens != null ? { 'gen_ai.usage.total_tokens': e.usage!.total_tokens } : {}),
                         ...(e.usage?.cached_tokens != null ? { 'gen_ai.usage.cache_read_input_tokens': e.usage!.cached_tokens } : {}),
-                        ...(e.toolCalls != null ? { 'gen_ai.response.tool_calls': e.toolCalls } : {}),
+                        // ★ 官方约定 gen_ai.response.tool_calls = tool_calls 的 JSON 串；数量放自定义 agent.tool_calls
+                        ...(e.toolCalls != null ? { 'agent.tool_calls': e.toolCalls } : {}),
                         ...(e.outputChars != null ? { 'agent.output_chars': e.outputChars } : {}),
                         ...(e.note ? { 'agent.note': e.note } : {}),
                         ...(errMsg ? { 'error.type': e.error instanceof Error ? e.error.name : 'Error', 'error.message': capText(errMsg) } : {}),
-                    });
+                    };
+                    if (contentEnabled()) {
+                        if (e.responseText) responseAttrs['gen_ai.response.text'] = capText(e.responseText);
+                        if (e.responseToolCalls) responseAttrs['gen_ai.response.tool_calls'] = capText(JSON.stringify(e.responseToolCalls));
+                    }
+                    span?.setAttributes(responseAttrs);
                     if (e.error) span?.setStatus({ code: 2, message: capText(errMsg ?? 'error') });
                 } catch { /* 旁路 */ }
                 try { span?.end(); } catch { /* 旁路 */ }
