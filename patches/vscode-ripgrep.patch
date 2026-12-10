@@ -2,7 +2,7 @@ diff --git a/lib/download.js b/lib/download.js
 index 305b134e0765e9b09690f30dcb2139cad0f8c014..4a9e119d182677396d91a3fcc6102746559661a1 100644
 --- a/lib/download.js
 +++ b/lib/download.js
-@@ -20,6 +20,21 @@ const fsMkdir = util.promisify(fs.mkdir);
+@@ -20,6 +20,23 @@ const fsMkdir = util.promisify(fs.mkdir);
  
  const isWindows = os.platform() === 'win32';
  
@@ -12,6 +12,8 @@ index 305b134e0765e9b09690f30dcb2139cad0f8c014..4a9e119d182677396d91a3fcc6102746
 +// died with "Cannot find an overload for ExtractToDirectory and the argument count: 3".
 +// Prefer pwsh 7 (PowerShell Core / .NET Core has the 3-arg overload), fall back to the
 +// stock 'powershell' where pwsh is absent. See patches/vscode-ripgrep.patch.
++// NOTE: pwsh's first positional arg is -File (powershell's is -Command), so an explicit
++// -Command is required or pwsh treats the command string as a script file path.
 +let _psExe = 'powershell';
 +if (isWindows) {
 +    try {
@@ -24,16 +26,16 @@ index 305b134e0765e9b09690f30dcb2139cad0f8c014..4a9e119d182677396d91a3fcc6102746
  const REPO = 'microsoft/ripgrep-prebuilt';
  
  function isGithubUrl(_url) {
-@@ -57,7 +72,7 @@ function downloadWin(url, dest, opts) {
+@@ -57,7 +74,7 @@ function downloadWin(url, dest, opts) {
              }
          }
  
 -        iwrCmd = `powershell "${iwrCmd}"`;
-+        iwrCmd = `${psExe} "${iwrCmd}"`;
++        iwrCmd = `${psExe} -NoProfile -Command "${iwrCmd}"`;
  
          child_process.exec(iwrCmd, err => {
              if (err) {
-@@ -215,7 +230,7 @@ function unzipWindows(zipPath, destinationDir) {
+@@ -215,7 +232,7 @@ function unzipWindows(zipPath, destinationDir) {
      return new Promise((resolve, reject) => {
          zipPath = sanitizePathForPowershell(zipPath);
          destinationDir = sanitizePathForPowershell(destinationDir);
