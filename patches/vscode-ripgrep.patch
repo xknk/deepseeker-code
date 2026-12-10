@@ -1,0 +1,44 @@
+diff --git a/lib/download.js b/lib/download.js
+index 305b134e0765e9b09690f30dcb2139cad0f8c014..4a9e119d182677396d91a3fcc6102746559661a1 100644
+--- a/lib/download.js
++++ b/lib/download.js
+@@ -20,6 +20,21 @@ const fsMkdir = util.promisify(fs.mkdir);
+ 
+ const isWindows = os.platform() === 'win32';
+ 
++// PATCHED (deepseeker-code, 2026-12-10): GitHub windows runner image update broke
++// Windows PowerShell 5.1's Expand-Archive (its Microsoft.PowerShell.Archive calls the
++// 3-arg ZipFile.ExtractToDirectory, which does not exist in .NET Framework) -> postinstall
++// died with "Cannot find an overload for ExtractToDirectory and the argument count: 3".
++// Prefer pwsh 7 (PowerShell Core / .NET Core has the 3-arg overload), fall back to the
++// stock 'powershell' where pwsh is absent. See patches/vscode-ripgrep.patch.
++let _psExe = 'powershell';
++if (isWindows) {
++    try {
++        child_process.execSync('pwsh -NoProfile -Command "$PSVersionTable.PSVersion.Major"', { stdio: 'ignore' });
++        _psExe = 'pwsh';
++    } catch { /* pwsh not installed -> keep stock powershell */ }
++}
++const psExe = _psExe;
++
+ const REPO = 'microsoft/ripgrep-prebuilt';
+ 
+ function isGithubUrl(_url) {
+@@ -57,7 +72,7 @@ function downloadWin(url, dest, opts) {
+             }
+         }
+ 
+-        iwrCmd = `powershell "${iwrCmd}"`;
++        iwrCmd = `${psExe} "${iwrCmd}"`;
+ 
+         child_process.exec(iwrCmd, err => {
+             if (err) {
+@@ -215,7 +230,7 @@ function unzipWindows(zipPath, destinationDir) {
+     return new Promise((resolve, reject) => {
+         zipPath = sanitizePathForPowershell(zipPath);
+         destinationDir = sanitizePathForPowershell(destinationDir);
+-        const expandCmd = 'powershell -ExecutionPolicy Bypass -Command Expand-Archive ' + ['-Path', zipPath, '-DestinationPath', destinationDir, '-Force'].join(' ');
++        const expandCmd = psExe + ' -ExecutionPolicy Bypass -Command Expand-Archive ' + ['-Path', zipPath, '-DestinationPath', destinationDir, '-Force'].join(' ');
+         child_process.exec(expandCmd, (err, _stdout, stderr) => {
+             if (err) {
+                 reject(err);

@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  vscode-ripgrep:
+    hash: hsb7cwwtx4fxfl7hi3wkr3rfqi
+    path: patches/vscode-ripgrep.patch
+
 importers:
 
   .:
@@ -43,7 +48,7 @@ importers:
         version: 8.8.0
       vscode-ripgrep:
         specifier: ^1.13.2
-        version: 1.13.2
+        version: 1.13.2(patch_hash=hsb7cwwtx4fxfl7hi3wkr3rfqi)
     devDependencies:
       '@types/node':
         specifier: ^25.9.2
@@ -89,7 +94,7 @@ importers:
         version: 1.8.0
       vscode-ripgrep:
         specifier: ^1.13.2
-        version: 1.13.2
+        version: 1.13.2(patch_hash=hsb7cwwtx4fxfl7hi3wkr3rfqi)
     devDependencies:
       '@types/express':
         specifier: ^5.0.6
@@ -102,7 +107,7 @@ importers:
     dependencies:
       vscode-ripgrep:
         specifier: ^1.13.2
-        version: 1.13.2
+        version: 1.13.2(patch_hash=hsb7cwwtx4fxfl7hi3wkr3rfqi)
     devDependencies:
       '@types/vscode':
         specifier: ^1.90.0
@@ -4627,7 +4632,7 @@ snapshots:
 
   version-range@4.15.0: {}
 
-  vscode-ripgrep@1.13.2:
+  vscode-ripgrep@1.13.2(patch_hash=hsb7cwwtx4fxfl7hi3wkr3rfqi):
     dependencies:
       https-proxy-agent: 4.0.0
       proxy-from-env: 1.1.0
