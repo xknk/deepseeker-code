@@ -68,6 +68,70 @@ const syncBusyStatusBar = (): void => {
   }
 };
 
+// —— 后台任务指示器（2026-12-11 对标 CC "N tasks" 胶囊）：状态栏胶囊 → QuickPick 列表 → 虚拟文档详情 ——
+/** core 注册表访问器（activate 第 4 步动态 import 后赋值；引擎未载时恒空表，胶囊不出现）。 */
+let listBgTaskSummaries: () => Array<{ taskId: string; command: string; cwd: string; sessionId: string; startedAt: string; status: "running" | "exited" | "killed"; exitCode: number | null }> = () => [];
+let getBgTaskOutput: (taskId: string) => string | null = () => null;
+/** 任务胶囊（懒建）：运行中任务 >0 才出现；prominent 背景成胶囊形，点击开列表。 */
+let tasksStatusBar: vscode.StatusBarItem | null = null;
+/** 2s 轮询句柄（注册表是进程内 Map，轮询零开销；事件驱动需跨 host 桥，不值当）。 */
+let tasksTimer: ReturnType<typeof setInterval> | null = null;
+/** 后台任务详情的虚拟文档 scheme（打开时定格快照，输出持续滚动就走「重新打开」刷新）。 */
+const TASKS_SCHEME = "deepseeker-tasks";
+const taskDetailDocs = new Map<string, string>();
+
+const syncTasksStatusBar = (): void => {
+  const running = listBgTaskSummaries().filter((t) => t.status === "running").length;
+  if (running <= 0) {
+    tasksStatusBar?.hide();
+    return;
+  }
+  if (!tasksStatusBar) {
+    tasksStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 49);
+    tasksStatusBar.name = "DeepSeeker-Code tasks";
+    tasksStatusBar.command = "deepseekerCode.showBackgroundTasks";
+    tasksStatusBar.backgroundColor = new vscode.ThemeColor("statusBarItem.prominentBackground");
+  }
+  tasksStatusBar.text = `$(circle-filled) ${running}`;
+  tasksStatusBar.tooltip = envT("tasksTooltip")(running);
+  tasksStatusBar.show();
+};
+
+/** QuickPick 列表 → 选中项定格输出详情（60s 保留窗外的任务提示不可看）。 */
+const showBackgroundTaskList = async (): Promise<void> => {
+  const all = listBgTaskSummaries();
+  if (all.length === 0) {
+    void vscode.window.showInformationMessage(envT("tasksEmpty"));
+    return;
+  }
+  const now = Date.now();
+  const items = all.map((t) => {
+    const ranFor = Math.max(0, Math.round((now - Date.parse(t.startedAt)) / 1000));
+    const statusText = t.status === "running" ? envT("tasksRunning") : t.status === "killed" ? envT("tasksKilled") : envT("tasksExited")(t.exitCode);
+    const icon = t.status === "running" ? "$(play)" : t.status === "killed" ? "$(circle-slash)" : t.exitCode === 0 ? "$(check)" : "$(error)";
+    const brief = t.command.length > 60 ? `${t.command.slice(0, 60)}…` : t.command;
+    return {
+      label: `${icon} ${brief}`,
+      description: `${statusText} · ${envT("tasksRanFor")(ranFor)}`,
+      detail: t.cwd,
+      taskId: t.taskId,
+      statusText,
+    };
+  });
+  const picked = await vscode.window.showQuickPick(items, { placeHolder: envT("tasksPlaceholder"), title: envT("tasksTitle") });
+  if (!picked) return;
+  const t = all.find((x) => x.taskId === picked.taskId)!;
+  const output = getBgTaskOutput(picked.taskId);
+  if (output === null) {
+    void vscode.window.showInformationMessage(envT("tasksDetailMissing"));
+    return;
+  }
+  taskDetailDocs.set(picked.taskId, envT("tasksDetailHeader")(t.command, picked.statusText, t.startedAt, t.cwd) + (output.length > 4000 ? `…\n${output.slice(-4000)}` : output));
+  const uri = vscode.Uri.parse(`${TASKS_SCHEME}:/${picked.taskId}/output.log`);
+  const doc = await vscode.workspace.openTextDocument(uri);
+  void vscode.window.showTextDocument(doc, { preview: true });
+};
+
 // —— 引擎后台加载状态（治启动顿挫：activate 不再 await initEngine，见 activate 第 8 步） ——
 /** 引擎就绪闸门：activate 启动后台 initEngine，host 首轮 runAgent 前等待（失败也放行，仅缺 MCP/skills）。 */
 let waitEngine: () => Promise<void> = async () => {};
@@ -1118,6 +1182,10 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   sessionExistsFn = coreSessionExists;
   selectableModels = SELECTABLE_MODELS;
   modelName = MODEL_NAME;
+  // ★ 后台任务指示器：注册表访问器（同批动态 import，引擎未就绪期间胶囊恒隐藏）
+  const bgRegistry = await import("@/tool/registry/background.ts");
+  listBgTaskSummaries = bgRegistry.listBackgroundTaskSummaries;
+  getBgTaskOutput = bgRegistry.getBackgroundTaskOutput;
 
   // ★ 多根沙箱：注册工作区所有文件夹 → core 的 resolveSafePath 放行「落在任一文件夹内」的绝对路径，
   //   仅拦截逃出整个工作区的路径。多根工作区下 agent 可直接读写任意项目，不再被锁死在 folder[0]。
@@ -1161,7 +1229,23 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, {
       provideTextDocumentContent: (uri) => diffDocs.get(uri.path.split("/").filter(Boolean)[0] ?? "") ?? "",
     }),
+    // ★ 后台任务详情虚拟文档：deepseeker-tasks:/<taskId>/output.log → 打开时定格的输出快照
+    vscode.workspace.registerTextDocumentContentProvider(TASKS_SCHEME, {
+      provideTextDocumentContent: (uri) => taskDetailDocs.get(uri.path.split("/").filter(Boolean)[0] ?? "") ?? "",
+    }),
   );
+
+  // ★ 后台任务指示器轮询：2s 一拍（进程内 Map 快照，零开销）；随 subscriptions 一并回收
+  syncTasksStatusBar();
+  tasksTimer = setInterval(syncTasksStatusBar, 2000);
+  context.subscriptions.push({
+    dispose: () => {
+      if (tasksTimer) clearInterval(tasksTimer);
+      tasksTimer = null;
+      tasksStatusBar?.dispose();
+      tasksStatusBar = null;
+    },
+  });
 
   // —— 6. 命令（主编辑器区多 Tab：openChat 聚焦最近页签/新建，newSession 开新页签） ——
   //  ★ 无切换·全可见：openChat/newSession/submit 不再切根——主根 activate 时定并持久化，运行期稳定；
@@ -1170,6 +1254,9 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
     vscode.commands.registerCommand("deepseekerCode.openChat", () => {
       const t = revealTab(context);
       postState(t);
+    }),
+    vscode.commands.registerCommand("deepseekerCode.showBackgroundTasks", () => {
+      void showBackgroundTaskList();
     }),
     vscode.commands.registerCommand("deepseekerCode.newSession", () => {
       // 与 webview「新会话」按钮同路：已有对话开新页签，空白页签原地复用；先把最近页签调到前台

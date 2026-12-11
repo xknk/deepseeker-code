@@ -13,6 +13,18 @@ const STRINGS: Record<UiLocale, Record<string, any>> = {
     // —— 通用 ——
     engineNotLoaded: "（引擎尚未加载）",
     busyTooltip: "DeepSeeker-Code 正在执行…（点击打开聊天面板）",
+    // —— 后台任务指示器（2026-12-11 对标 CC "N tasks" 胶囊）——
+    tasksTooltip: (n: number) => `DeepSeeker-Code 后台任务：${n} 个运行中（点击查看列表）`,
+    tasksTitle: "DeepSeeker-Code：后台任务",
+    tasksEmpty: "DeepSeeker-Code：当前没有后台任务。",
+    tasksPlaceholder: "后台任务（选择一项查看输出详情）",
+    tasksRunning: "运行中",
+    tasksExited: (code: number | null) => `已退出（code ${code ?? "?"}）`,
+    tasksKilled: "已终止",
+    tasksRanFor: (sec: number) => `已运行 ${sec}s`,
+    tasksDetailHeader: (cmd: string, status: string, started: string, cwd: string) =>
+      `command: ${cmd}\nstatus: ${status}\nstarted: ${started}\ncwd: ${cwd}\n\n${"=".repeat(40)} output（最新在后，截尾 4000 字符） ${"=".repeat(40)}\n`,
+    tasksDetailMissing: "DeepSeeker-Code：任务已结束超过保留窗（60s），输出不可再查看。",
     // —— activate / 命令面板 ——
     noWorkspace: "DeepSeeker-Code：请先打开一个项目文件夹（工作区）再使用。",
     noWorkspaceShort: "DeepSeeker-Code：当前没有打开的工作区文件夹。",
@@ -121,6 +133,18 @@ const STRINGS: Record<UiLocale, Record<string, any>> = {
     // —— common ——
     engineNotLoaded: "(engine not loaded yet)",
     busyTooltip: "DeepSeeker-Code is working… (click to open the chat panel)",
+    // —— background task indicator (2026-12-11, CC-style "N tasks" chip) ——
+    tasksTooltip: (n: number) => `DeepSeeker-Code background tasks: ${n} running (click to list)`,
+    tasksTitle: "DeepSeeker-Code: background tasks",
+    tasksEmpty: "DeepSeeker-Code: no background tasks.",
+    tasksPlaceholder: "Background tasks (pick one to view its output)",
+    tasksRunning: "running",
+    tasksExited: (code: number | null) => `exited (code ${code ?? "?"})`,
+    tasksKilled: "killed",
+    tasksRanFor: (sec: number) => `ran ${sec}s`,
+    tasksDetailHeader: (cmd: string, status: string, started: string, cwd: string) =>
+      `command: ${cmd}\nstatus: ${status}\nstarted: ${started}\ncwd: ${cwd}\n\n${"=".repeat(40)} output (newest last, tail 4000 chars) ${"=".repeat(40)}\n`,
+    tasksDetailMissing: "DeepSeeker-Code: task ended more than the retention window (60s) ago; output is no longer available.",
     // —— activate / command palette ——
     noWorkspace: "DeepSeeker-Code: open a project folder (workspace) first.",
     noWorkspaceShort: "DeepSeeker-Code: no workspace folder is open.",
