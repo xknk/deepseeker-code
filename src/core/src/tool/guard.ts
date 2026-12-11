@@ -213,12 +213,14 @@ const allowedBoundaryRoots = (): string[] => {
  */
 const runtimeApprovedRoots = new Set<string>();
 
-/** 围栏同源规范化：与 resolveSafePath/assertWithinWorkspace 的 truePhysicalPath 推导逐字对齐。 */
+/** 围栏同源规范化：与 resolveSafePath/assertWithinWorkspace 的 truePhysicalPath 推导逐字对齐
+ *  （普通 realpathSync、非 .native——CI runner 的 TEMP 是 8.3 短名形式，普通版保留短名与围栏
+ *   根部同形式；混用 .native 会长短名不齐 → path.relative 全量误判越界，2026-12-11 CI 实锤）。 */
 const normalizeForFence = (absPath: string): string => {
     try {
-        if (fsSync.existsSync(absPath)) return fsSync.realpathSync.native(absPath);
+        if (fsSync.existsSync(absPath)) return fsSync.realpathSync(absPath);
         const parent = path.dirname(absPath);
-        if (fsSync.existsSync(parent)) return path.join(fsSync.realpathSync.native(parent), path.basename(absPath));
+        if (fsSync.existsSync(parent)) return path.join(fsSync.realpathSync(parent), path.basename(absPath));
     } catch { /* 解析失败退原值：围栏按字符串包含判定，失败方向是「拦」不是「放」 */ }
     return absPath;
 };
@@ -400,7 +402,11 @@ export const getScratchRoot = (): string => {
     const base = resolveScratchBase();
     try {
         fsSync.mkdirSync(base, { recursive: true });
-        scratchRootReal = fsSync.realpathSync.native(base);
+        // ★ 普通 realpathSync（非 .native，2026-12-11 CI 实锤修正）：围栏目标侧（resolveSafePath/
+        //   assertWithinWorkspace 的 truePhysicalPath）用普通版——CI runner 的 TEMP 是 8.3 短名形式，
+        //   普通版保留短名；根部混用 .native 会变长名，长短不齐 → path.relative 误判越界（写 scratch
+        //   必现 SECURITY ALERT）。根与目标同用普通版 = 同形式，这是包含判定的硬前提。
+        scratchRootReal = fsSync.realpathSync(base);
     } catch {
         scratchRootReal = base;
     }

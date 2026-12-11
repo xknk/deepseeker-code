@@ -185,7 +185,9 @@ const readPermissionConfig = async (includeProject: boolean): Promise<Permission
                 if (typeof dir !== "string" || !dir.trim()) continue;
                 const abs = path.resolve(dir.trim());
                 let real: string;
-                try { real = fsSync.realpathSync.native(abs); } catch { real = abs; }
+                // ★ 普通 realpathSync（非 .native）：与围栏目标侧同形式（CI TEMP 8.3 短名下 .native
+                //   会变长名 → 长短不齐 → 包含判定误判越界，见 guard.normalizeForFence 注释）。
+                try { real = fsSync.realpathSync(abs); } catch { real = abs; }
                 if (!extraRootsReal.includes(real)) extraRootsReal.push(real);
             }
         }
@@ -509,7 +511,7 @@ export const addExtraRoot = async (scope: 'global' | 'project', dir: string): Pr
     if (scope === 'project' && !trustedProject) return false;
     const abs = path.resolve(dir.trim());
     let real: string;
-    try { real = fsSync.realpathSync.native(abs); } catch { real = abs; }
+    try { real = fsSync.realpathSync(abs); } catch { real = abs; } // 普通 realpath：与围栏目标侧同形式（8.3 短名纪律，见 guard 注释）
     try {
         const file = resolveSettingsPath(scope);
         const cfg = (await readJSONFile<any>(file, {})) ?? {};
