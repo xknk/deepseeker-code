@@ -68,6 +68,8 @@ interface StringDict {
     statusAborting: string;
     statusPlan: string;
     statusAuto: string;
+    /** 后台任务指示器（2026-12-11 对标 CC "N tasks" 胶囊）：底栏一段（n=运行中数）。 */
+    bgTasksRunning: (n: number) => string;
     noApiKey: (env: string) => string;
     startupBanner: (cwd: string, projectKey: string, isHome: boolean) => string;
     /** 启动期更新提示（banner 后打印，随对话滚走；latest=远程最新，current=本地当前）。 */
@@ -229,6 +231,7 @@ const STRINGS: Record<Locale, StringDict> = {
         statusAborting: "中止中…",
         statusPlan: "计划模式",
         statusAuto: "自动模式",
+        bgTasksRunning: (n) => `后台任务 ${n}`,
         noApiKey: (env) => `❌ 未配置 ${env}，无法调用模型。\n请在环境变量中设置后重试，或先启动 serve 用 Web 界面。`,
         startupBanner: (cwd, projectKey, isHome) => {
             // 普通目录不打印（TopPanel 已显示）；仅家目录时打印黄色风险警告。
@@ -419,6 +422,7 @@ const STRINGS: Record<Locale, StringDict> = {
         statusAborting: "aborting…",
         statusPlan: "plan mode",
         statusAuto: "auto mode",
+        bgTasksRunning: (n) => `${n} bg task${n > 1 ? "s" : ""}`,
         noApiKey: (env) => `❌ ${env} is not configured—cannot call the model.\nSet it as an env var and retry, or start serve for the Web UI.`,
         startupBanner: (cwd, projectKey, isHome) => {
             if (!isHome) return "";

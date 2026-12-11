@@ -449,6 +449,33 @@ export function listBackgroundTasks(): Omit<BgTask, "proc">[] {
     return Array.from(registry.values()).map(({ proc, ...rest }) => rest);
 }
 
+// ============ 后台任务指示器数据源（2026-12-11 对标 CC "N tasks" 胶囊）============
+/**
+ * 瘦快照：状态栏轮询用（每 2s 一次），刻意不含 outputBuffer（每任务上限 100K 字符——
+ * 轮询拖缓冲纯属浪费）。详情视图按 taskId 经 getBackgroundTaskOutput 现取现用。
+ * running 在前、退出任务（60s 保留窗内）在后——指示器只数 running，列表展示两者。
+ */
+export interface BgTaskSummary {
+    taskId: string;
+    command: string;
+    cwd: string;
+    sessionId: string;
+    startedAt: string;
+    status: "running" | "exited" | "killed";
+    exitCode: number | null;
+}
+
+export function listBackgroundTaskSummaries(): BgTaskSummary[] {
+    return Array.from(registry.values())
+        .map(({ proc: _proc, outputBuffer: _buf, ...rest }) => rest)
+        .sort((a, b) => (a.status === "running" ? 0 : 1) - (b.status === "running" ? 0 : 1));
+}
+
+/** 单任务输出缓冲当前内容（详情视图用）；taskId 不在注册表（未建/已过 60s 保留窗）返回 null。 */
+export function getBackgroundTaskOutput(taskId: string): string | null {
+    return registry.get(taskId)?.outputBuffer ?? null;
+}
+
 /**
  * 终止所有 cwd 落在 dirPath 之下（含等于）的运行中后台任务（连同进程树）。
  * worktree 移除前调用：避免 dev server 等常驻进程的 cwd 指向已被 git worktree remove 的目录。

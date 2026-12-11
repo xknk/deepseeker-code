@@ -15,6 +15,7 @@ import { readStatusLineConfig, type StatusLineConfig } from "@/statusLine/config
 import { readTrustedDirs, untrustDir } from "@/trust/index.ts";
 import { runStatusLine, type StatusLineContext } from "@/statusLine/runner.ts";
 import { MODEL_NAME } from "@/llm/createModel.ts";
+import { listBackgroundTaskSummaries } from "@/tool/registry/background.ts";
 import type { ThinkingLevel } from "@/agent/type.ts";
 import { useChatState, type ChatRow } from "./useChatState.ts";
 import { THEME } from "./theme.ts";
@@ -195,6 +196,21 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
     useEffect(() => {
         const id = setInterval(() => { void refreshStatusLineRef.current(); }, 5000);
         return () => clearInterval(id);
+    }, []);
+    // ★ 后台任务胶囊（2026-12-11 对标 CC "N tasks"）：2s 轮询 core 注册表 running 计数（进程内 Map，零开销），
+    //   >0 时 StatusStrip 加一段「● 后台任务 N」；customLine 用户态替代内置行时刻意仍隐藏（自定义行是用户完整接管）。
+    const [bgRunning, setBgRunning] = useState(0);
+    useEffect(() => {
+        let alive = true;
+        const tick = (): void => {
+            try {
+                const n = listBackgroundTaskSummaries().filter((t) => t.status === "running").length;
+                if (alive) setBgRunning(n);
+            } catch { /* 注册表读取异常静默：胶囊缺位不伤主流程 */ }
+        };
+        tick();
+        const id = setInterval(tick, 2000);
+        return () => { alive = false; clearInterval(id); };
     }, []);
 
     const staticRows = useMemo(() => state.rows.filter((r) => !isDynamicRow(r)), [state.rows]);
@@ -779,7 +795,7 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
                 </Box>
 
                 <Box paddingX={1} marginTop={1} flexShrink={0}>
-                    <StatusStrip model={modelDisplay} busy={state.busy} aborting={state.aborting} planMode={state.getPlanMode()} autoMode={state.getAutoMode()} sessionShort={sessionShort} cols={cols} customLine={statusLineText} />
+                    <StatusStrip model={modelDisplay} busy={state.busy} aborting={state.aborting} planMode={state.getPlanMode()} autoMode={state.getAutoMode()} sessionShort={sessionShort} cols={cols} customLine={statusLineText} bgTasks={statusLineText ? undefined : bgRunning} />
                 </Box>
             </Box>
         </Box>
