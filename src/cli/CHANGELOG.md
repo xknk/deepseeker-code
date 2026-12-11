@@ -2,13 +2,14 @@
 
 ## 1.0.81
 
-工作区外写入审批制（对标 Claude Code additional directories）+ 临时产物落盘跟工作区盘 + 连接级错误自愈：
+工作区外写入审批制（对标 Claude Code additional directories）+ 临时产物落盘跟工作区盘 + 后台任务指示器 + 连接级错误自愈：
 
 - **围栏外写入「批准即放行 + 目录级记忆」**：写工具目标落在全部围栏根之外时转一次人工审批，批准后路径/目录真正并入围栏、执行落盘——旧版是死胡同（弹审批、用户点允许、执行仍被 SECURITY ALERT 硬拦）。记忆三档：仅此一次=精确路径 / 本会话不再询问=目录 / 总是允许=目录持久写入项目 settings.json 的 `permissions.extraRoots`（重启仍生效；恶意仓库项目级加根被信任闸门挡）。挂机 batch 对围栏外写入与 provenance 同口径直接拒并留痕。
 - **scratch 落点跟随工作区所在盘**：默认 `<工作区父目录>\.deepseeker-scratch`（不再固定 C 盘 Temp，主盘不再吃临时产物），项目外不污染 git status；`scratchRoot` 键 / `DEEPSEEKER_SCRATCH_ROOT` 可覆盖。
 - **scratch / 多根 / worktree 写入免审兑现**：文件安全分类器与写围栏同一判定面（union）——此前 scratch 写入实际逐次弹审批，与「预授权免审」宣称不符；相对路径基准对齐活动根，消判定裂缝。
+- **后台任务指示器**：底栏状态条加「● 后台任务 N」段（运行中 run_in_background 计数，含 run_command 超时转后台的收编任务；2s 轮询零开销）；VSCode 端配套胶囊 → 列表 → 输出详情三级交互。
 - **流式连接错误重试 + 断点根因透传**：APIConnectionError（SDK 包装类型）识别进瞬态分类，流式 1s→2s→4s 退避自愈约 7 秒内网络抖动；cause 链根因（如代理已关的 ECONNREFUSED）透传到 trace/stderr/final，恢复指引替代无信息「（发生错误）」。
-- 守门：新功能 ×10（选址优先级 / 三档记忆 / move_file 双路径 / fail-closed）+ 连接自愈 ×5；真机验收 8 场景全过。
+- 守门：新功能 ×10（选址优先级 / 三档记忆 / move_file 双路径 / fail-closed）+ 指示器 ×3 + 连接自愈 ×5；真机验收 8 场景全过。
 
 ## 1.0.80
 
