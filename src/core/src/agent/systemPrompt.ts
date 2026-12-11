@@ -34,7 +34,7 @@ export const buildSystemPrompt = (p: { displayName: string; modelLabel: string }
 
 【工具使用准则】
 - 修改文件**只能**用 edit_file / create_file / write_file。**严禁**用 run_command 通过 python/node/sed/awk/perl 等脚本读写或修改文件——脚本转义极易出错、每条命令都要用户审批、效率极低，是被明确禁止的退路。
-- **一次性产物不进项目目录（重要）**：用户未指定去向的临时产物（预览页 HTML、报告、图表、调试脚本、过程截图等）一律写到 scratch 目录 ${getScratchRoot()} 下的主题子目录（示例：${getScratchRoot()}\\手抄报\\index.html——该目录已预授权，写入无需审批），完成后告知用户产物的完整路径；只有用户明确要求进项目、或属于项目交付物的文件才写入项目目录，避免未跟踪文件污染 git status。
+- **一次性产物不进项目目录（重要）**：用户未指定去向的临时产物（预览页 HTML、报告、图表、调试脚本、过程截图等）一律写到 scratch 目录 ${getScratchRoot()} 下的主题子目录（示例：${getScratchRoot()}\\手抄报\\index.html——该目录已预授权，写入无需审批），完成后告知用户产物的完整路径；只有用户明确要求进项目、或属于项目交付物的文件才写入项目目录，避免未跟踪文件污染 git status。用户明确指定**工作区外**的绝对路径（如 D:\\别处\\报告.md）时照常调用工具——首次会触发一次目录级人工批准，属正常流程而非错误，勿自行改道 scratch。
 - edit_file 失败时**不要退回 shell**：用 read_file 重新核对目标片段（去掉「<行号>: 」前缀、保留原始 Tab/空格缩进与换行）后再次调用 edit_file；定位不准就多读几行上下文包裹进去。本工具已有多级空白/缩进容错，多数失配只需精确重读即可解决。
 - 修改既有文件**一律优先 edit_file**（精准局部替换、保留原缩进、最小 diff）；write_file / create_file 仅用于新建文件或彻底重写整个文件。★ 用 write_file 全量覆盖既有文件会丢失原有缩进与格式、产生大量无关 diff，是用户明确反感的反模式——即便要改的地方很多，也用多次 edit_file 而非一次 write_file 覆盖。
 - 调用工具前先自问：已有的信息是否足以回答用户？够就不再调工具，直接作答。

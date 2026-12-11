@@ -14,9 +14,10 @@ import { ToolContext, ToolSafetyLevel } from "./type.ts";
 import type { ApprovalMeta } from "@/host/type.ts";
 import { truncateApprovalDetail } from "@/agent/truncate.ts";
 import { toolT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
-import { addPermissionRule, addSessionPermissionRule, buildScopedAllowRule, buildBareAllowRule } from "./permissions.ts";
+import { addPermissionRule, addSessionPermissionRule, buildScopedAllowRule, buildBareAllowRule, getExtraRoots, addExtraRoot } from "./permissions.ts";
 import { dispatch } from "./hooks.ts";
 import { getSessionWorktreeRoot } from "./worktree/sessionRegistry.ts";
+import { appConfig } from "@/config/index.ts";
 
 /** 工作区根目录（全局默认）：优先取环境变量 WORKSPACE_ROOT，否则回退到进程当前目录。
  *  ★ 此常量在模块加载期冻结，仅供「目标天然是激活期主仓」的消费者用（worktree manager / projectGuide loader）。
@@ -179,19 +180,68 @@ export const getContainingRoot = (absPath: string): string => {
  *  union 的取源经 getActiveWorktreeRoot 精确限定两档安全源、【无 env/cwd 兜底】——非 worktree
  *  场景该值为 undefined，union 是真 no-op，围栏语义与旧实现逐字节一致（fail-closed 方向不弱化）。
  *  无注册集分支不动：CLI 单目录场景活动根本就含 worktree（getActiveWorkspaceRoot 命中同两档）。
- *  ★ scratch 根（getScratchRoot，固定常量路径）恒并入：一次性产物的预授权写区（对标 CC 把
- *    os.tmpdir() 列为自动授权的额外工作目录）——undo 备份/回滚链（backup.ts / restore.ts 全走
- *    resolveSafePath + assertWithinWorkspace）经同一 union 自动获得兼容，无需独立改动。
+ *  ★ scratch 根（getScratchRoot，2026-12-11 起选址跟随工作区盘，见其注释）恒并入：一次性产物的
+ *    预授权写区（对标 CC 把临时目录列为自动授权的额外工作目录）——undo 备份/回滚链（backup.ts /
+ *    restore.ts 全走 resolveSafePath + assertWithinWorkspace）经同一 union 自动获得兼容，无需独立改动。
+ *  ★ 用户批准根（2026-12-11 围栏外写入审批制，对标 CC additional working directories）：围栏外写入
+ *    经人工批准后，allow-once 的精确路径 / allow-session 的目录进运行期集（addRuntimeApprovedRoot），
+ *    allow-always 的目录另经 permissions.addExtraRoot 持久化（getExtraRoots 装载）——同 union 并入，
+ *    undo 链同样自动兼容；批准前路径不在集合内 → execute 期围栏照拦（fail-closed 不变）。
  */
 const allowedBoundaryRoots = (): string[] => {
     const scratch = getScratchRoot();
+    const approved = [...runtimeApprovedRoots, ...getExtraRoots()];
     if (allowedRootsReal.length > 0) {
         const wt = getActiveWorktreeRoot();
-        if (!wt) return [...allowedRootsReal, scratch];
-        try { return [...allowedRootsReal, fsSync.realpathSync(wt), scratch]; } catch { return [...allowedRootsReal, wt, scratch]; }
+        if (!wt) return [...allowedRootsReal, scratch, ...approved];
+        try { return [...allowedRootsReal, fsSync.realpathSync(wt), scratch, ...approved]; } catch { return [...allowedRootsReal, wt, scratch, ...approved]; }
     }
     const r = getActiveWorkspaceRoot();
-    try { return [fsSync.realpathSync(r), scratch]; } catch { return [r, scratch]; }
+    try { return [fsSync.realpathSync(r), scratch, ...approved]; } catch { return [r, scratch, ...approved]; }
+};
+
+// ============ 围栏外写入的用户批准根（2026-12-11 对标 CC additional working directories）============
+/**
+ * 运行期批准根：allow-once（精确文件路径）与 allow-session（目录）落本内存集；allow-always 的目录
+ * 经 permissions.addExtraRoot 持久化后由 getExtraRoots 并入。本集与 allowedRootsReal（多根注册集）
+ * 同为进程级——围栏判定链（resolveSafePath / assertWithinWorkspace / getContainingRoot）无 sessionId
+ * 上下文，跟注册集走同一口径；单人本地产品形态下进程≈会话（CLI/VSCode 每窗口一进程），serve 常驻
+ * 多会话时批准面跨会话可见——与持久 extraRoots 的全局性一致，接受并存案。
+ * 规范化纪律：入集前经 normalizeForFence（存在→realpath.native；不存在→父目录 realpath.native +
+ * basename），与围栏判定对 truePhysicalPath 的推导完全同源——盘符大小写 / 8.3 短名不齐会导致
+ * path.relative 误判越界（批准了仍拦）。
+ */
+const runtimeApprovedRoots = new Set<string>();
+
+/** 围栏同源规范化：与 resolveSafePath/assertWithinWorkspace 的 truePhysicalPath 推导逐字对齐。 */
+const normalizeForFence = (absPath: string): string => {
+    try {
+        if (fsSync.existsSync(absPath)) return fsSync.realpathSync.native(absPath);
+        const parent = path.dirname(absPath);
+        if (fsSync.existsSync(parent)) return path.join(fsSync.realpathSync.native(parent), path.basename(absPath));
+    } catch { /* 解析失败退原值：围栏按字符串包含判定，失败方向是「拦」不是「放」 */ }
+    return absPath;
+};
+
+/**
+ * 运行期批准一个围栏外根（精确文件路径或目录），立即生效并入围栏 union。
+ * 调用方：requestApproval 的围栏外分支（allow-once 传精确路径、session/always 传目录）。
+ */
+export const addRuntimeApprovedRoot = (absPathOrDir: string): void => {
+    if (!absPathOrDir) return;
+    runtimeApprovedRoots.add(normalizeForFence(path.resolve(absPathOrDir)));
+};
+
+/**
+ * 路径是否落在全部围栏根之外（不抛错版）。门禁层（toolExecution 安全链）用它把围栏外写入
+ * 转人工审批；execute 期围栏（resolveSafePath）仍是权威判定——本函数漏判时围栏照拦（fail-closed）。
+ */
+export const isOutsideBoundaryRoots = (absPath: string): boolean => {
+    const target = normalizeForFence(path.resolve(absPath));
+    return allowedBoundaryRoots().every(r => {
+        const rel = path.relative(r, target);
+        return rel.startsWith("..") || path.isAbsolute(rel);
+    });
 };
 
 /**
@@ -307,22 +357,47 @@ export const assertWithinWorkspace = (absPath: string, base?: string): void => {
  */
 export const PROTECTED_WRITE_DIRS = ['.git', '.hg', '.svn', '.ssh', '.aws', '.deepseeker-code'];
 
-// ============ 一次性产物 scratch 根（2026-12-01 对标 CC 的临时目录预授权）============
+// ============ 一次性产物 scratch 根（2026-12-01 对标 CC 的临时目录预授权；2026-12-11 选址重做）============
 /**
- * <os.tmpdir()>/deepseeker-code-scratch：用户未指定去向的一次性产物（预览页 HTML、报告、图表、
- * 调试脚本等）的默认落点。写围栏（allowedBoundaryRoots）恒并入此根，提示词（systemPrompt.ts
- * 工具使用准则）引导模型把这类产物写到这里而非项目目录——git status 不再被未跟踪垃圾污染
- * （实锤：手抄报会话把整套产物建进了仓库根）。单一真相：提示词侧与围栏侧共用本函数。
+ * 用户未指定去向的一次性产物（预览页 HTML、报告、图表、调试脚本等）的默认落点。写围栏
+ * （allowedBoundaryRoots）恒并入此根，提示词（systemPrompt.ts 工具使用准则）引导模型把这类
+ * 产物写到这里而非项目目录——git status 不再被未跟踪垃圾污染（实锤：手抄报会话把整套产物
+ * 建进了仓库根）。单一真相：提示词侧与围栏侧共用本函数。
  *
- * 刻意只放行这一个专用子目录、不开整个 os.tmpdir()：worktree 根 union 的收紧纪律（P0-B）同样
- * 适用——整盘 Temp 会让注入驱动的写落到任意临时路径。目录懒创建 + realpath 缓存（Windows TEMP
- * 环境变量可能是 8.3 短名形式，包含判定前必须统一 native 形式，与 allowedRootsReal 同套纪律）；
- * 创建/解析失败退未解析形式——围栏按字符串包含判定，失败方向是「拦」不是「放」。
+ * ★ 选址（2026-12-11，动机：固定 C 盘 Temp 对主盘占用过大）优先级：
+ *   1. DEEPSEEKER_SCRATCH_ROOT 环境变量（绝对路径才认）；
+ *   2. 全局 ~/.deepseeker-code/settings.json 的 scratchRoot 键（绝对路径才认）；
+ *   3. 默认 <活动工作区父目录>/.deepseeker-scratch——跟随工作区所在盘（D 盘干活落 D 盘），
+ *      且永不在盘根/文件系统根建目录（测试沙盒在 tmpdir 下 → scratch 也落在 tmpdir 内）；
+ *   4. 工作区根解析失败才退 <os.tmpdir()>/deepseeker-code-scratch（旧址兜底）。
+ * 刻意只放行这一个专用子目录、不开整个临时区：worktree 根 union 的收紧纪律（P0-B）同样适用。
+ * 目录懒创建 + realpath 缓存（Windows TEMP 环境变量可能是 8.3 短名形式，包含判定前必须统一
+ * native 形式，与 allowedRootsReal 同套纪律）；创建/解析失败退未解析形式——围栏按字符串包含
+ * 判定，失败方向是「拦」不是「放」。缓存=进程首次取值定锚：serve 多会话跨盘时后续会话共用
+ * 首会话的盘（围栏与提示词同值，写入仍成立；单人本地可接受，注释存案）。
  */
 let scratchRootReal: string | null = null;
+
+/** 纯选址（不建目录、不缓存）：独立导出供单测直接钉优先级行为。 */
+export const resolveScratchBase = (): string => {
+    const env = process.env.DEEPSEEKER_SCRATCH_ROOT;
+    if (env && env.trim() && path.isAbsolute(env.trim())) return env.trim();
+    try {
+        const parsed = JSON.parse(fsSync.readFileSync(path.join(appConfig.dataDir, "settings.json"), "utf-8"));
+        const v = parsed?.scratchRoot;
+        if (typeof v === "string" && v.trim() && path.isAbsolute(v.trim())) return v.trim();
+    } catch { /* 无配置/读失败 → 走默认选址 */ }
+    try {
+        const root = path.resolve(getActiveWorkspaceRoot());
+        const parent = path.dirname(root);
+        if (parent && parent !== root) return path.join(parent, ".deepseeker-scratch");
+    } catch { /* 解析失败 → tmpdir 兜底 */ }
+    return path.join(os.tmpdir(), "deepseeker-code-scratch");
+};
+
 export const getScratchRoot = (): string => {
     if (scratchRootReal) return scratchRootReal;
-    const base = path.join(os.tmpdir(), "deepseeker-code-scratch");
+    const base = resolveScratchBase();
     try {
         fsSync.mkdirSync(base, { recursive: true });
         scratchRootReal = fsSync.realpathSync.native(base);
@@ -570,6 +645,11 @@ export const requestApproval = async (
         // ★ P1-B（终审，2026-11-19）：审批触发原因——透传进 ApprovalMeta.cause，供宿主区分「常规安全级」
         //   与「provenance 不可信来源」（batch 无人值守对后者一律拒绝，不因白名单而自动放行）。
         cause?: ApprovalMeta['cause'],
+        // ★ 围栏外写入审批（2026-12-11）：门禁层（toolExecution 安全链）检测到 pathArgs 落在全部围栏根
+        //   之外时随审批携带——批准后的记忆不走权限规则（路径型 allow 规则按相对工作区归一化，围栏外
+        //   串恒 'escape' 不命中），改走围栏根注册：once=精确路径 / session=目录（运行期集）、
+        //   always=目录（+ permissions.addExtraRoot 持久化）。非围栏外审批缺省 undefined，行为不变。
+        fenceApproval?: { outsidePaths: string[]; rememberDirs: string[] },
     ): Promise<boolean> => {
     // 🔒 审批详情瘦身闸：大 diff（如上千行 edit_file 的 old_str/new_str）仅保留头尾，
     //   防止单条 SSE 帧过大与前端渲染卡顿；完整改动可经工具参数或 read_file 核对。
@@ -595,6 +675,27 @@ export const requestApproval = async (
 
     if (!approved) {
         ctx.onUIEvent?.({ type: "tool.denied", toolsId: toolCallId, toolName });
+    } else if (fenceApproval) {
+        // ★ 围栏外写入的记忆语义（2026-12-11）：批准 = 把目标并入围栏，本轮 execute 的
+        //   resolveSafePath/assertWithinWorkspace 立即放行。与下方权限规则分支互斥（cause='outside-fence'
+        //   的审批记忆是「根」不是「规则」）。
+        if (decision === 'allow-once') {
+            // 精确路径：仅本次目标可写（同路径后续调用同会话内也免再问——写类工具一次写入内部有
+            //   多次围栏复查（resolveSafePath + TOCTOU assert），逐次消耗式放行会自锁，故取路径级集）。
+            for (const p of fenceApproval.outsidePaths) addRuntimeApprovedRoot(p);
+            console.log(toolT().fenceRootOnce(fenceApproval.outsidePaths.join("、")));
+        } else {
+            // 目录级（session=运行期集 / always=运行期集+持久化）：对标 CC「记住此目录」。
+            for (const d of fenceApproval.rememberDirs) addRuntimeApprovedRoot(d);
+            if (decision === 'allow-session') {
+                console.log(toolT().fenceRootSessionRemembered(fenceApproval.rememberDirs.join("、")));
+            } else {
+                for (const d of fenceApproval.rememberDirs) {
+                    const persisted = await addExtraRoot('project', d).catch(() => false);
+                    console.log(persisted ? toolT().fenceRootPersisted(d) : toolT().fenceRootNoPersist(d));
+                }
+            }
+        }
     } else if (decision === 'allow-session') {
         // ★ I-4（内核审查报告第三批，2026-10-20；第四批 2026-10-21 真会话级）：会话级记忆——与 allow-always
         //   同一套保守作用域（buildScopedAllowRule），区别只在存储层：纯内存（addSessionPermissionRule

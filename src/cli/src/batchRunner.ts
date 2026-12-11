@@ -815,6 +815,14 @@ const runOneTask = async (task: { id: string; path: string }): Promise<{ status:
                 emit(`⛔ [${task.id}] provenance 拒放行：${meta.toolName}（来源/内容不可信，挂机场景不自动放行）`);
                 return "deny";
             }
+            // ★ 围栏外写入（2026-12-11 审批制）：挂机在 worktree 隔离内干活，写围栏外 = 工单外的
+            //   越权落盘（worktree 已在围栏 union 内，正常编辑不触发本分支）。无人值守无人工确认
+            //   可言，与 provenance 同口径直接拒 + 留痕（票不死，agent 绕路回 worktree）。
+            if (meta.cause === "outside-fence") {
+                deniedTools.push({ tool: meta.toolName, detail: detail.replace(/\n+/g, " ").slice(0, 140) });
+                emit(`⛔ [${task.id}] 围栏外写入拒放行：${meta.toolName}（工作区外路径，挂机场景不自动放行）`);
+                return "deny";
+            }
             const route = batchApprovalRoute({ unlocked: policy.isApprovalAllowed(meta.toolName), windowActive: inWaitWindow(activeWaitWindow, nowMinutes()) });
             if (route === "auto-deny") {
                 deniedTools.push({ tool: meta.toolName, detail: detail.replace(/\n+/g, " ").slice(0, 140) }); // 与卡片拒绝同一留痕口径，绝不静默吞

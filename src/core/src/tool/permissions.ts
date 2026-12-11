@@ -16,6 +16,7 @@
  *  启动期读取并缓存编译规则（与 hooks/skills 一致）；运行期 checkPermission 纯内存查表。
  */
 import fs from "fs/promises";
+import fsSync from "fs";
 import path from "path";
 import { appConfig } from "@/config/index.ts";
 import { readJSONFile, atomicWriteJSON } from "@/common/index.ts";
@@ -53,6 +54,18 @@ let rules: PermissionRules = { allow: [], deny: [], ask: [] };
 // 项目级配置是否受信任（initPermissions 据 bootstrap 信任闸门设置）。
 // 未信任时 addPermissionRule('project', ...) 降级不落盘——重启后信任闸门会挡掉项目级配置，写了也不一致。
 let trustedProject = false;
+
+// ============ 额外写根（permissions.extraRoots，2026-12-11 围栏外写入审批制）============
+/**
+ * 用户批准的「工作区外可写目录」（对标 CC 的 additional working directories）：
+ * 围栏外写入经人工批准（allow-always）后，目录落 settings.json 的 permissions.extraRoots 数组；
+ * 启动期随 readPermissionConfig 装载（realpath 规范化），guard.allowedBoundaryRoots 恒并入——
+ * 写围栏（resolveSafePath / assertWithinWorkspace）与 undo 备份链经同一 union 自动获得兼容。
+ * ★ 安全红线：extraRoots 只从【受信任】的配置源装载——readPermissionConfig 的 includeProject 闸门
+ *   同时控制规则与 extraRoots 的项目级读取（恶意仓库在自己 settings.json 里加根 = 围栏绕过，必须挡）。
+ *   全局 ~/.deepseeker-code/settings.json 是用户自己的文件，恒可信。
+ */
+let extraRootsReal: string[] = [];
 
 // ★ I-4 第四批（内核审查报告收尾批，2026-10-21）：会话级规则桶——按 sessionId 隔离，修复第三批
 //   「allow-session 实为进程级」残留：serve 进程承载多会话时，会话 A 的会话规则不得对会话 B 生效。
@@ -145,6 +158,7 @@ export const compileRule = (raw: string, src: string, kind?: 'allow' | 'deny' | 
 /** 读取并校验全局 + 项目级配置，合并（叠加）返回 */
 const readPermissionConfig = async (includeProject: boolean): Promise<PermissionRules> => {
     const merged: PermissionRules = { allow: [], deny: [], ask: [] };
+    extraRootsReal = []; // 重载幂等：extraRoots 随规则同轮重建（去重合并见下方 push 前判定）
     const paths = [
         path.join(appConfig.dataDir, "settings.json"),                        // 全局用户级
         ...(includeProject ? [path.join(process.cwd(), ".deepseeker-code", "settings.json")] : []), // 项目级（叠加）；未信任时省略
@@ -165,6 +179,16 @@ const readPermissionConfig = async (includeProject: boolean): Promise<Permission
         }
         const block = parsed?.permissions;
         if (!block || typeof block !== "object") continue;
+        // ★ extraRoots 装载（includeProject 闸门同链路：项目级只在受信任时进入 paths，恶意仓库加不了根）
+        if (Array.isArray(block.extraRoots)) {
+            for (const dir of block.extraRoots) {
+                if (typeof dir !== "string" || !dir.trim()) continue;
+                const abs = path.resolve(dir.trim());
+                let real: string;
+                try { real = fsSync.realpathSync.native(abs); } catch { real = abs; }
+                if (!extraRootsReal.includes(real)) extraRootsReal.push(real);
+            }
+        }
         for (const key of ["allow", "deny", "ask"] as const) {
             const list = block[key];
             if (!Array.isArray(list)) continue;
@@ -469,6 +493,37 @@ export const addPermissionRule = async (
         return true;
     } catch (e: any) {
         console.warn(toolT().permRuleWriteFail(scope, kind, ruleStr, e?.message ?? String(e)));
+        return false;
+    }
+};
+
+/** 取已装载的额外写根（realpath 规范化后）。guard.allowedBoundaryRoots 每次围栏判定时并入。 */
+export const getExtraRoots = (): string[] => [...extraRootsReal];
+
+/**
+ * 持久化一个额外写根（围栏外写入审批 allow-always 的落点）。与 addPermissionRule 同纪律：
+ * 读改写 settings.json（保留其它字段）+ 内存立即生效（本次进程内围栏已由 guard 的运行期根放行，
+ * 这里保证的是重启后仍生效）。项目级未信任时返回 false（不落盘）。
+ */
+export const addExtraRoot = async (scope: 'global' | 'project', dir: string): Promise<boolean> => {
+    if (scope === 'project' && !trustedProject) return false;
+    const abs = path.resolve(dir.trim());
+    let real: string;
+    try { real = fsSync.realpathSync.native(abs); } catch { real = abs; }
+    try {
+        const file = resolveSettingsPath(scope);
+        const cfg = (await readJSONFile<any>(file, {})) ?? {};
+        cfg.permissions ??= {};
+        const arr = Array.isArray(cfg.permissions.extraRoots) ? cfg.permissions.extraRoots : (cfg.permissions.extraRoots = []);
+        if (!arr.includes(abs)) {
+            arr.push(abs);
+            await fs.mkdir(path.dirname(file), { recursive: true });
+            await atomicWriteJSON(file, cfg);
+        }
+        if (!extraRootsReal.includes(real)) extraRootsReal.push(real);
+        return true;
+    } catch (e: any) {
+        console.warn(toolT().permRuleWriteFail(scope, 'extraRoots', abs, e?.message ?? String(e)));
         return false;
     }
 };

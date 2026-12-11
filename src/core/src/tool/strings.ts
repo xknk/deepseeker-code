@@ -22,6 +22,11 @@ export const TOOL_STRINGS = {
         approvalPersisted: (rule: string) => `📌 [审批记忆] 已写持久 allow 规则：${rule}（项目 .deepseeker-code/settings.json），后续命中该作用域免审`,
         approvalAllowedNoPersist: (name: string, level: string) => `♻️ [审批] ${name} 本次放行${level ? ` (${level})` : ""}（未持久化：未信任目录或写入失败）`,
         approvalAllowedUnsafeScope: (name: string, level: string) => `♻️ [审批] ${name} 本次放行${level ? ` (${level})` : ""}（未持久化：无法安全生成作用域，避免裸工具名静默放行全部调用）`,
+        // —— guard.ts 围栏外写入批准（2026-12-11）——
+        fenceRootOnce: (paths: string) => `♻️ [围栏批准] 本次放行精确路径：${paths}（未记忆目录）`,
+        fenceRootSessionRemembered: (dirs: string) => `📌 [围栏批准] 本会话内该目录免审：${dirs}（会话结束失效，不写配置文件）`,
+        fenceRootPersisted: (dir: string) => `📌 [围栏批准] 已持久化额外写根：${dir}（项目 .deepseeker-code/settings.json 的 permissions.extraRoots，重启后仍生效）`,
+        fenceRootNoPersist: (dir: string) => `♻️ [围栏批准] ${dir} 本次放行（未持久化：未信任目录或写入失败）`,
         // —— permissions.ts 规则诊断 ——
         permRuleEmptyGlob: (raw: string, src: string) => `⚠️ [permissions] 规则 "${raw}" 的参数 glob 为空（${src}），已跳过`,
         permBareAllowDenied: (raw: string, src: string) => `⚠️ [permissions] 拒绝裸名 allow 规则 "${raw}"（${src}）：DANGER 命令工具必须带作用域，如 run_command(npm test:*)。`,
@@ -75,6 +80,11 @@ export const TOOL_STRINGS = {
         approvalPersisted: (rule: string) => `📌 [Approval memory] Persistent allow rule written: ${rule} (project .deepseeker-code/settings.json); matching calls will be auto-approved`,
         approvalAllowedNoPersist: (name: string, level: string) => `♻️ [Approval] ${name} allowed this time${level ? ` (${level})` : ""} (not persisted: untrusted directory or write failed)`,
         approvalAllowedUnsafeScope: (name: string, level: string) => `♻️ [Approval] ${name} allowed this time${level ? ` (${level})` : ""} (not persisted: no safe scope could be derived — a bare tool name would silently approve all calls)`,
+        // —— guard.ts outside-fence write approvals (2026-12-11) ——
+        fenceRootOnce: (paths: string) => `♻️ [Fence approval] Allowed exact paths for this call: ${paths} (directory not memorized)`,
+        fenceRootSessionRemembered: (dirs: string) => `📌 [Fence approval] Directory auto-approved for this session: ${dirs} (expires when the session ends; not written to config)`,
+        fenceRootPersisted: (dir: string) => `📌 [Fence approval] Persistent extra write root saved: ${dir} (permissions.extraRoots in project .deepseeker-code/settings.json; survives restart)`,
+        fenceRootNoPersist: (dir: string) => `♻️ [Fence approval] ${dir} allowed this time (not persisted: untrusted directory or write failed)`,
         // —— permissions.ts rule diagnostics ——
         permRuleEmptyGlob: (raw: string, src: string) => `⚠️ [permissions] rule "${raw}" has an empty argument glob (${src}); skipped`,
         permBareAllowDenied: (raw: string, src: string) => `⚠️ [permissions] rejecting bare-name allow rule "${raw}" (${src}): DANGER command tools require a scope, e.g. run_command(npm test:*).`,
