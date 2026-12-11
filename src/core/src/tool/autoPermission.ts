@@ -29,6 +29,7 @@ import os from "os";
 import { classifyToolRisk } from "@/llm/model.ts";
 import { isSensitivePath } from "./sensitivePaths.ts";
 import { ToolContext, ToolSafetyLevel } from "./type.ts";
+import { isOutsideBoundaryRoots, getActiveWorkspaceRoot } from "./guard.ts";
 
 export type AutoVerdict = 'allow' | 'deny' | 'ask';
 
@@ -682,12 +683,24 @@ export const runAutoCheck = async (name: string, args: any, ctx: ToolContext, ag
     const inScope = isFileTool || decl?.autoApproval === 'command' || decl?.autoApproval === 'loopback'
         || (aggressive && (decl?.autoApproval === 'aggressive' || isMcpTool(name)));
     if (!inScope) return 'ask';
-    // 2) 文件类：工作区围栏 + 敏感文件 deny。取参按声明 pathArgs（缺省 ['path']；move_file 声明双路径）
+    // 2) 文件类：围栏 union 判定 + 敏感文件 deny。取参按声明 pathArgs（缺省 ['path']；move_file 声明双路径）
+    //    ★ union 感知（2026-12-11 随围栏外写入审批制）：旧 isWithinWorkspace 只认活动根单点——scratch/
+    //    worktree/多根/已批准根全部误判「工作区外」转人工（systemPrompt 宣称的「scratch 预授权免审」
+    //    实际从未兑现）。改用 guard.isOutsideBoundaryRoots（与写围栏同一 union：注册根 ∪ worktree ∪
+    //    scratch ∪ 运行期/持久批准根），围栏认的写区分类器才认——「批准目录后免审」闭环成立。
+    //    快路径其余条件（非敏感 + 非 DANGER + create/overwrite undo 兜底）不动，fail-closed 方向不变。
     if (isFileTool) {
         const paths = (decl.pathArgs ?? ['path']).map(k => args?.[k]);
         for (const p of paths) {
             const s = typeof p === 'string' ? p : '';
-            if (!isWithinWorkspace(s, ctx.cwd)) return 'ask';
+            if (!s) return 'ask';
+            try {
+                // ★ 基准对齐：相对路径按【活动根】解析（execute 期 resolveSafePath 同基）——旧实现按
+                //   ctx.cwd 解析，cwd 与活动根错位时（宿主多根重定向/测试 env 预置）会出现「分类器按
+                //   cwd 判在内、围栏按根判在外」的判定裂缝。绝对路径不受影响。
+                const abs = path.isAbsolute(s) ? s : path.resolve(getActiveWorkspaceRoot(), s);
+                if (isOutsideBoundaryRoots(abs)) return 'ask';
+            } catch { return 'ask'; /* 解析失败转人工（与旧判定同向） */ }
             if (matchBuiltinDeny(s)) return 'deny';
         }
         // ★ P0-3 二元快路径（缺一不可，全部来自工具声明）：工作区内 + 非敏感文件后，

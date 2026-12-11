@@ -18,6 +18,7 @@ import { toIngestContents, WirePart } from "@/session/contentParts.ts";
 import { ensureVisionCacheLoaded } from "@/llm/visionCapability.ts";
 import { emitTrace } from "@/observability/trace.ts";
 import { TraceBase, UIEvent } from "@/observability/type.ts";
+import { withAgentTraceScope } from "@/observability/sentryTrace.ts";
 import { RunAgentOptions, ThinkingLevel, PermissionMode, AuxUsageReporter } from "@/agent/type.ts";
 import type { Locale } from "@/common/index.ts";
 import { runWithLocale } from "@/common/locale.ts";
@@ -282,26 +283,36 @@ const handleUnifiedChatRun = async (
         // ★ 外裹 session 上下文（携带 sessionId）：整个 turn 的 async 链（工具调用 / 路径解析 / hook 派发）
         //   据此经 per-session 注册表查「激活的 worktree」（enter_worktree 工具用）。ALS 跨 await 边界继承。
         //   无 session worktree 时 getActiveWorkspaceRoot/getActiveCwd 走原回退，行为零回归。
+        // ★ 再裹 Sentry Agent Tracing 根 span（2026-12 挑战赛集成，默认关闭——env 不给 DSN 时纯透传）：
+        //   gen_ai.invoke_agent 包住整个 runAgent 消费循环，ALS 作用域覆盖生成器每一帧续跑——
+        //   子代理 / 工具 / 自动埋点的 openai 调用全部嵌进同一棵 trace 树。
         await runWithSessionContext(sessionId, async () => {
-            try {
-                for await (const event of runAgent(fullMessages, options)) {
-                    if (event.type === 'text.delta') streamedAnyText = true;
-                    if (event.type === 'final') {
-                        replyText = event.text;        // 非 SSE 渠道靠 final 拿全文
-                        // SSE/CLI 模式：本轮已流式推送过正文 → final 仅作结束信号（text 置空，避免前端重复显示全文）；
-                        //   本轮【未产出正文】（压缩超窗/模型 400/中止等首字符前终结）→ final.text 是唯一可见消息，必须原样转发。
-                        sseWrite?.({ type: 'final', text: streamedAnyText ? '' : event.text });
-                    } else {
-                        sseWrite?.(event);             // text.delta / tool.start / tool.end 实时推
+            await withAgentTraceScope(sessionId, async (trace) => {
+                try {
+                    for await (const event of runAgent(fullMessages, options)) {
+                        if (event.type === 'text.delta') streamedAnyText = true;
+                        if (event.type === 'final') {
+                            replyText = event.text;        // 非 SSE 渠道靠 final 拿全文
+                            // SSE/CLI 模式：本轮已流式推送过正文 → final 仅作结束信号（text 置空，避免前端重复显示全文）；
+                            //   本轮【未产出正文】（压缩超窗/模型 400/中止等首字符前终结）→ final.text 是唯一可见消息，必须原样转发。
+                            sseWrite?.({ type: 'final', text: streamedAnyText ? '' : event.text });
+                        } else {
+                            sseWrite?.(event);             // text.delta / tool.start / tool.end 实时推
+                        }
                     }
+                } catch (e) {
+                    // ★ P0 兜底（双保险）：runAgent 理论上已用外层 catch 必发 final（见 runAgent 末尾），
+                    //   但若 final 之前任何 setup/消费异常逃逸，此处确保也发一个 final，避免前端 busy 永不清。
+                    const msg = e instanceof Error ? e.message : String(e);
+                    sseWrite?.({ type: 'final', text: streamedAnyText ? '' : serveT().agentCrashFinal(msg) });
+                    replyText = msg;
                 }
-            } catch (e) {
-                // ★ P0 兜底（双保险）：runAgent 理论上已用外层 catch 必发 final（见 runAgent 末尾），
-                //   但若 final 之前任何 setup/消费异常逃逸，此处确保也发一个 final，避免前端 busy 永不清。
-                const msg = e instanceof Error ? e.message : String(e);
-                sseWrite?.({ type: 'final', text: streamedAnyText ? '' : serveT().agentCrashFinal(msg) });
-                replyText = msg;
-            }
+                // run 收尾回填根 span 属性（禁用时 trace 为 undefined，短路跳过）
+                trace?.setFinalAttributes({
+                    'agent.reply_chars': replyText?.length ?? 0,
+                    'agent.streamed_any_text': streamedAnyText,
+                });
+            });
         });
     } catch (e) {
         // ★ R-1：setup 阶段异常（buildContextMessages / appendMessage 等，runWithSessionContext 内层 try 之外）

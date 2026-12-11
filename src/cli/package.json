@@ -1,6 +1,6 @@
 {
     "name": "deepseeker-code",
-    "version": "1.0.80",
+    "version": "1.0.81",
     "description": "Terminal-native AI coding agent powered by DeepSeek — React Ink CLI driving the in-process agent engine (tools, approvals, plan mode, undo, MCP/Hooks/Skills). 终端 AI 编程助手",
     "homepage": "https://github.com/xknk/deepSeekCode#readme",
     "repository": {
@@ -45,6 +45,7 @@
         "node": ">=20"
     },
     "dependencies": {
+        "@sentry/node": "^11.25.0",
         "ajv": "^8.20.0",
         "ignore": "^7.0.5",
         "ink": "5",

@@ -1,3 +1,15 @@
+## 1.0.84
+
+**工作区外写入审批制（对标 Claude Code additional directories）+ 临时产物落盘跟工作区盘 + 连接级错误自愈**：
+
+- **围栏外写入从「批准也写不进」升级为「批准即放行 + 目录级记忆」**：写工具目标落在全部围栏根（多根 ∪ worktree ∪ scratch ∪ 已批准根）之外时转一次人工审批，说明列明目标路径与记忆语义；批准后路径/目录真正并入围栏、execute 落盘——旧版是死胡同（分类器转人工、用户点了允许、执行仍被 SECURITY ALERT 硬拦）。记忆三档：仅此一次=精确路径；本会话不再询问=目录（会话内免审）；总是允许=目录持久写入项目 settings.json 的 `permissions.extraRoots`（重启仍生效；恶意仓库在自己 settings.json 里加根会被信任闸门挡掉）。挂机 batch 对围栏外写入与 provenance 同口径直接拒并留痕。
+- **临时产物（scratch）落点跟随工作区所在盘**：默认 `<工作区父目录>\.deepseeker-scratch`——不再固定 C 盘 Temp（对主盘占用过大），D 盘干活产物落 D 盘、在项目外不污染 git status、永不在盘根；可用全局 settings.json `scratchRoot` 键或 `DEEPSEEKER_SCRATCH_ROOT` 环境变量覆盖。
+- **scratch / 多根 / worktree 写入免审兑现**：文件安全分类器改与写围栏同一判定面（union）——此前 scratch 写入实际逐次弹审批，与提示词宣称的「预授权免审」不符；相对路径解析基准对齐活动根，消「分类器判在内、围栏判在外」的判定裂缝。
+- 守门测试 ×10：选址优先级 / 三档记忆 / move_file 双路径检测 / 无审批钩子 fail-closed；真机验收 8 场景（含重启后持久化目录免审、.ssh 保护路径硬拒不弹审批、审批拒绝后不落盘不绕路）。
+- **流式连接错误重试**：openai SDK v6 把一切 fetch 层失败包成 APIConnectionError（message 恒为 "Connection error."），旧瞬态分类正则（ECONNRESET/ECONNREFUSED…）不命中 → 流式路径判非瞬态、零重试——2026-12-09 生产实证：关闭本机代理（Clash Verge）瞬间，新建会话亚 10ms「Connection error.」直接终结整轮，同窗长会话因已建立连接无感。现在分类器补识别 SDK 包装类型（instanceof + message/cause.code 兜底），流式恢复 1s→2s→4s 应用层退避，与非流式路径（SDK 内建 4 次）行为对齐；约 7 秒内的网络抖动自愈，重试预算与 429 共享、不放大账号级限流。
+- **断点根因透传**：cause 链根因（如 `connect ECONNREFUSED 127.0.0.1:7897`——代理已关的本机地址）拼进错误消息，trace / stderr / 上屏 final 全链可见；上屏 final 从无信息的「（发生错误）」升级为带根因与恢复指引（检查本机代理/网络，恢复后回复"继续"接续）。LLM 请求本身从不走本机代理（直连 api.deepseek.com），受影响纯因关代理动作打断全机路由。
+- 连接自愈守门测试 ×5：分类器正反例（SDK 包装类型 / message 兜底 / cause.code 兜底 / 400 与用户中止不误判）+ 重试门集成（conn→ok 两 call 完成、预算封顶仍 error 且 message 带根因）。
+
 ## 1.0.83
 
 **README 配图（市场页改版）+ 看门狗轮询等待误报修复 + 前缀指纹分段哈希（发版线并入）**：

@@ -32,8 +32,11 @@ export interface ApprovalMeta {
          *  'provenance' = 内容/来源不可信（本回合消费过外部内容、或写入内容含权限类表述）——
          *  宿主应把它当【不可自动放行】处理：无人值守场景（batch）直接拒绝并留痕；交互场景
          *  照常弹审批，但不因「工具在白名单」而自动放行，也不因 allow-always 规则而免审。
+         *  ★ 'outside-fence'（2026-12-11 围栏外写入审批制）：写目标落在全部围栏根之外——
+         *  交互场景照常弹审批（批准记忆 = 目录级并入围栏）；无人值守场景与 provenance 同口径
+         *  直接拒绝（写工作区外 = 工单外越权落盘）。宿主无感知可忽略，行为由 cause 消费方定义。
          *  缺省 undefined = 常规 safetyLevel / 权限规则触发（宿主既有行为不变）。 */
-        cause?: 'provenance' | 'safety' | 'permission' | 'classifier';
+        cause?: 'provenance' | 'safety' | 'permission' | 'classifier' | 'outside-fence';
     }
 
 /**

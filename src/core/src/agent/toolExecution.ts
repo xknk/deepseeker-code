@@ -13,7 +13,7 @@ import { collectToolResult } from "./toolResultCollect.ts";
 import { agentT } from "./strings.ts";
 import { ToolContext, ToolSafetyLevel, ToolExecutionResultStatus, ToolExecuteResult } from "@/tool/index.ts";
 import { validateToolArgs } from "@/tool/argsValidator.ts";
-import { requestApproval, isProtectedWrite, getActiveWorkspaceRoot } from "@/tool/guard.ts";
+import { requestApproval, isProtectedWrite, getActiveWorkspaceRoot, isOutsideBoundaryRoots } from "@/tool/guard.ts";
 import { checkPermission } from "@/tool/permissions.ts";
 import { markExternalContent } from "@/tool/provenance.ts";
 import { runPreHooks, runPostHooks } from "@/tool/hooks.ts";
@@ -28,6 +28,7 @@ import { writeSidecarArchive } from "@/session/sidecar.ts";
 import { sliceHeadNoSplit } from "@/session/content.ts";
 import { RunAgentEvents, PermissionMode, AuxUsageReporter } from "./type.ts";
 import { UIEvent, TraceDecisionSource } from "@/observability/type.ts";
+import { withToolTraceSpan, captureAgentError } from "@/observability/sentryTrace.ts";
 import { RequestApprovalFn, RequestQuestionFn, RequestIdeActionFn } from "@/host/type.ts";
 
 // ★ #8b（2026-09-16）：成败前缀嗅探通道（FAILED_PREFIXES + explicitOk）结构性退役——
@@ -189,8 +190,10 @@ type ToolCallState = {
     approvalCause?: ApprovalCause;
 };
 
-/** 审批触发原因（ApprovalMeta.cause 的取值源）。 */
-export type ApprovalCause = 'provenance' | 'safety' | 'permission' | 'classifier';
+/** 审批触发原因（ApprovalMeta.cause 的取值源）。
+ *  ★ 'outside-fence'（2026-12-11）：写类工具的目标路径落在全部围栏根之外——批准后的记忆是
+ *    「并入围栏根」（guard.fenceApproval 分支），且 batch 无人值守对此类与 provenance 同口径直接拒。 */
+export type ApprovalCause = 'provenance' | 'safety' | 'permission' | 'classifier' | 'outside-fence';
 
 /** 置失败文案 + 状态（errorCategory 缺省 runtime；syntax 收模型调用形态错）。 */
 const failResult = (state: ToolCallState, text: string, cat: ToolExecuteResult['errorCategory'] = 'runtime'): void => {
@@ -296,6 +299,11 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
     //   或只读命令免审就会把 provenance 的强制人工直接顶掉。用独立闩锁而非逐处打补丁，
     //   使未来任何新增的 needApproval=false 分支都结构性地无法覆盖 provenance。
     let provenancePinned = false;
+    // ★ 围栏外写入闩锁（2026-12-11，provenancePinned 同款纪律）：isOutsideBoundaryRoots 命中后置 true，
+    //   终审条件改读 `needApproval || provenancePinned || outsideFencePinned`——后续任何把 needApproval
+    //   改回 false 的分支（路径型 allow 规则、分类器 allow 快路径、只读免审）都结构性无法覆盖
+    //   「围栏外写入必须人工点头一次」。批准落地经 guard 的 fenceApproval 分支并入围栏根。
+    let outsideFencePinned = false;
     // ★ 改写型 PreToolUse（第二梯队 #3，开关开时的正确位置）：位于全部安全门禁之前——
     //   改写后的 args 才是被保护路径/权限规则/灾难命令/互斥锁/审批/undo 备份评估的对象
     //   （否则 hook 改写会绕过门禁，或用户批了 X 而 hook 已改成 Y）。deny 亦前置（省无谓审批
@@ -369,6 +377,38 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
                 failResult(state, agentT().sensitiveFileDenied(calledName, hitSensitive), 'permission');
                 break;
             }
+        }
+    }
+    // ★ 围栏外写入审批（2026-12-11 对标 CC additional directories——「批准即放行 + 目录级记忆」）：
+    //   写类工具（声明 pathArgs / triggersUndo）的目标路径解析后落在全部围栏根（注册集 ∪ worktree ∪
+    //   scratch ∪ 已批准根）之外 → 转人工审批（cause='outside-fence'）；批准后经 guard 的 fenceApproval
+    //   分支并入围栏（once=精确路径 / session·always=目录，always 另持久化 permissions.extraRoots），
+    //   execute 期的 resolveSafePath / assertWithinWorkspace 自然放行。
+    //   此前这里是死胡同：分类器对工作区外转人工、用户批准、execute 仍被围栏 SECURITY ALERT 硬拦——
+    //   批准无效。检测用声明化 pathArgs（与保护路径/敏感清单同一来源，新工具漏声明不豁免）；
+    //   闩锁（outsideFencePinned）防 allow 规则/分类器快路径把强制人工顶掉。move_file 双路径逐个检。
+    let fenceApproval: { outsidePaths: string[]; rememberDirs: string[] } | undefined;
+    if (!state.denied && pathArgs.length > 0) {
+        // ★ 基准 = 活动根（execute 期 resolveSafePath 同基；toolCtx.cwd 生产链路恒等于活动根，
+        //   测试 env 预置 WORKSPACE_ROOT 时可能错位——以围栏自己的基准为准，杜绝判定裂缝）。
+        const fenceBase = getActiveWorkspaceRoot();
+        const outside: string[] = [];
+        for (const k of pathArgs) {
+            const v = state.calledArgs?.[k];
+            if (typeof v !== "string" || !v) continue;
+            try {
+                const abs = path.resolve(fenceBase, v);
+                if (isOutsideBoundaryRoots(abs)) outside.push(abs);
+            } catch { /* 路径解析失败：execute 期围栏权威判定（fail-closed），门禁层不重复拦 */ }
+        }
+        if (outside.length > 0) {
+            fenceApproval = {
+                outsidePaths: outside,
+                rememberDirs: [...new Set(outside.map(p => path.dirname(p)))],
+            };
+            needApproval = true;
+            outsideFencePinned = true;
+            state.approvalCause = 'outside-fence';
         }
     }
     // ★ G1 细粒度权限规则（deny>ask>allow）：allow 免审、deny 直拒、ask 强制审批；未匹配走默认 safetyLevel
@@ -482,7 +522,7 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
         else if (auto === 'deny') { state.denied = true; failResult(state, `❌ [auto] 内置高危清单拦截：[${calledName}] ${state.calledArgs?.path ?? ''}。`, 'permission'); }
         else { autoGateAsked = true; } // ★ I-5：'ask'（risky/不确定/超时/异常/未声明 autoApproval/工作区外）→ 落人工，审批 detail 补说明
     }
-    if ((needApproval || provenancePinned) && !state.denied) {
+    if ((needApproval || provenancePinned || outsideFencePinned) && !state.denied) {
         const ra = matchedTool.function.requireApproval;
         let detail = agentT().approvalDetailBase(calledName);
         try { if (ra) detail = typeof ra === 'function' ? await ra(state.calledArgs, toolCtx) : ra; }
@@ -491,6 +531,8 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
         //   审批弹窗补一句来由说明——用户面对的不再是无解释的弹窗；配合 runAutoCheck 的
         //   「安全判定中…」进度（分类器 10s 静默期间可见），静默停顿 → 有进度 → 有说明闭环。
         if (autoGateAsked) detail += agentT().autoGateNote;
+        // ★ 围栏外写入说明（2026-12-11）：列目标路径 + 各档记忆语义（once=仅此路径 / session·always=目录）。
+        if (fenceApproval) detail += agentT().approvalOutsideFenceNote(fenceApproval.outsidePaths.join("\n  "), fenceApproval.rememberDirs.join("、"));
         if (!state.denied) {
             let approved = false;
             // ★ 审批也用合成名（2026-11-10 y38a 实锤）：mcp_call 分发器模式下 hooks/权限规则/分类器
@@ -499,7 +541,7 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
             //   每次调用都落人工卡（浏览器票真机 15 卡实锤）。补齐后逐名解锁、mcp__server__* 通配、
             //   审批记忆键粒度全部恢复语义；detail 文案与 UI 展示同步拿到具体工具名。
             const approvalName = resolveMcpPermissionName(calledName, state.calledArgs);
-            try { approved = await requestApproval(approvalName, toolCall.id, detail, toolCtx, level, state.calledArgs, matchedTool.function.primaryArg, state.approvalCause); }
+            try { approved = await requestApproval(approvalName, toolCall.id, detail, toolCtx, level, state.calledArgs, matchedTool.function.primaryArg, state.approvalCause, fenceApproval); }
             catch (e: any) { state.denied = true; failResult(state, agentT().approvalFlowException(calledName, e?.message ?? String(e)), 'permission'); }
             if (!approved && !state.denied) { state.denied = true; failResult(state, agentT().approvalDeniedByUser(calledName), 'permission'); }
         }
@@ -531,39 +573,49 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
 const executeTool = async (ctx: ToolCallContext, toolCall: any, state: ToolCallState, toolCtx: ToolContext): Promise<void> => {
     const { sessionId, depth, round, startTime, llmDecisionSource, signal, events } = ctx;
     const { calledName, calledArgs, matchedTool } = state;
-    try {
-        events({ sessionId, eventType: 'tool.execute.start', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin' }, payload: { output: JSON.stringify(calledArgs) } });
-        // 执行工具（取消由 ctx.abortSignal 驱动；长任务走 isSync:false 后台模式，不挂固定 timeout）
-        const execRet = matchedTool.function.execute(calledArgs, toolCtx);
-        // ★ #8b：两条收集路径均已结构化——string 自动归一 success，toolFailure() 返回体携带 failed
-        const collected: ToolExecuteResult = state.isBgTool
-            ? await runBackgroundTool(execRet as any, state.lockKey, calledName, signal)
-            : await collectToolResult(execRet, (chunk) => toolCtx.emitProgress?.(chunk), signal);
-        state.result = collected.content;
-        state.resultStatus = collected.status;
-        state.imageAttachments = collected.images;
-        if (collected.status === 'failed') state.errorCategory = collected.errorCategory ?? 'runtime';
-        // verifyResult 判定：FAILED 时置结构化失败并前置警告（防模型对报错产生"成功"幻觉）。
-        //   ★ #8b：ok 不再依赖「【系统判定」文案前缀——状态由 verdict 直接驱动，文案仅保留提示职责。
-        if (matchedTool.function.verifyResult) {
-            const verdict = matchedTool.function.verifyResult(state.result, toolCtx);
-            if (verdict.status === ToolExecutionResultStatus.FAILED) {
-                state.result = `【系统判定：执行失败】${verdict.summary ?? ''}\n请正视下方输出，不要乐观假设成功。\n\n${state.result}`;
-                state.resultStatus = 'failed';
-                state.errorCategory = verdict.errorCategory ?? 'unknown';
+    // ★ Sentry Agent Tracing（2026-12 挑战赛集成，默认关闭）：gen_ai.execute_tool span 包住执行段
+    //   （provenance/post-hooks 属记账，不入 span）。三分支按真实结果回填 tool.ok / error_category。
+    await withToolTraceSpan(calledName, calledArgs, toolCall.id, async (traceMeta) => {
+        try {
+            events({ sessionId, eventType: 'tool.execute.start', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin' }, payload: { output: JSON.stringify(calledArgs) } });
+            // 执行工具（取消由 ctx.abortSignal 驱动；长任务走 isSync:false 后台模式，不挂固定 timeout）
+            const execRet = matchedTool.function.execute(calledArgs, toolCtx);
+            // ★ #8b：两条收集路径均已结构化——string 自动归一 success，toolFailure() 返回体携带 failed
+            const collected: ToolExecuteResult = state.isBgTool
+                ? await runBackgroundTool(execRet as any, state.lockKey, calledName, signal)
+                : await collectToolResult(execRet, (chunk) => toolCtx.emitProgress?.(chunk), signal);
+            state.result = collected.content;
+            state.resultStatus = collected.status;
+            state.imageAttachments = collected.images;
+            if (collected.status === 'failed') state.errorCategory = collected.errorCategory ?? 'runtime';
+            // verifyResult 判定：FAILED 时置结构化失败并前置警告（防模型对报错产生"成功"幻觉）。
+            //   ★ #8b：ok 不再依赖「【系统判定」文案前缀——状态由 verdict 直接驱动，文案仅保留提示职责。
+            if (matchedTool.function.verifyResult) {
+                const verdict = matchedTool.function.verifyResult(state.result, toolCtx);
+                if (verdict.status === ToolExecutionResultStatus.FAILED) {
+                    state.result = `【系统判定：执行失败】${verdict.summary ?? ''}\n请正视下方输出，不要乐观假设成功。\n\n${state.result}`;
+                    state.resultStatus = 'failed';
+                    state.errorCategory = verdict.errorCategory ?? 'unknown';
+                }
             }
+            // ★ #8b：end 事件按结构化成败分流（原硬编码 ok:true——toolFailure 字符串返回时误报成功）
+            if (state.resultStatus === 'success') {
+                events({ sessionId, eventType: 'tool.execute.end', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: true }, payload: { output: state.result } });
+                traceMeta.ok = true;
+            } else {
+                events({ sessionId, eventType: 'tool.failed', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: false, attempt: round, errorCategory: state.errorCategory ?? 'unknown' }, payload: { output: state.result } });
+                traceMeta.ok = false;
+                traceMeta.errorCategory = state.errorCategory ?? 'unknown';
+            }
+        } catch (err) {
+            console.error(agentT().toolExecConsoleError(calledName), err);
+            failResult(state, agentT().toolExecFail(err instanceof Error ? err.message : String(err)));
+            events({ sessionId, eventType: 'tool.failed', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: false, attempt: round, errorCategory: state.errorCategory ?? 'runtime' }, payload: { output: state.result } });
+            captureAgentError(err, { tool: calledName, round, sessionId });
+            traceMeta.ok = false;
+            traceMeta.errorCategory = state.errorCategory ?? 'runtime';
         }
-        // ★ #8b：end 事件按结构化成败分流（原硬编码 ok:true——toolFailure 字符串返回时误报成功）
-        if (state.resultStatus === 'success') {
-            events({ sessionId, eventType: 'tool.execute.end', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: true }, payload: { output: state.result } });
-        } else {
-            events({ sessionId, eventType: 'tool.failed', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: false, attempt: round, errorCategory: state.errorCategory ?? 'unknown' }, payload: { output: state.result } });
-        }
-    } catch (err) {
-        console.error(agentT().toolExecConsoleError(calledName), err);
-        failResult(state, agentT().toolExecFail(err instanceof Error ? err.message : String(err)));
-        events({ sessionId, eventType: 'tool.failed', metadata: { depth, decisionSource: llmDecisionSource, durationMs: performance.now() - startTime, round, tools_id: toolCall.id, toolName: calledName, toolSource: 'builtin', ok: false, attempt: round, errorCategory: state.errorCategory ?? 'runtime' }, payload: { output: state.result } });
-    }
+    });
     // ★ P0-A provenance 标记（评审修复 A6，2026-11-23，S3）：成败都标记。原「仅成功标记：失败输出非注入面」
     //   的注释前提不成立——run_command 非零退出即判 failed，其 stdout/stderr 照样回灌模型；抛异常路径工具
     //   可能已产出部分输出。凡声明 externalContent 且【确实执行过】（进到本函数 = 已过全部门禁、未被审批

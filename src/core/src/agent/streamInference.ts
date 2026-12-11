@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { Msg } from "@/session/contextCore.ts";
 import { AgentEvent, RunAgentEvents, ThinkingLevel, AuxUsageReporter, WindowCheckInfo } from "./type.ts";
 import { TraceDecisionSource, UIEvent } from "@/observability/type.ts";
+import { captureAgentError, startChatTraceSpan, type ChatTraceHandle } from "@/observability/sentryTrace.ts";
 import { activeProvider } from "@/llm/model.ts";
 import type { ProviderUsage } from "@/llm/provider.ts";
 import { ensureFitsWindow } from "./truncate.ts";
@@ -248,7 +249,14 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
         // ★ 本轮是否已做过「视觉自学习降级」：乐观直发图片被端点拒绝时折叠为文本占位重试，同样最多一次
         let visionDegradedThisRound = false;
         for (;;) {
+            // ★ Sentry gen_ai.chat span（挑战赛集成，默认关闭）：每次尝试一条——重试风暴瀑布图直接可见
+            let chatTrace: ChatTraceHandle | null = null;
             try {
+                chatTrace = startChatTraceSpan({
+                    model: model?.trim() || MODEL_NAME, round, toolCount: cleanedToolSchemas.length, thinkingLevel,
+                    // ★ Conversations 回放正文（内容开关门控在模块内）：请求视图逐条取文本
+                    messages: inferenceMessages.map(m => ({ role: String((m as any).role), content: msgText((m as any).content) })),
+                });
                 // ★ 消费标准化 ProviderStreamChunk（provider 已把 DeepSeek/OpenAI delta+usage 映射好）。
                 //   reasoning_content 字段名不再出现于此（provider 内映射为 kind:'reasoning'）。
                 for await (const chunk of activeProvider.streamChat(inferenceMessages, cleanedToolSchemas, { signal, model, thinkingLevel })) {
@@ -292,8 +300,16 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                     if (reasoningBuf) yield { type: 'text.reset' };   // 思考增量已推前端，重试前重置防重复
                     console.warn(`⚠️ 流空结束（0 内容 0 usage，疑似服务端断流），第 ${idleRetries}/${MAX_STREAM_RETRIES} 次重试...`);
                     contentBuf = ""; reasoningBuf = ""; toolCallsBuf.clear(); lastUsage = undefined;
+                    chatTrace?.end({ note: 'empty_stream_retry' });
                     continue;
                 }
+                chatTrace?.end({
+                    usage: lastUsage, toolCalls: toolCallsBuf.size, outputChars: contentBuf.length + reasoningBuf.length,
+                    responseText: contentBuf || undefined,
+                    responseToolCalls: toolCallsBuf.size > 0
+                        ? [...toolCallsBuf.values()].map(tc => ({ id: tc.id, name: tc.function.name, arguments: tc.function.arguments }))
+                        : undefined,
+                });
                 break; // 流正常结束（含用户中止经 provider 干净 break）→ 跳出重试循环
             } catch (streamErr) {
                 // 用户中止：provider 已干净 break 不会到此；防御性判断交外层 signal.aborted 分支处理
@@ -314,6 +330,7 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                     const stallShape = noOutputYet ? '，尚无输出' : hasCompleteToolCall ? '，已有完整 tool_call（流尾部 stall）' : '，tool_call 未流完';
                     console.warn(`⚠️ 流式 stall（idle 超时${stallShape}），第 ${idleRetries}/${MAX_STREAM_RETRIES} 次重试...`);
                     contentBuf = ""; reasoningBuf = ""; toolCallsBuf.clear(); lastUsage = undefined;
+                    chatTrace?.end({ error: streamErr, note: 'idle_retry' });
                     continue;
                 }
                 // ★ API 瞬时错误重试：429 限流 / 5xx 服务端错误 / 连接级网络复位 → 原请求重试 + 退避。
@@ -340,6 +357,7 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                         signal?.addEventListener('abort', onAbort, { once: true });
                     });
                     contentBuf = ""; reasoningBuf = ""; toolCallsBuf.clear(); lastUsage = undefined;
+                    chatTrace?.end({ error: streamErr, note: 'api_retry' });
                     continue;
                 }
                 // ★ 上下文超长降级：API 返回 context_length_exceeded（400）且本轮尚未产出任何内容 → 强制压缩后重试本轮。
@@ -381,6 +399,7 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                     inferenceMessages = withNudgeTail(message, nudgeMsg);
                     compactedThisRound = true;
                     contentBuf = ""; reasoningBuf = ""; toolCallsBuf.clear(); lastUsage = undefined;
+                    chatTrace?.end({ error: streamErr, note: 'context_downgrade' });
                     continue;
                 }
                 // ★ 视觉自学习降级（零配置多模态）：乐观直发图片 → 端点 400 不支持图片输入 →
@@ -405,8 +424,10 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                     yield { type: 'vision.downgraded', model: effModel };
                     console.warn(`⚠️ 模型 ${effModel} 不支持图片输入（API ${(streamErr as any)?.status ?? '?'}），已自动降级为文本占位并重试（能力已记住，后续消息直接按文本发送）`);
                     contentBuf = ""; reasoningBuf = ""; toolCallsBuf.clear(); lastUsage = undefined;
+                    chatTrace?.end({ error: streamErr, note: 'vision_downgrade' });
                     continue;
                 }
+                chatTrace?.end({ error: streamErr });
                 throw streamErr; // 重试耗尽 / 已有部分输出 / 非 idle/超长 错误 → 交外层 catch 优雅收尾
             }
         }
@@ -465,12 +486,25 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
             return { kind: 'aborted', partialText: '' };
         }
         const err = error instanceof Error ? error : new Error(String(error));
+        // ★ 连接级错误透传真实原因（2026-12-09 代理关闭实证）：openai v6 把 fetch 层失败包成
+        //   APIConnectionError（message 恒为 "Connection error."），根因（connect ECONNREFUSED 127.0.0.1:7897
+        //   这类）在 cause 链底（TypeError → ConnectError → os 错误，须走链取根）。不透传时 trace/stderr/
+        //   上屏 final 全是干巴巴的 "Connection error."，用户无从判断是代理/网络/DNS 哪层断了。
+        if (/^(Connection error\.|Request timed out\.)/.test(err.message)) {
+            let root: any = (error as any)?.cause;
+            for (let i = 0; i < 4 && root?.cause; i++) root = root.cause;   // 链深封顶防环
+            const rootMsg = root instanceof Error ? root.message : typeof root?.message === 'string' ? root.message : undefined;
+            if (rootMsg) err.message = `${err.message}（${rootMsg}）`;
+        }
         events({
             sessionId,
             eventType: 'llm.error',
             metadata: { depth, decisionSource: llmDecisionSource, ok: false, durationMs: performance.now() - startTime, attempt: round },
             payload: { input: msgText(message[message.length - 1].content), output: err.message },   // ★ 多模态：文本视图
         });
+        // ★ Sentry Agent Tracing（挑战赛集成，默认关闭）：推理失败上报 Sentry Issues（带轮次/会话上下文）；
+        //   重试耗尽后的最终失败才走到这里（重试中的中间失败不重复上报）。
+        captureAgentError(err, { stage: 'llm', round, sessionId, depth });
         console.error(`❌ 推理失败（round ${round}）：${err.message}`);
         return { kind: 'error', error: err };
     }
