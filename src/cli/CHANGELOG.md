@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.82
+
+模型响应流被中途截断的自愈修复（undici `terminated` 识别）：
+
+- **流读中断不再「一轮死」**：undici 在响应体传输中途被对端/中间代理掰断时抛裸 `TypeError: terminated`——既非 `APIConnectionError`（SDK 包装只覆盖连接建立阶段），message 也不在旧瞬态正则里，于是被判非瞬态、零重试、整轮终结。2026-12-14 生产实证（第 13 轮，请求 72 秒后上报 `terminated`，cause: `other side closed` / `UND_ERR_SOCKET`）：已完成工作全保住但任务无预警收尾，上屏只剩无信息的「（发生错误）」；同会话 12-09 已中过一次同款，属稳定复现缺口。现识别裸 `terminated`（精确匹配，不误吞 「terminated by user」类业务语义），走 1s→2s→4s 退避重试（预算与 429 共享）。
+- **cause 链深度补齐**：旧实现只读 `cause.code`，而 `other side closed` / `UND_ERR_SOCKET` 藏在 `cause.message` —— 已在名单却从未命中；现沿 cause 链（最多 5 层防环）取全部 message/code 一并匹配。
+- **终态可读化**：流中断单独文案——「模型响应流被中断：…… 恢复后回复"继续"即可接续」，trace/stderr 同样带 cause 根因。
+- 守门测试 3→8 例（正反例 + cut→ok 重试成功 + 预算封顶仍 error 且带根因），回归与类型检查全绿。
+
 ## 1.0.81
 
 工作区外写入审批制（对标 Claude Code additional directories）+ 临时产物落盘跟工作区盘 + 后台任务指示器 + 连接级错误自愈：

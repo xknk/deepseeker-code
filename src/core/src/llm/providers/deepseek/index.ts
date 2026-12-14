@@ -132,20 +132,42 @@ const isImageUnsupportedError = (e: any): boolean => {
  *   （message 恒为 "Connection error."，超时子类恒为 "Request timed out."），真实原因（ECONNREFUSED 等）
  *   藏在 cause 链里——两个旧正则都不命中 → 流式路径判非瞬态、不重试。实证场景：本机代理关闭瞬间，
  *   新会话亚 10ms Connection error 直接终结整轮（同窗长会话因已有连接不受影响）。SDK 非流式路径
- *   （maxRetries=4）对连接失败本就自动重试（client.js fetch reject 分支），流式路径 maxRetries=0
- *   单层归本分类器——补上即两层行为对齐。instanceof 之外保留 message 兜底（桩/回放 provider 无 SDK 类型）。
- */
-const TRANSIENT_NET_RE = /ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|socket hang up|fetch failed|network error|write EPIPE|other side closed/i;
-const isTransientError = (e: any): boolean => {
-    if (!e) return false;
-    const status = e.status ?? e.response?.status;
-    if (status === 429 || (status >= 500 && status <= 599)) return true;
-    if (e instanceof APIConnectionError) return true;   // 含子类 APIConnectionTimeoutError
-    const msg = typeof e.message === 'string' ? e.message : '';
-    if (/^Connection error\.$|^Request timed out\.$/i.test(msg)) return true;
-    const causeCode = typeof e?.cause?.code === 'string' ? e.cause.code : '';
-    return TRANSIENT_NET_RE.test(msg) || TRANSIENT_NET_RE.test(causeCode);
-};
+  *   （maxRetries=4）对连接失败本就自动重试（client.js fetch reject 分支），流式路径 maxRetries=0
+  *   单层归本分类器——补上即两层行为对齐。instanceof 之外保留 message 兜底（桩/回放 provider 无 SDK 类型）。
+  *
+  * ★ 流读中断补判（2026-12-14 生产实证，run eea88ee6 第 13 轮）：请求发出 72s 后 llm.error output 恰为
+  *   `terminated`——undici 在【响应体传输中途】被对端/中间代理掐断时抛裸 `TypeError: terminated`，
+  *   cause 才是真实原因（`other side closed` / code `UND_ERR_SOCKET`）。它既不是 APIConnectionError
+  *   （SDK 那层包装只覆盖连接建立阶段），message 也不在旧正则里 → 判非瞬态、不重试，整轮直接终结，
+  *   用户只看到无信息的「（发生错误）」。同会话 2026-12-09 已中过一次同款（第 6 轮 34s 时 terminated），
+  *   属稳定复现的判定缺口而非偶发。两处补齐：① 裸 `terminated` 精确判定；② 沿 cause 链取 message/code
+  *   一并匹配（旧实现只读 cause.code，`other side closed` 明明在名单里却因藏在 cause.message 而错过）。
+  *   用户中止自有 signal.aborted 门控（streamInference 内先 throw + !signal?.aborted 条件），不会误吞。
+  */
+ const TRANSIENT_NET_RE = /ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|socket hang up|fetch failed|network error|write EPIPE|other side closed|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_CLOSED/i;
+ /** 沿 cause 链收集 message / code 文本（最多 5 层，防环）：undici 把真实原因埋在 cause 里
+  *  （流中断外层是裸 `terminated`，下一层才是 `other side closed` / `UND_ERR_SOCKET`）。 */
+ const errorChainBlob = (e: any): string => {
+     const parts: string[] = [];
+     let cur: any = e;
+     for (let i = 0; i < 5 && cur; i++) {
+         if (typeof cur.message === 'string') parts.push(cur.message);
+         if (typeof cur.code === 'string') parts.push(cur.code);
+         cur = cur.cause;
+     }
+     return parts.join(' | ');
+ };
+ const isTransientError = (e: any): boolean => {
+     if (!e) return false;
+     const status = e.status ?? e.response?.status;
+     if (status === 429 || (status >= 500 && status <= 599)) return true;
+     if (e instanceof APIConnectionError) return true;   // 含子类 APIConnectionTimeoutError
+     const msg = typeof e.message === 'string' ? e.message : '';
+     if (/^Connection error\.$|^Request timed out\.$/i.test(msg)) return true;
+     // 流读中断：undici 的 TypeError message 恒为裸 terminated（精确匹配，避免吞掉「terminated by user」类业务错误）
+     if (/^terminated$/i.test(msg.trim())) return true;
+     return TRANSIENT_NET_RE.test(errorChainBlob(e));
+ };
 
 /**
  * 构造 DeepSeek wire assistant 消息：把推理 / 工具调用零件序列化成 DeepSeek 协议格式。

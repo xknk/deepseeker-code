@@ -1,3 +1,12 @@
+## 1.0.85
+
+**模型响应流被中途截断的自愈修复（undici `terminated` 识别）**：
+
+- **流读中断不再「一轮死」**：undici 在响应体传输中途被对端/中间代理掰断时抛裸 `TypeError: terminated`——它既不是 `APIConnectionError`（SDK 那层包装只覆盖连接建立阶段），message 也不在旧瞬态正则里，于是被判非瞬态、零重试、整轮直接终结。2026-12-14 生产实证（run eea88ee6，第 13 轮）：请求发出 72 秒后上报 `terminated`（cause: `other side closed` / `UND_ERR_SOCKET`），13 轮已完成的工作全保住但任务被无预警收尾，上屏只有一句无信息的「（发生错误）」；同会话 2026-12-09 已中过一次同款（第 6 轮 34 秒时），属稳定复现的判定缺口而非偶发。现在分类器补识别裸 `terminated`（精确匹配，不误吞「terminated by user」类业务语义），走与非流式路径对齐的 1s→2s→4s 应用层退避（预算与 429 共享、不放大账号级限流）。
+- **cause 链深度补齐**：旧实现只读 `cause.code`，而 `other side closed`／`UND_ERR_SOCKET` 恰好藏在 `cause.message` 里——已在名单却从未命中；现沿 cause 链（最多 5 层防环）取全部 message/code 一并匹配。
+- **终态可读化**：流中断的 final 文案单独成档——「（模型响应流被中断：terminated（other side closed）。多为网络/代理抖动，重试已自动用尽，恢复后回复"继续"即可接续。）」，trace / stderr 同样带 cause 根因，不再只有干巴巴一句「（发生错误）」。
+- 守门测试 3→8 例：裸 terminated 与 cause 链正例 / 「terminated by user」等反例不得误判 / 集成 cut→ok 重试后成功 / cut 耗尽仍 error 且 message 带根因；回归 stream-retry-budget / replay / empty-assistant-poison / audit-fixes 全绿，core 类型检查通过。
+
 ## 1.0.84
 
 **工作区外写入审批制（对标 Claude Code additional directories）+ 临时产物落盘跟工作区盘 + 后台任务指示器 + 连接级错误自愈**：

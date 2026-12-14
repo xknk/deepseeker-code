@@ -486,15 +486,17 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
             return { kind: 'aborted', partialText: '' };
         }
         const err = error instanceof Error ? error : new Error(String(error));
-        // ★ 连接级错误透传真实原因（2026-12-09 代理关闭实证）：openai v6 把 fetch 层失败包成
-        //   APIConnectionError（message 恒为 "Connection error."），根因（connect ECONNREFUSED 127.0.0.1:7897
-        //   这类）在 cause 链底（TypeError → ConnectError → os 错误，须走链取根）。不透传时 trace/stderr/
-        //   上屏 final 全是干巴巴的 "Connection error."，用户无从判断是代理/网络/DNS 哪层断了。
-        if (/^(Connection error\.|Request timed out\.)/.test(err.message)) {
+        // ★ 连接级 / 流中断错误透传真实原因（2026-12-09 代理关闭实证 + 2026-12-14 流中断实证）：
+        //   openai v6 把建立阶段的 fetch 失败包成 APIConnectionError（message 恒为 "Connection error."）；
+        //   响应体传输中途被掐断则抛裸 `TypeError: terminated`（undici，message 就是 "terminated"）。
+        //   两者的根因（connect ECONNREFUSED 127.0.0.1:7897 / other side closed）都在 cause 链底（须走链取根）。
+        //   不透传时 trace/stderr/上屏 final 全是干巴巴的 "Connection error." / "terminated"，用户无从判断
+        //   是代理/网络/DNS 哪层断了。rootMsg 与自身 message 相同时不重复拼接。
+        if (/^(Connection error\.|Request timed out\.|terminated)/i.test(err.message)) {
             let root: any = (error as any)?.cause;
             for (let i = 0; i < 4 && root?.cause; i++) root = root.cause;   // 链深封顶防环
             const rootMsg = root instanceof Error ? root.message : typeof root?.message === 'string' ? root.message : undefined;
-            if (rootMsg) err.message = `${err.message}（${rootMsg}）`;
+            if (rootMsg && rootMsg !== err.message) err.message = `${err.message}（${rootMsg}）`;
         }
         events({
             sessionId,

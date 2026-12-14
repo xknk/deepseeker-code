@@ -8,8 +8,11 @@
  *  2. 集成（真实分类器过 streamInference 重试门）：conn → ok 两 calls 完成，不再一轮死。
  *  3. 终态透传：cause 链根因（connect ECONNREFUSED 127.0.0.1:7897）拼进 err.message——trace /
  *     stderr / 上屏 final 可见真实断点，不再只有 "Connection error."。
+ *  4. 流读中断同档（2026-12-14 生产 eea88ee6 实证）：undici 在响应体传输中途被掐断抛裸 `terminated`
+ *     （cause: other side closed / UND_ERR_SOCKET）——旧分类器既非 APIConnectionError、message 也不在
+ *     正则里 → 判非瞬态整轮终结。现判瞬态重试 + 终态 message 带 cause 根因。
  *  沙盒：DEEPSEEKER_CODE_DATA_DIR 必须在 import core 之前设置 → 全动态 import（仓库惯例）。
- *  注：用例 3 走满 3 次重试预算（1s+2s+4s 退避），全文件 ~8s。
+ *  注：用例 3 与「流中断耗尽」用例均走满 3 次重试预算（1s+2s+4s 退避），全文件 ~9s。
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -27,6 +30,10 @@ const { APIConnectionError, APIConnectionTimeoutError, APIUserAbortError } = awa
 const { setActiveProvider, resetActiveProvider } = await import("@/llm/model.ts");
 
 const refusedCause = () => Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:7897"), { code: "ECONNREFUSED" });
+/** undici 流读中断的真实形态：外层裸 TypeError: terminated，原因在 cause（2026-12-14 trace 实据）。 */
+const terminatedErr = () => Object.assign(new TypeError("terminated"), {
+    cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }),
+});
 
 describe("连接级错误分类（deepseekProvider.isTransientError）", () => {
     it("SDK 包装类型判瞬态：APIConnectionError / Timeout 子类 / 空参默认 message", () => {
@@ -50,10 +57,17 @@ describe("连接级错误分类（deepseekProvider.isTransientError）", () => {
         assert.equal(deepseekProvider.isTransientError(new Error("some random failure")), false);
         assert.equal(deepseekProvider.isTransientError(undefined), false);
     });
+    it("流读中断判瞬态：undici 裸 terminated（含 cause 为 other side closed / UND_ERR_SOCKET）", () => {
+        assert.equal(deepseekProvider.isTransientError(new TypeError("terminated")), true);
+        assert.equal(deepseekProvider.isTransientError(terminatedErr()), true, "cause 链的 other side closed / UND_ERR_SOCKET 应命中");
+        // 只认裸 terminated：业务语义里的 terminated（如 "terminated by user"）不属网络抖动，不能当抖动反复重试
+        assert.equal(deepseekProvider.isTransientError(new Error("terminated by user")), false);
+        assert.equal(deepseekProvider.isTransientError(new Error("job terminated unexpectedly")), false);
+    });
 });
 
 // —— 集成：真实分类器过 streamInference 重试门（混合 provider：真分类器 + 桩 streamChat）——
-type Step = "conn" | "ok";
+type Step = "conn" | "cut" | "ok";
 
 const makeHybridProvider = (script: Step[]) => {
     let n = 0;
@@ -63,6 +77,7 @@ const makeHybridProvider = (script: Step[]) => {
             const step = script[n];
             n++;
             if (step === "conn") throw Object.assign(new Error("Connection error."), { cause: refusedCause() });
+            if (step === "cut") throw terminatedErr();
             yield { kind: "usage", usage: { prompt_tokens: 10, completion_tokens: 1 } };
         },
     };
@@ -105,5 +120,20 @@ describe("连接级错误过 streamInference 重试门", () => {
         assert.match(String(result.error?.message), /^Connection error\.（connect ECONNREFUSED 127\.0\.0\.1:7897）$/);
         const errEvent = captured.find((b) => b.eventType === "llm.error");
         assert.match(String(errEvent?.payload?.output), /ECONNREFUSED 127\.0\.0\.1:7897/, "trace payload 同样带根因");
+    });
+
+    it("cut → ok：流中断同样触发应用层重试后完成（改前第 1 call 即 error）", async () => {
+        const provider = makeHybridProvider(["cut", "ok"]);
+        const { result } = await driveInference(provider);
+        assert.equal(result.kind, "completed", "裸 terminated 应判瞬态并重试成功");
+    });
+
+    it("cut 耗尽 3 次重试 → error，message 带 cause 根因（other side closed）", { timeout: 30_000 }, async () => {
+        const provider = makeHybridProvider(["cut", "cut", "cut", "cut"]);
+        const { result, captured } = await driveInference(provider);
+        assert.equal(result.kind, "error", "预算封顶仍应 error（重试不放大预算）");
+        assert.equal(String(result.error?.message), "terminated（other side closed）");
+        const errEvent = captured.find((b) => b.eventType === "llm.error");
+        assert.match(String(errEvent?.payload?.output), /other side closed/, "trace payload 同样带根因");
     });
 });
