@@ -11,7 +11,9 @@
  *  4. 流读中断同档（2026-12-14 生产 eea88ee6 实证）：undici 在响应体传输中途被掐断抛裸 `terminated`
  *     （cause: other side closed / UND_ERR_SOCKET）——旧分类器既非 APIConnectionError、message 也不在
  *     正则里 → 判非瞬态整轮终结。现判瞬态重试 + 终态 message 带 cause 根因。
- *  沙盒：DEEPSEEKER_CODE_DATA_DIR 必须在 import core 之前设置 → 全动态 import（仓库惯例）。
+ *  5. 预算分流（2026-12-14 用户实证）：「本机网络层」（isConnectivityError）按累计等待 2 分钟封顶
+ *     （退避 1s→2s→4s→8s→15s…），「服务端 429/5xx」保持 3 次短预算——连接恢复靠人手切代理，
+ *     限流释放靠服务端，两者恢复机制不同。测试把累计预算调为 3s（DSC_CONNECT_RETRY_WAIT_MS）。
  *  注：用例 3 与「流中断耗尽」用例均走满 3 次重试预算（1s+2s+4s 退避），全文件 ~9s。
  */
 import { describe, it } from "node:test";
@@ -24,6 +26,8 @@ import path from "path";
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), "dsc-conn-retry-"));
 process.env.DEEPSEEKER_CODE_DATA_DIR = SANDBOX;
 process.env.WORKSPACE_ROOT = SANDBOX;
+// 连接类错误现在是「累计等待 2 分钟」预算：测试调小到 3s，避免真等（真实默认值另设一例断言）
+process.env.DSC_CONNECT_RETRY_WAIT_MS = "3000";
 
 const { deepseekProvider } = await import("@/llm/providers/deepseek/index.ts");
 const { APIConnectionError, APIConnectionTimeoutError, APIUserAbortError } = await import("openai");
@@ -63,6 +67,20 @@ describe("连接级错误分类（deepseekProvider.isTransientError）", () => {
         // 只认裸 terminated：业务语义里的 terminated（如 "terminated by user"）不属网络抖动，不能当抖动反复重试
         assert.equal(deepseekProvider.isTransientError(new Error("terminated by user")), false);
         assert.equal(deepseekProvider.isTransientError(new Error("job terminated unexpectedly")), false);
+    });
+    it("连接类分流：本机网络层算，429/5xx 不算（后者走短预算）", () => {
+        // 本机网络/代理层 → 长预算（连接恢复靠人手）
+        assert.equal(deepseekProvider.isConnectivityError(new APIConnectionError({ cause: refusedCause() })), true);
+        assert.equal(deepseekProvider.isConnectivityError(new TypeError("terminated")), true);
+        assert.equal(deepseekProvider.isConnectivityError(Object.assign(new Error("Connection error."), { cause: refusedCause() })), true);
+        // 服务端可达（回了状态码）→ 不属连接类，保持 3 次短预算
+        assert.equal(deepseekProvider.isConnectivityError(Object.assign(new Error("429"), { status: 429 })), false);
+        assert.equal(deepseekProvider.isConnectivityError(Object.assign(new Error("503"), { status: 503 })), false);
+        assert.equal(deepseekProvider.isConnectivityError(undefined), false);
+        // 不变式：连接类 ⊆ 瞬时类
+        for (const e of [new TypeError("terminated"), new APIConnectionError({}), Object.assign(new Error("Connection error."), { cause: refusedCause() })]) {
+            assert.equal(deepseekProvider.isTransientError(e), true, "连接类必须同时是瞬时类");
+        }
     });
 });
 
@@ -113,7 +131,7 @@ describe("连接级错误过 streamInference 重试门", () => {
         assert.equal(result.assistantMessage?.role, "assistant");
     });
 
-    it("conn 耗尽 3 次重试 → error，且 message 带 cause 链根因（上屏/trace 可见真实断点）", { timeout: 30_000 }, async () => {
+    it("conn 耗尽累计等待预算 → error，且 message 带 cause 链根因（上屏/trace 可见真实断点）", { timeout: 30_000 }, async () => {
         const provider = makeHybridProvider(["conn", "conn", "conn", "conn"]);
         const { result, captured } = await driveInference(provider);
         assert.equal(result.kind, "error", "预算封顶仍应 error（重试不放大预算）");
@@ -128,7 +146,7 @@ describe("连接级错误过 streamInference 重试门", () => {
         assert.equal(result.kind, "completed", "裸 terminated 应判瞬态并重试成功");
     });
 
-    it("cut 耗尽 3 次重试 → error，message 带 cause 根因（other side closed）", { timeout: 30_000 }, async () => {
+    it("cut 耗尽累计等待预算 → error，message 带 cause 根因（other side closed）", { timeout: 30_000 }, async () => {
         const provider = makeHybridProvider(["cut", "cut", "cut", "cut"]);
         const { result, captured } = await driveInference(provider);
         assert.equal(result.kind, "error", "预算封顶仍应 error（重试不放大预算）");

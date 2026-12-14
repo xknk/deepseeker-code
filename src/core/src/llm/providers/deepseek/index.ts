@@ -168,6 +168,21 @@ const isImageUnsupportedError = (e: any): boolean => {
      if (/^terminated$/i.test(msg.trim())) return true;
      return TRANSIENT_NET_RE.test(errorChainBlob(e));
  };
+ /** 连接不可达（本机网络/代理层）与「服务端可达但限流/故障」分流（2026-12-14 用户实测）：
+ *  人工开关本机代理时端口瞬间关闭，请求 11~18ms 即失败（ECONNREFUSED / terminated）；链路恢复靠人手
+ *  （点托盘→代理软件重启→生效，十几秒到一分钟）——streamInference 据此给独立的长时间预算，
+ *  而 429/5xx 仍走短次数预算（账号级限流等不起，快速失败比长等有用）。
+ *  429/5xx 明确排除：服务端既然回了状态码，说明连接本身是通的，不属「等网络恢复」场景。
+ *  语义上 ⊆ isTransientError（凡本函数认的，后者必认）。 */
+ const isConnectivityError = (e: any): boolean => {
+ if (!e) return false;
+ const status = e.status ?? e.response?.status;
+ if (status === 429 || (status >= 500 && status <= 599)) return false;
+ if (e instanceof APIConnectionError) return true;   // 含子类 APIConnectionTimeoutError
+ const msg = typeof e.message === 'string' ? e.message : '';
+ if (/^Connection error\.$|^Request timed out\.$|^terminated$/i.test(msg.trim())) return true;
+ return TRANSIENT_NET_RE.test(errorChainBlob(e));
+ };
 
 /**
  * 构造 DeepSeek wire assistant 消息：把推理 / 工具调用零件序列化成 DeepSeek 协议格式。
@@ -194,5 +209,6 @@ export const deepseekProvider: LLMProvider = {
     buildAssistantMessage,
     isContextLengthError,
     isTransientError,
+    isConnectivityError,
     isImageUnsupportedError,
 };

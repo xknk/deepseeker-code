@@ -77,5 +77,7 @@ export const isContextLengthError: typeof deepseekProvider.isContextLengthError 
     activeProvider.isContextLengthError(e);
 export const isTransientApiError: typeof deepseekProvider.isTransientError = (e) =>
     activeProvider.isTransientError(e);
+export const isConnectivityApiError: typeof deepseekProvider.isConnectivityError = (e) =>
+    activeProvider.isConnectivityError(e);
 export const isImageUnsupportedError: typeof deepseekProvider.isImageUnsupportedError = (e) =>
     activeProvider.isImageUnsupportedError(e);

@@ -34,7 +34,7 @@ const WHITELIST: Record<string, number> = {
     "src/core/src/agent/truncate.ts": 40,
     "src/core/src/agent/systemPrompt.ts": 8,
     "src/core/src/agent/agentNudges.ts": 13,
-    "src/core/src/agent/streamInference.ts": 9,
+    "src/core/src/agent/streamInference.ts": 11,   // 9→11（2026-12-14 连接类重试分流）：新增 1 处连接类退避日志（累计等待 x/120s）+ attemptLabel 变量从 console.warn 行拆出，均为 console.warn 终端日志（非上屏文本，与同行既有 9 处同性质）
     "src/core/src/serve/chatProcessing.ts": 8,
     "src/core/src/serve/createServer.ts": 1,   // 残留 1 行=行尾注释里的引号文本（非字符串字面量）
     "src/core/src/serve/auth.ts": 0,

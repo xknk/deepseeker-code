@@ -35,7 +35,7 @@ import { AssistantParts, LLMProvider, ProviderStreamChunk, ProviderStreamOpts, P
 // ============ 剧本类型 ============
 
 /** 故障类型：对准 streamInference 重试通道 + 致命档（见文件头注释）。 */
-export type ReplayFaultType = 'idle' | 'transient' | 'context_length' | 'image_unsupported' | 'fatal';
+export type ReplayFaultType = 'idle' | 'transient' | 'connectivity' | 'context_length' | 'image_unsupported' | 'fatal';
 
 /** 单 turn 内的故障注入。times=消耗预算（默认 1，即首次重入干净）；afterChars=先吐多少正文字符再抛。 */
 export interface ReplayFault {
@@ -110,11 +110,13 @@ export const createReplayProvider = (script: ReplayScript): ReplayProviderHandle
             ?? (fault.type === 'idle' ? 'stream_idle_timeout'
                 : fault.type === 'context_length' ? 'context_length_exceeded（回放注入）'
                 : fault.type === 'transient' ? 'HTTP 429 rate limit（回放注入）'
+                : fault.type === 'connectivity' ? 'Connection error.（回放注入）'
                 : fault.type === 'image_unsupported' ? 'This model does not support image（回放注入）'
                 : '回放致命错误（fatal）');
         const e: any = new Error(msg);
         e.replayFault = fault.type;
         if (fault.type === 'transient') e.status = 429;
+        if (fault.type === 'connectivity') e.cause = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:7897'), { code: 'ECONNREFUSED' });
         if (fault.type === 'image_unsupported') e.status = 400;
         return e;
     };
@@ -189,6 +191,9 @@ export const createReplayProvider = (script: ReplayScript): ReplayProviderHandle
         // 自识别回放注入的故障（streamInference 经 activeProvider 调用这些分类器驱动重试通道）
         isContextLengthError: (e: any) => e?.replayFault === 'context_length',
         isTransientError: (e: any) => e?.replayFault === 'transient',
+        // 回放剧本的 transient 故障在剧本里不区分网络层/服务端层，统一按连接类处理不会卡回放
+        // （连接类预算更宽，永不比服务端类严），保持剧本重试次数可预测。
+        isConnectivityError: (e: any) => e?.replayFault === 'connectivity',
         isImageUnsupportedError: (e: any) => e?.replayFault === 'image_unsupported',
         get calls() { return calls; },
         get cursor() { return cursor; },
