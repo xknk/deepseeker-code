@@ -1,8 +1,14 @@
+## 1.0.85
+
+**LLM 请求绕开 VSCode 全局代理注入——切代理不再挂 agent（根治）**：
+
+- **环境代理不再接管 LLM 请求**：VSCode 启动时会把扩展宿主进程的 undici 全局 dispatcher 换成 @vscode/proxy-agent 包装的 ProxyAgent（跟随 Windows 系统代理，堆栈见 microsoft/vscode#276454）。本 agent 的 LLM 请求正跑在该进程里，于是隐式走系统代理端口；代理一关端口即刻不可达，请求 11~18ms 就 ECONNREFUSED（比 DNS 失败 80ms 还快，包根本没出本机），长任务整轮死掉——这也是 Claude Code 不受影响的原因（它不依赖该全局 dispatcher）。现 OpenAI client 显式带自有 dispatcher（`EnvHttpProxyAgent`）调 undici fetch，绕开那次全局替换；显式设 `HTTP_PROXY`/`HTTPS_PROXY` 时仍走代理，不设则直连（国内直连 api.deepseek.com 实测 0.2~0.4s）。实测验证：全局 dispatcher 指向死代理时，自有 dispatcher 仍能直连成功。
+- **测试注入点**：新增 `__setLlmFetchForTest`——SDK 只认构造时传入的 fetch，硬编 undici 后仓库普遍用的「先换 globalThis.fetch 再 import」式桩会失效（曾致三组用例真外呼并隔着重试预算硬等，全量测试从 75s 涋到撞超时）。生产走自有 dispatcher，测试仍可接管出站请求。
+- 守门测试：本地 server + 死端口 ProxyAgent 精确复现「全局被代理、自有 dispatcher 直连」；core 全量 1383 例通过（76s），类型检查通过。
+
 ## 1.0.84
 
-**工作区外写入审批制（对标 Claude Code additional directories）+ 临时产物落盘跟工作区盘 + 后台任务指示器 + 连接级错误自愈（含流中断 terminated 识别与连接类长预算）+ LLM 请求绕开 VSCode 全局代理注入**：
-
-- **切代理不再挂 agent（根治）**：VSCode 启动时会把扩展宿主进程的 undici 全局 dispatcher 换成 @vscode/proxy-agent 包装的 ProxyAgent（跟随 Windows 系统代理，堆栈见 microsoft/vscode#276454）。本 agent 的 LLM 请求正跑在该进程里，于是隐式走系统代理端口；代理一关端口即刻不可达，请求 11~18ms 就 ECONNREFUSED（比 DNS 失败 80ms 还快，包根本没出本机），长任务整轮死掉。现 OpenAI client 显式带自有 dispatcher（`EnvHttpProxyAgent`）调 undici fetch，绕开那次全局替换；显式设 `HTTP_PROXY`/`HTTPS_PROXY` 时仍走代理。实测：全局 dispatcher 指向死代理时自有 dispatcher 仍能直连成功。
+**工作区外写入审批制（对标 Claude Code additional directories）+ 临时产物落盘跟工作区盘 + 后台任务指示器 + 连接级错误自愈（含流中断 terminated 识别与连接类长预算）**：
 
 - **围栏外写入从「批准也写不进」升级为「批准即放行 + 目录级记忆」**：写工具目标落在全部围栏根（多根 ∪ worktree ∪ scratch ∪ 已批准根）之外时转一次人工审批，说明列明目标路径与记忆语义；批准后路径/目录真正并入围栏、execute 落盘——旧版是死胡同（分类器转人工、用户点了允许、执行仍被 SECURITY ALERT 硬拦）。记忆三档：仅此一次=精确路径；本会话不再询问=目录（会话内免审）；总是允许=目录持久写入项目 settings.json 的 `permissions.extraRoots`（重启仍生效；恶意仓库在自己 settings.json 里加根会被信任闸门挡掉）。挂机 batch 对围栏外写入与 provenance 同口径直接拒并留痕。
 - **临时产物（scratch）落点跟随工作区所在盘**：默认 `<工作区父目录>\.deepseeker-scratch`——不再固定 C 盘 Temp（对主盘占用过大），D 盘干活产物落 D 盘、在项目外不污染 git status、永不在盘根；可用全局 settings.json `scratchRoot` 键或 `DEEPSEEKER_SCRATCH_ROOT` 环境变量覆盖。
