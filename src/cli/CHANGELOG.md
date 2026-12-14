@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.84
+
+LLM 请求绕开 VSCode 全局代理注入——切代理不再挂 agent（根治）：
+
+- **环境代理不再接管 LLM 请求**：VSCode 启动时会把扩展宿主进程的 undici 全局 dispatcher 换成 @vscode/proxy-agent 包装的 ProxyAgent（跟随 Windows 系统代理，堆栈见 microsoft/vscode#276454）。CLI 与扩展共用同一份 core，此前 LLM 请求随之隐式走系统代理端口；代理一关端口即刻不可达，请求 11~18ms 就 ECONNREFUSED（比 DNS 失败 80ms 还快，包根本没出本机），长任务整轮死掉。现 OpenAI client 显式带自有 dispatcher（`EnvHttpProxyAgent`）调 undici fetch，绕开那次全局替换。实测：全局 dispatcher 指向死代理时，自有 dispatcher 仍能直连成功。
+- **保留显式代理意图**：设了 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量仍走代理，不设则直连（国内直连 api.deepseek.com 实测 0.2~0.4s）。
+- 新增 `__setLlmFetchForTest` 注入点：SDK 只认构造时传入的 fetch，硬编 undici 后仓库普遍用的「先换 globalThis.fetch 再 import」式测试桩会失效（曾致三组用例真外呼并隔着重试预算硬等）；生产走自有 dispatcher，测试仍可接管出站请求。
+- 守门测试：本地 server + 死端口 ProxyAgent 精确复现「全局被代理、自有 dispatcher 直连」；core 全量 1383 例通过（76s），类型检查通过。
+
 ## 1.0.83
 
 连接类错误独享「累计等待 2 分钟」预算（切代理不再挂 agent）：
