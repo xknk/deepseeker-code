@@ -1,16 +1,6 @@
-## 1.0.85
-
-**模型响应流被中途截断的自愈修复（undici `terminated` 识别）+ 连接类错误长预算（切代理不再挂 agent）**：
-
-- **流读中断不再「一轮死」**：undici 在响应体传输中途被对端/中间代理掰断时抛裸 `TypeError: terminated`——它既不是 `APIConnectionError`（SDK 那层包装只覆盖连接建立阶段），message 也不在旧瞬态正则里，于是被判非瞬态、零重试、整轮直接终结。2026-12-14 生产实证（run eea88ee6，第 13 轮）：请求发出 72 秒后上报 `terminated`（cause: `other side closed` / `UND_ERR_SOCKET`），13 轮已完成的工作全保住但任务被无预警收尾，上屏只有一句无信息的「（发生错误）」；同会话 2026-12-09 已中过一次同款（第 6 轮 34 秒时），属稳定复现的判定缺口而非偶发。现在分类器补识别裸 `terminated`（精确匹配，不误吞「terminated by user」类业务语义），走与非流式路径对齐的 1s→2s→4s 应用层退避（预算与 429 共享、不放大账号级限流）。
-- **cause 链深度补齐**：旧实现只读 `cause.code`，而 `other side closed`／`UND_ERR_SOCKET` 恰好藏在 `cause.message` 里——已在名单却从未命中；现沿 cause 链（最多 5 层防环）取全部 message/code 一并匹配。
-- **终态可读化**：流中断的 final 文案单独成档——「（模型响应流被中断：terminated（other side closed）。多为网络/代理抖动，重试已自动用尽，恢复后回复"继续"即可接续。）」，trace / stderr 同样带 cause 根因，不再只有干巴巴一句「（发生错误）」。
-- **连接类错误改为「累计等待 2 分钟」预算，429/5xx 仍用短预算**：两类恢复机制不同——限流靠服务端释放（快失败比长等有用，保持 1s→2s→4s 三次），而本机网络/代理抖动靠人手切开关（点托盘→代理退出→链路重建，实测十几秒到一分钟）。旧口径只有一个 7 秒短预算，人工关/开代理必然耗尽 → 整轮以「发生错误」死亡（2026-12-14 实测：请求 11~18ms 即失败、零重试；且经实测确认 agent 本身就是直连 api.deepseek.com、不经本机代理端口，失败源于代理软件退出瞬间的网络栈抖动）。现按 `isConnectivityError` 分流：连接类退避 1s→2s→4s→8s→15s（封顶）→ 稳定 15s 一轮，累计封顶 2 分钟（环境变量 `DSC_CONNECT_RETRY_WAIT_MS` 可覆盖）；服务端类保持原三次。
-- 守门测试 3→8 例（裸 terminated 与 cause 链正例 / 「terminated by user」等反例不得误判 / 集成 cut→ok 重试后成功 / cut 耗尽仍 error 且 message 带根因）+ 连接类分流断言（429 不算连接类、连接类 ⊆ 瞬时类不变式）；回归 stream-retry-budget / replay / empty-assistant-poison / audit-fixes 全绿，core 全量 1380 例通过，类型检查通过。
-
 ## 1.0.84
 
-**工作区外写入审批制（对标 Claude Code additional directories）+ 临时产物落盘跟工作区盘 + 后台任务指示器 + 连接级错误自愈**：
+**工作区外写入审批制（对标 Claude Code additional directories）+ 临时产物落盘跟工作区盘 + 后台任务指示器 + 连接级错误自愈（含流中断 terminated 识别与连接类长预算）**：
 
 - **围栏外写入从「批准也写不进」升级为「批准即放行 + 目录级记忆」**：写工具目标落在全部围栏根（多根 ∪ worktree ∪ scratch ∪ 已批准根）之外时转一次人工审批，说明列明目标路径与记忆语义；批准后路径/目录真正并入围栏、execute 落盘——旧版是死胡同（分类器转人工、用户点了允许、执行仍被 SECURITY ALERT 硬拦）。记忆三档：仅此一次=精确路径；本会话不再询问=目录（会话内免审）；总是允许=目录持久写入项目 settings.json 的 `permissions.extraRoots`（重启仍生效；恶意仓库在自己 settings.json 里加根会被信任闸门挡掉）。挂机 batch 对围栏外写入与 provenance 同口径直接拒并留痕。
 - **临时产物（scratch）落点跟随工作区所在盘**：默认 `<工作区父目录>\.deepseeker-scratch`——不再固定 C 盘 Temp（对主盘占用过大），D 盘干活产物落 D 盘、在项目外不污染 git status、永不在盘根；可用全局 settings.json `scratchRoot` 键或 `DEEPSEEKER_SCRATCH_ROOT` 环境变量覆盖。
@@ -20,6 +10,11 @@
 - **流式连接错误重试**：openai SDK v6 把一切 fetch 层失败包成 APIConnectionError（message 恒为 "Connection error."），旧瞬态分类正则（ECONNRESET/ECONNREFUSED…）不命中 → 流式路径判非瞬态、零重试——2026-12-09 生产实证：关闭本机代理（Clash Verge）瞬间，新建会话亚 10ms「Connection error.」直接终结整轮，同窗长会话因已建立连接无感。现在分类器补识别 SDK 包装类型（instanceof + message/cause.code 兜底），流式恢复 1s→2s→4s 应用层退避，与非流式路径（SDK 内建 4 次）行为对齐；约 7 秒内的网络抖动自愈，重试预算与 429 共享、不放大账号级限流。
 - **断点根因透传**：cause 链根因（如 `connect ECONNREFUSED 127.0.0.1:7897`——代理已关的本机地址）拼进错误消息，trace / stderr / 上屏 final 全链可见；上屏 final 从无信息的「（发生错误）」升级为带根因与恢复指引（检查本机代理/网络，恢复后回复"继续"接续）。LLM 请求本身从不走本机代理（直连 api.deepseek.com），受影响纯因关代理动作打断全机路由。
 - 连接自愈守门测试 ×5：分类器正反例（SDK 包装类型 / message 兜底 / cause.code 兜底 / 400 与用户中止不误判）+ 重试门集成（conn→ok 两 call 完成、预算封顶仍 error 且 message 带根因）。
+- **流读中断不再「一轮死」（undici `terminated`）**：undici 在响应体传输中途被对端/中间代理掐断时抛裸 `TypeError: terminated`——它既不是 `APIConnectionError`（SDK 那层包装只覆盖连接建立阶段），message 也不在旧瞬态正则里，于是被判非瞬态、零重试、整轮直接终结。2026-12-14 生产实证（run eea88ee6，第 13 轮）：请求发出 72 秒后上报 `terminated`（cause: `other side closed` / `UND_ERR_SOCKET`），已完成的工作全保住但任务被无预警收尾，上屏只有一句无信息的「（发生错误）」；同会话 2026-12-09 已中过一次同款（第 6 轮 34 秒时），属稳定复现的判定缺口而非偶发。现分类器补识别裸 `terminated`（精确匹配，不误吞「terminated by user」类业务语义）。
+- **cause 链深度补齐**：旧实现只读 `cause.code`，而 `other side closed`／`UND_ERR_SOCKET` 恰好藏在 `cause.message` 里——已在名单却从未命中；现沿 cause 链（最多 5 层防环）取全部 message/code 一并匹配。
+- **连接类错误独享「累计等待 2 分钟」预算（429/5xx 仍用短预算）**：两类恢复机制不同——限流靠服务端释放（快失败比长等有用，保持 1s→2s→4s 三次），而本机网络/代理抖动靠人手切开关（点托盘→代理退出→链路重建，实测十几秒到一分钟）。旧口径只有一个共用的 7 秒短预算，人工关/开代理必然耗尽 → 整轮以「发生错误」死亡（2026-12-14 实测：请求 11~18ms 即失败、零重试）。现按 `isConnectivityError` 分流：连接类退避 1s→2s→4s→8s→15s（封顶）→ 稳定 15s 一轮，累计封顶 2 分钟（环境变量 `DSC_CONNECT_RETRY_WAIT_MS` 可覆盖）；服务端类（429/5xx）保持原三次。不变式：连接类 ⊆ 瞬时类（429/5xx 明确排除——服务端回了状态码说明链路是通的）。
+- **流中断终态可读化**：final 文案单独成档——「（模型响应流被中断：terminated（other side closed）。多为网络/代理抖动，重试已自动用尽，恢复后回复"继续"即可接续。）」，trace / stderr 同样带 cause 根因。
+- 守门测试 3→8 例（裸 terminated 与 cause 链正例 / 「terminated by user」等反例不得误判 / 集成 cut→ok 重试后成功 / cut 耗尽仍 error 且 message 带根因）+ 连接类分流断言；回归 stream-retry-budget / replay / empty-assistant-poison / audit-fixes 全绿，core 全量 1380 例通过，类型检查通过。
 
 ## 1.0.83
 
