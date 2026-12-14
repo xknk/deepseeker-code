@@ -41,6 +41,10 @@ globalThis.fetch = (async (_url: any, init: any): Promise<Response> => {
         status: 200, headers: { "content-type": "application/json" },
     });
 }) as unknown as typeof globalThis.fetch;
+// ★ 2026-12-14：client 改用自带 dispatcher 的 undici fetch（绕开 VSCode 全局代理注入），
+//   SDK 不再直接读 globalThis.fetch —— 桩必须同步注入 client，否则请求真的外呼。
+const { __setLlmFetchForTest: __stripStub } = await import("@/llm/providers/deepseek/client.ts");
+__stripStub(globalThis.fetch);
 
 const { stripHistoricalReasoning } = await import("@/llm/providers/deepseek/stream.ts");
 const { streamChat } = await import("@/llm/providers/deepseek/stream.ts");

@@ -40,6 +40,9 @@ const makeStubProvider = (script: Step[]): { provider: any; calls: () => number 
             yield { kind: "usage", usage: { prompt_tokens: 10, completion_tokens: 1 } };
         },
         isTransientError: (e: any) => e?.status === 429,
+        // 连接类分流（2026-12-14）：本文件只测 429 限流与 stall，不属于连接类——显式返回 false
+        // 让用例继续覆盖「服务端类 3 次短预算」这条路径。
+        isConnectivityError: (_e: any) => false,
         isContextLengthError: (_e: any) => false,
         isImageUnsupportedError: (_e: any) => false,
         buildAssistantMessage: ({ content, toolCalls }: any) =>

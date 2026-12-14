@@ -78,6 +78,10 @@ export interface LLMProvider {
     isContextLengthError: (e: any) => boolean;
     /** 识别「瞬时」错误（429/5xx/网络复位）→ 原请求重试。 */
     isTransientError: (e: any) => boolean;
+    /** 识别「连接不可达」错误（本机网络/代理层：ECONNREFUSED / terminated / Connection error.）→
+     *  与 429/5xx 分流：连接恢复靠人手（切代理十几秒到一分钟），故 streamInference 给它独立的
+     *  「累计等待时长」长预算（默认 2 分钟），服务端限流仍走短次数预算。语义上 ⊆ isTransientError。 */
+    isConnectivityError: (e: any) => boolean;
     /** 识别「模型不支持图片输入」错误（乐观直发的降级信号）→ 记能力 + 折叠为文本占位重试一次。 */
     isImageUnsupportedError: (e: any) => boolean;
 }

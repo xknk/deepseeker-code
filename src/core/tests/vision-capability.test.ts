@@ -117,6 +117,10 @@ globalThis.fetch = (async (input: any, init?: any): Promise<Response> => {
     if (!next) throw new Error("fetch 桩队列耗尽（出站请求多于预期——检查降级重试是否叠加）");
     return next;
 }) as unknown as typeof globalThis.fetch;
+// ★ 2026-12-14：client 改用自带 dispatcher 的 undici fetch（绕开 VSCode 全局代理注入），
+//   SDK 不再直接读 globalThis.fetch —— 桩必须同步注入 client，否则请求真的外呼。
+const { __setLlmFetchForTest: __visionStub } = await import("@/llm/providers/deepseek/client.ts");
+__visionStub(globalThis.fetch);
 
 /** 400「模型不支持图片」响应（DeepSeek 官方错误签名）。 */
 const imageUnsupportedResponse = (): Response =>

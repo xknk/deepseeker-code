@@ -102,6 +102,19 @@ export const buildPrefixFingerprint = (message: Msg[], cleanedToolSchemas: any[]
 const RETRY_BACKOFF_CAP_MS = 30_000;
 
 /**
+ * 连接类错误（本机网络/代理层）的【累计等待】预算（ms），默认 2 分钟。
+ * ★ 与 429/5xx 分流的根据是恢复机制不同：限流靠服务端释放（快失败比长等有用），本机抖动靠人手切
+ *   开关（点托盘→代理退出→链路重建，实测十几秒到一分钟）。旧口径只有一个 7 秒短预算，人工切代理
+ *   必然耗尽 → 整轮以「发生错误」死亡（2026-12-14 用户实测：11~18ms 即失败，零重试）。
+ * ★ 环境变量 DSC_CONNECT_RETRY_WAIT_MS 可覆盖（测试把它调小以免真等；用户想调长/关掉也无需改代码）。
+ *   模块级求值：策略常量不必每轮重算。
+ */
+export const MAX_CONNECT_WAIT_MS = (() => {
+    const n = Number(process.env.DSC_CONNECT_RETRY_WAIT_MS);
+    return Number.isFinite(n) && n >= 0 ? n : 120_000;
+})();
+
+/**
  * 从 API 错误中提取 Retry-After 头（毫秒）。SDK 的 APIError.headers 可能是 Headers 实例或普通对象，
  * 头名可能是 `retry-after`（HTTP 日期或秒数）或 `retry-after-ms`（毫秒，OpenAI 系扩展）。
  * 解析不了（缺失 / HTTP 日期形式 / 非数字）→ 返回 null，调用方回落固定指数退避。导出供测试。
@@ -239,7 +252,12 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
         //   避免一次长任务被偶发限流永久中断。★ 流式请求已关 SDK 内建重试（stream.ts maxRetries: 0，
         //   单层化防 15 次放大），本层是唯一重试通道，预算 2→3（1+3=4 次尝试，对齐原 SDK 侧 5 次的量级）。
         const MAX_API_RETRIES = 3;
+        // ★ 连接类错误独享「累计等待时长」预算（2026-12-14 用户实证，切本机代理必挂 agent）：见模块级
+        //   MAX_CONNECT_WAIT_MS 注释。此处只留预算声明，退避阶梯在下方重试分支。
+        const CONNECT_BACKOFF_CAP_MS = 15_000;   // 连接类单次退避封顶（末段稳定 15s 一轮）
         let apiRetries = 0;
+        let connectWaitedMs = 0;
+        let connectAttempts = 0;   // 连接类重试阶梯计数（退避 1s→2s→4s→8s→15s→15s…）
         // ★ C 批（§3）重试计数解耦：idle 重试原共用外层 for 的 streamAttempt——API 重试 continue 也使其
         //   +1，「先限流再卡流」的组合下 idle 预算被挤占（吃两次 429 后 stall 直接 error，与上方注释承诺
         //   相反）。改为独立计数，形态与 apiRetries 对齐（不新增抽象）；控制流/退避/text.reset/清缓冲不变。
@@ -340,17 +358,37 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                 //   中止 → sleep reject → 冒泡至外层 catch 的 signal.aborted 分支优雅收尾（partial 文本落盘 + final）。
                 //   ★ Retry-After 感知：服务器明确给出等待时长（retry-after / retry-after-ms）时以其为准
                 //   （DS 限流是账号级的，盲目短退避只会连续撞墙）；未给则指数退避 1s→2s→4s；统一 30s 封顶。
-                if (activeProvider.isTransientError(streamErr) && apiRetries < MAX_API_RETRIES && !signal?.aborted) {
-                    apiRetries++;
+                //   ★ 两类预算分流（见 MAX_CONNECT_WAIT_MS 注释）：连接类按累计等待 2 分钟封顶、
+                //   退避 1s→2s→4s→8s→15s→15s…（末段稳定 15s）；服务端类保持 3 次短预算。
+                // ★ 可选调用：provider 接口新增 isConnectivityError（2026-12-14），第三方/测试桩/旧实现可能
+                //   未实现——缺失时视为「非连接类」回落短预算，不得因此炸掉推理（桩漏实现曾致 3 个回归用例
+                //   全挂于 TypeError）。
+                const isConnect = activeProvider.isConnectivityError?.(streamErr) ?? false;
+                const withinBudget = isConnect ? connectWaitedMs < MAX_CONNECT_WAIT_MS : apiRetries < MAX_API_RETRIES;
+                if (activeProvider.isTransientError(streamErr) && withinBudget && !signal?.aborted) {
                     const retryAfterMs = extractRetryAfterMs(streamErr);
-                    const backoffMs = Math.min(
-                        Math.max(1000 * Math.pow(2, apiRetries - 1), retryAfterMs ?? 0),
-                        RETRY_BACKOFF_CAP_MS,
-                    );
+                    let backoffMs: number;
+                    let attemptLabel: string;
+                    if (isConnect) {
+                        // 连接类：退避 1s→2s→4s→8s→15s（封顶）→ 之后稳定 15s，且不超出剩余预算
+                        const step = Math.min(1000 * Math.pow(2, Math.min(connectAttempts, 4)), CONNECT_BACKOFF_CAP_MS);
+                        const remainMs = MAX_CONNECT_WAIT_MS - connectWaitedMs;
+                        backoffMs = Math.max(200, Math.min(Math.max(step, retryAfterMs ?? 0), remainMs));
+                        connectAttempts++;
+                        connectWaitedMs += backoffMs;
+                        attemptLabel = `第 ${connectAttempts} 次重试，累计等待 ${(connectWaitedMs / 1000).toFixed(0)}/${(MAX_CONNECT_WAIT_MS / 1000).toFixed(0)}s`;
+                    } else {
+                        apiRetries++;
+                        backoffMs = Math.min(
+                            Math.max(1000 * Math.pow(2, apiRetries - 1), retryAfterMs ?? 0),
+                            RETRY_BACKOFF_CAP_MS,
+                        );
+                        attemptLabel = `第 ${apiRetries}/${MAX_API_RETRIES} 次重试`;
+                    }
                     if (!noOutputYet) yield { type: 'text.reset' };
                     const statusHint = (streamErr as any)?.status ? `${(streamErr as any).status} ` : '';
                     const raHint = retryAfterMs != null ? `，遵 Retry-After=${retryAfterMs}ms` : '';
-                    console.warn(`⚠️ API 瞬时错误（${statusHint}${streamErr instanceof Error ? streamErr.message : String(streamErr)}），${backoffMs}ms 后第 ${apiRetries}/${MAX_API_RETRIES} 次重试${raHint}...`);
+                    console.warn(`⚠️ API 瞬时错误（${statusHint}${streamErr instanceof Error ? streamErr.message : String(streamErr)}），${backoffMs}ms 后${attemptLabel}${raHint}...`);
                     await new Promise<void>((resolve, reject) => {
                         const onAbort = () => { clearTimeout(t); reject(new Error('aborted')); };
                         const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, backoffMs);
@@ -486,15 +524,17 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
             return { kind: 'aborted', partialText: '' };
         }
         const err = error instanceof Error ? error : new Error(String(error));
-        // ★ 连接级错误透传真实原因（2026-12-09 代理关闭实证）：openai v6 把 fetch 层失败包成
-        //   APIConnectionError（message 恒为 "Connection error."），根因（connect ECONNREFUSED 127.0.0.1:7897
-        //   这类）在 cause 链底（TypeError → ConnectError → os 错误，须走链取根）。不透传时 trace/stderr/
-        //   上屏 final 全是干巴巴的 "Connection error."，用户无从判断是代理/网络/DNS 哪层断了。
-        if (/^(Connection error\.|Request timed out\.)/.test(err.message)) {
+        // ★ 连接级 / 流中断错误透传真实原因（2026-12-09 代理关闭实证 + 2026-12-14 流中断实证）：
+        //   openai v6 把建立阶段的 fetch 失败包成 APIConnectionError（message 恒为 "Connection error."）；
+        //   响应体传输中途被掐断则抛裸 `TypeError: terminated`（undici，message 就是 "terminated"）。
+        //   两者的根因（connect ECONNREFUSED 127.0.0.1:7897 / other side closed）都在 cause 链底（须走链取根）。
+        //   不透传时 trace/stderr/上屏 final 全是干巴巴的 "Connection error." / "terminated"，用户无从判断
+        //   是代理/网络/DNS 哪层断了。rootMsg 与自身 message 相同时不重复拼接。
+        if (/^(Connection error\.|Request timed out\.|terminated)/i.test(err.message)) {
             let root: any = (error as any)?.cause;
             for (let i = 0; i < 4 && root?.cause; i++) root = root.cause;   // 链深封顶防环
             const rootMsg = root instanceof Error ? root.message : typeof root?.message === 'string' ? root.message : undefined;
-            if (rootMsg) err.message = `${err.message}（${rootMsg}）`;
+            if (rootMsg && rootMsg !== err.message) err.message = `${err.message}（${rootMsg}）`;
         }
         events({
             sessionId,

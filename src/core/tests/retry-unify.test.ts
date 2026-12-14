@@ -34,6 +34,11 @@ globalThis.fetch = (async (): Promise<Response> => {
     if (!next) throw new Error("fetch 桩队列耗尽（出站请求多于预期——检查重试是否叠加）");
     return next;
 }) as unknown as typeof globalThis.fetch;
+// ★ 2026-12-14：client 改用自带 dispatcher 的 undici fetch（绕开 VSCode 全局代理注入），
+//   SDK 不再直接读 globalThis.fetch —— 桩必须同步注入 client，否则请求真的外呼
+//   （曾致本文件隔「连接类 2 分钟重试预算」硬等，全量测试撞 300s 超时）。
+const { __setLlmFetchForTest: __retryStub } = await import("@/llm/providers/deepseek/client.ts");
+__retryStub(globalThis.fetch);
 
 const { extractRetryAfterMs } = await import("@/agent/streamInference.ts");
 const { streamInference } = await import("@/agent/streamInference.ts");

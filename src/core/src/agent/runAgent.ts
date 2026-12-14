@@ -419,8 +419,13 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 //   message，这里带出取代无信息的「发生错误」——用户当场可见 ECONNREFUSED 127.0.0.1:7897
                 //   这类线索；其他错误维持原口径不变。
                 const errMsg = infResult.error instanceof Error ? infResult.error.message : '';
+                // ★ 流中断单独成档（2026-12-14 生产 eea88ee6 实证）：undici 在响应体传输中途被掐断时抛裸
+                //   `terminated`，与「连接建立失败」的处置不同——重试预算已自动耗尽，需给用户可判断的提示，
+                //   而不是无信息的「（发生错误）」。判定前缀与 provider.isTransientError 的 terminated 口径一致。
                 yield { type: 'final', text: lastContent
-                    || (/^(Connection error\.|Request timed out\.)/.test(errMsg) ? agentT().errorFinalConn(errMsg) : agentT().errorFinal) };
+                    || (/^(Connection error\.|Request timed out\.)/.test(errMsg) ? agentT().errorFinalConn(errMsg)
+                        : /^terminated/i.test(errMsg) ? agentT().errorFinalStreamCut(errMsg)
+                        : agentT().errorFinal) };
                 return;
             }
             // ★ 用本轮真实 usage 校准估算系数 + 记录缓存数据（供下一轮 ensureFitsWindow 缓存感知判定）。

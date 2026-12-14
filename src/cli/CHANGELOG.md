@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.0.84
+
+LLM 请求绕开 VSCode 全局代理注入——切代理不再挂 agent（根治）：
+
+- **环境代理不再接管 LLM 请求**：VSCode 启动时会把扩展宿主进程的 undici 全局 dispatcher 换成 @vscode/proxy-agent 包装的 ProxyAgent（跟随 Windows 系统代理，堆栈见 microsoft/vscode#276454）。CLI 与扩展共用同一份 core，此前 LLM 请求随之隐式走系统代理端口；代理一关端口即刻不可达，请求 11~18ms 就 ECONNREFUSED（比 DNS 失败 80ms 还快，包根本没出本机），长任务整轮死掉。现 OpenAI client 显式带自有 dispatcher（`EnvHttpProxyAgent`）调 undici fetch，绕开那次全局替换。实测：全局 dispatcher 指向死代理时，自有 dispatcher 仍能直连成功。
+- **保留显式代理意图**：设了 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量仍走代理，不设则直连（国内直连 api.deepseek.com 实测 0.2~0.4s）。
+- 新增 `__setLlmFetchForTest` 注入点：SDK 只认构造时传入的 fetch，硬编 undici 后仓库普遍用的「先换 globalThis.fetch 再 import」式测试桩会失效（曾致三组用例真外呼并隔着重试预算硬等）；生产走自有 dispatcher，测试仍可接管出站请求。
+- 守门测试：本地 server + 死端口 ProxyAgent 精确复现「全局被代理、自有 dispatcher 直连」；core 全量 1383 例通过（76s），类型检查通过。
+
+## 1.0.83
+
+连接类错误独享「累计等待 2 分钟」预算（切代理不再挂 agent）：
+
+- **按恢复机制分流两类瞬时错误**：限流（429/5xx）靠服务端释放——快失败比长等有用，保持 1s→2s→4s 三次短预算；而本机网络/代理抖动靠人手切开关（点托盘→代理退出→链路重建，实测十几秒到一分钟）。旧口径两类共用一个 7 秒预算，人工关/开代理必然耗尽 → 整轮以「发生错误」死亡（2026-12-14 实测：请求 11~18ms 即失败、零重试）。现按 `isConnectivityError` 分流：连接类退避 1s→2s→4s→8s→15s（封顶）→ 稳定 15s 一轮，累计封顶 2 分钟（环境变量 `DSC_CONNECT_RETRY_WAIT_MS` 可覆盖）。不变式：连接类 ⊆ 瞬时类（429/5xx 明确排除——服务端回了状态码说明链路是通的）。
+- **另附两项实测结论**：① agent 本就直连 api.deepseek.com、不经本机代理端口（undici 不读 Windows 系统代理，代码里也无 dispatcher 配置），失败源于代理软件退出瞬间的网络栈抖动；② 旧版吞掉了错误 cause，trace 里只有干巴巴的 "Connection error."，现全链透出根因。
+- 连接类分流守门断言（429/503 不算连接类 + 连接类 ⊆ 瞬时类不变式，测试累计预算调为 3s）；core 全量 1380 例通过，类型检查通过。
+
+## 1.0.82
+
+模型响应流被中途截断的自愈修复（undici `terminated` 识别）：
+
+- **流读中断不再「一轮死」**：undici 在响应体传输中途被对端/中间代理掰断时抛裸 `TypeError: terminated`——既非 `APIConnectionError`（SDK 包装只覆盖连接建立阶段），message 也不在旧瞬态正则里，于是被判非瞬态、零重试、整轮终结。2026-12-14 生产实证（第 13 轮，请求 72 秒后上报 `terminated`，cause: `other side closed` / `UND_ERR_SOCKET`）：已完成工作全保住但任务无预警收尾，上屏只剩无信息的「（发生错误）」；同会话 12-09 已中过一次同款，属稳定复现缺口。现识别裸 `terminated`（精确匹配，不误吞 「terminated by user」类业务语义），走 1s→2s→4s 退避重试（预算与 429 共享）。
+- **cause 链深度补齐**：旧实现只读 `cause.code`，而 `other side closed` / `UND_ERR_SOCKET` 藏在 `cause.message` —— 已在名单却从未命中；现沿 cause 链（最多 5 层防环）取全部 message/code 一并匹配。
+- **终态可读化**：流中断单独文案——「模型响应流被中断：…… 恢复后回复"继续"即可接续」，trace/stderr 同样带 cause 根因。
+- 守门测试 3→8 例（分类器正反例 + cut→ok 重试成功 + 预算封顶仍 error 且带根因）。
+
 ## 1.0.81
 
 工作区外写入审批制（对标 Claude Code additional directories）+ 临时产物落盘跟工作区盘 + 后台任务指示器 + 连接级错误自愈：
