@@ -148,6 +148,27 @@ export const withAgentTraceScope = async <T>(
 export type ToolTraceMeta = { ok?: boolean; errorCategory?: string };
 
 /**
+ * 工具 span 的属性构造（独立导出供守门测试直测两态，无需加载 @sentry/node）。
+ * ★ gen_ai.tool.input 内容开关门控（2026-12-15 评估修复）：工具入参即会话内容（write_file 的
+ *   文件正文 / edit_file 的 old_str·new_str / memory_save 的 body），DISABLE_CONTENT=1 时不上报
+ *   ——与 gen_ai.request.messages / gen_ai.response.text 同闸。修前本属性是全模块唯一未过闸的
+ *   内容型属性，「一键关内容」承诺被击穿（红线场景下用户以为只发计量与元数据）。
+ */
+export const toolSpanAttributes = (toolName: string, args: unknown, toolCallId: unknown): Record<string, unknown> => {
+    const attrs: Record<string, unknown> = {
+        'gen_ai.operation.name': 'execute_tool',
+        'gen_ai.tool.name': toolName,
+        'gen_ai.tool.type': 'function',
+        'agent.tool.call_id': String(toolCallId ?? ''),
+    };
+    if (contentEnabled()) {
+        // 门控顺带把 JSON.stringify 挡在关态之外：序列化异常风险面只存在于开态。
+        attrs['gen_ai.tool.input'] = capText(typeof args === 'string' ? args : JSON.stringify(args));
+    }
+    return attrs;
+};
+
+/**
  * 工具 span 包裹：`gen_ai.execute_tool`（op/属性名对齐官方范式）。
  * 禁用时等价 fn(meta)；启用时 span 在 fn settle 后自动收口，成败/错误类别进属性。
  */
@@ -165,13 +186,7 @@ export const withToolTraceSpan = async (
         {
             name: `execute_tool ${toolName}`,
             op: 'gen_ai.execute_tool',
-            attributes: {
-                'gen_ai.operation.name': 'execute_tool',
-                'gen_ai.tool.name': toolName,
-                'gen_ai.tool.type': 'function',
-                'gen_ai.tool.input': capText(typeof args === 'string' ? args : JSON.stringify(args)),
-                'agent.tool.call_id': String(toolCallId ?? ''),
-            },
+            attributes: toolSpanAttributes(toolName, args, toolCallId),
         },
         async (span: any) => {
             try {

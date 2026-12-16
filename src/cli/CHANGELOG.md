@@ -1,5 +1,11 @@
 # Changelog
 
+## 未发布
+
+Sentry 工具入参补内容开关门控（隐私红线兑现，core 引擎更新）：
+
+- `gen_ai.tool.input` 此前是 Sentry 模块唯一未过内容开关的内容型属性——`DEEPSEEKER_CODE_SENTRY_DISABLE_CONTENT=1` 时 messages/response 正文都已关断，工具入参（write_file 文件正文、edit_file 的 old_str/new_str 等，8K 截断）仍照发；现同闸关断，关态只剩计量与元数据。默认关闭（不设 DSN）零外发不受影响。
+
 ## 1.0.84
 
 LLM 请求绕开 VSCode 全局代理注入——切代理不再挂 agent（根治）：
