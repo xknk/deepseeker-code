@@ -1,10 +1,12 @@
 # Changelog
 
-## 未发布
+## 未发布（1.0.85）
 
-Sentry 工具入参补内容开关门控（隐私红线兑现，core 引擎更新）：
+模型候选两款化 + Sentry 工具入参补内容开关门控（core 引擎更新）：
 
+- `/switch` 候选清单移除已下线的 `deepseek-flash-vision-exp`（API 400 拒收，2026-12-16 真机实测；V4.1-Flash 起原生多模态收编进 `deepseek-flash`，看图不再需要单独模型名）；价目表条目保留供历史会话计价。任意模型 id 仍可 `/model <id>` 直输。
 - `gen_ai.tool.input` 此前是 Sentry 模块唯一未过内容开关的内容型属性——`DEEPSEEKER_CODE_SENTRY_DISABLE_CONTENT=1` 时 messages/response 正文都已关断，工具入参（write_file 文件正文、edit_file 的 old_str/new_str 等，8K 截断）仍照发；现同闸关断，关态只剩计量与元数据。默认关闭（不设 DSN）零外发不受影响。
+
 
 ## 1.0.84
 

@@ -1,5 +1,9 @@
 ## 1.0.86
 
+**模型选择器移除已下线的 deepseek-flash-vision-exp + Sentry 工具入参补内容开关门控（隐私红线兑现）**：
+
+- **候选清单两款化（deepseek-flash / deepseek-v4-pro）**：DeepSeek API 已对该名 400 拒收（"supported: deepseek-flash, deepseek-v4-pro"，2026-12-16 真机实测），用户 `/switch` 选它=直接报废；V4.1-Flash 起原生多模态收编进 `deepseek-flash`，看图不再需要单独的 vision 模型名。core `SELECTABLE_MODELS`、VSCode 端默认候选与设置项 `deepseekerCode.models` 描述文案（双语 nls）同步移除；价目表条目保留（历史会话/trace 计价仍可能遇到该名）并更正「仍可调用」过时注释。任何模型 id 仍可 `/model <id>` 直输（候选清单本就不构成白名单）。
+
 **Sentry 工具入参补内容开关门控（隐私红线兑现）**：
 
 - **`gen_ai.tool.input` 不再无视 DISABLE_CONTENT**：Sentry Agent Tracing 的工具 span 属性此前是全模块唯一未过内容开关的内容型属性——`DEEPSEEKER_CODE_SENTRY_DISABLE_CONTENT=1` 时 `gen_ai.request.messages` / `gen_ai.response.text` 都已关断，但工具入参（write_file 的文件正文、edit_file 的 old_str/new_str、memory_save 的 body，每条 8K 截断）仍照发 Sentry，「一键关内容，只发计量与元数据」的承诺被击穿——恰在会话可能含客户专有代码的红线场景失效（2026-12-15 评估发现）。现与 messages/response 同闸：关态只剩计量与元数据属性，序列化（JSON.stringify）也一并挡在关态之外。
