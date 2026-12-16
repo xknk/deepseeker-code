@@ -10,7 +10,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { agentTracingEnabled, withAgentTraceScope, withToolTraceSpan, captureAgentError } from '@/observability/sentryTrace.ts';
+import { agentTracingEnabled, withAgentTraceScope, withToolTraceSpan, captureAgentError, toolSpanAttributes } from '@/observability/sentryTrace.ts';
 
 test('agentTracingEnabled: no DSN / blank DSN => false', () => {
     const prev = process.env.DEEPSEEKER_CODE_SENTRY_DSN;
@@ -67,5 +67,35 @@ test('captureAgentError: disabled => silent no-throw', () => {
         assert.doesNotThrow(() => captureAgentError(new Error('boom'), { stage: 'llm', round: 3 }));
     } finally {
         if (prev !== undefined) process.env.DEEPSEEKER_CODE_SENTRY_DSN = prev;
+    }
+});
+
+// ★ gen_ai.tool.input 内容开关门控（2026-12-15 评估修复守门）：工具入参即会话内容（write_file 的
+//   文件正文 / edit_file 的 old_str·new_str / memory_save 的 body）——DISABLE_CONTENT=1 时不得进
+//   span 属性（修前全模块唯一未过闸的内容型属性，「一键关内容」承诺被击穿）。两态直测。
+test('toolSpanAttributes: DISABLE_CONTENT=1 => tool.input absent; unset => present (capped)', () => {
+    const prevContent = process.env.DEEPSEEKER_CODE_SENTRY_DISABLE_CONTENT;
+    try {
+        const sensitiveArgs = { path: 'a.ts', content: 'CLIENT PROPRIETARY CODE'.repeat(600) }; // >8K 触发截断
+        // 关态：只剩计量/元数据属性，内容型 tool.input 不在
+        process.env.DEEPSEEKER_CODE_SENTRY_DISABLE_CONTENT = '1';
+        const offAttrs = toolSpanAttributes('write_file', sensitiveArgs, 'call_9');
+        assert.equal('gen_ai.tool.input' in offAttrs, false);
+        assert.equal(offAttrs['gen_ai.tool.name'], 'write_file');
+        assert.equal(offAttrs['agent.tool.call_id'], 'call_9');
+        // 开态（缺省）：tool.input 在，且超长截断守恒（capText 打尾标）
+        delete process.env.DEEPSEEKER_CODE_SENTRY_DISABLE_CONTENT;
+        const onAttrs = toolSpanAttributes('write_file', sensitiveArgs, 'call_9');
+        const input = onAttrs['gen_ai.tool.input'];
+        assert.equal(typeof input, 'string');
+        assert.ok((input as string).length < sensitiveArgs.content.length);
+        assert.match(input as string, /\[capped \d+\]$/);
+        // 关态顺带不执行序列化：循环引用入参在关态不抛（开态仍会抛——生产入参来自 LLM JSON，无环）
+        process.env.DEEPSEEKER_CODE_SENTRY_DISABLE_CONTENT = '1';
+        const cyclic: any = {}; cyclic.self = cyclic;
+        assert.doesNotThrow(() => toolSpanAttributes('write_file', cyclic, 'call_x'));
+    } finally {
+        if (prevContent === undefined) delete process.env.DEEPSEEKER_CODE_SENTRY_DISABLE_CONTENT;
+        else process.env.DEEPSEEKER_CODE_SENTRY_DISABLE_CONTENT = prevContent;
     }
 });

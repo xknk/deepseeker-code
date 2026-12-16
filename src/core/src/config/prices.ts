@@ -45,6 +45,8 @@ export interface TieredPrice {
  *  deepseek-flash-vision-exp 官网无独立报价行，但脚注明示「按 Flash 价格计费」（见下）→ 与 flash 同价。
  *  2026-10-19 复核：12 项峰谷数字与官网逐项一致；官网脚注 (1)——旧模型名 deepseek-v4-flash /
  *  deepseek-flash-vision-exp 仍可调用，已下线模型由 V4.1-Flash-1017 提供服务并按 Flash 价格计费。
+ *  ★ 2026-12-16 更正：实测 API 已收紧为 400「supported: deepseek-flash, deepseek-v4-pro」，vision-exp
+ *  拒收（上注「仍可调用」过时）。价目条目保留——历史会话/trace 折算仍可能遇到该名。
  */
 export const MODEL_PRICES: Record<string, TieredPrice> = {
     "deepseek-flash": {
