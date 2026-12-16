@@ -1003,6 +1003,10 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
       h.setAutoMode(!!msg.on);
       postState(tab);
       break;
+    case "toggleComputer":
+      // ★ computer-use 会话授权（P1 VSCode 端，/computer）：host toggle + info 行回显
+      void h.toggleComputer();
+      break;
     case "setThinking":
       h.setThinkingLevel(msg.level as never);
       break;

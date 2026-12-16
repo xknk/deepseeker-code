@@ -31,6 +31,7 @@ const S0: Record<string, "hidden" | "safe" | "edit" | "card"> = {
     click: "hidden",
     type_text: "hidden",
     press_key: "hidden",
+    scroll: "hidden",
     get_uia_tree: "hidden",
     // —— 编辑白名单（MUTATION 级，审批自动应答器 allow-once）——
     edit_file: "edit",
@@ -93,7 +94,7 @@ test("注册表全量对账：每个工具都有分类（漏一个就红），�
     assert.deepEqual(stale, [], `分类表条目已不在注册表（工具已删，表过期）：${stale.join(", ")}`);
 });
 
-test("S0 逐工具断言：可见性与审批走向与分类表一致（54 工具全覆盖）", () => {
+test("S0 逐工具断言：可见性与审批走向与分类表一致（55 工具全覆盖）", () => {
     const policy = buildBatchToolPolicy([]);
     for (const x of agentTools as any[]) {
         const name = x?.function?.name as string;

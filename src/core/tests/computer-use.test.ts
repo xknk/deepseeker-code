@@ -1,15 +1,12 @@
 /**
  * @file tests/computer-use.test.ts
- * @description computer-use 工具面 P0 验收（feat/computer-use，方案 §5 可测条目 1/4/5/7/8 + 红线自检）：
- *   - 验收 1：开关关闭时工具表与 main 逐字节一致（过滤后序列 + cleaned schema JSON 双断言）；
- *   - 验收 4：batch 恒拒（含 authorized=true + 假想显式解锁的最坏组合）；
- *   - 验收 5：非视觉模型 screenshot 返回明示兜底文案（不 spawn helper、不带 images）；
- *   - 验收 7：开关改配置后进行中会话快照不翻转（下一会话才生效）；
- *   - 验收 8：授权路径（未授权拒答 /computer；授权放行且不弹审批；/computer 不改工具表）；
- *   - 红线：五工具协议声明齐全（planAllowed:false / computerUse / batchAllowed:false / isSync /
- *     externalContent+parallelizable:false 只读双件 / MUTATION 动作三件无互斥锁）。
+ * @description computer-use 工具面验收（feat/computer-use，方案 §5 可测条目 + 监督式安全面 P1）：
+ *   - P0：验收 1（表逐字节）/ 4（batch 恒拒）/ 5（非视觉兜底）/ 7（快照冻结）/ 8（授权路径）
+ *     + 红线自检（协议声明）+ helper 脚本纯 ASCII 守门；
+ *   - P1：硬性禁区第四层（consent/敏感进程黑名单，classifyDanger/sensitiveProcessDenial 纯函数锚）、
+ *     高危首确认会话记忆、倒计时可中止、接管让渡纯函数 + 水位、项目级信任闸门（并集语义）。
  *
- *   量化 GUI 场景（验收 2/3 的人机部分）与真实 helper 截图冒烟走工单文档记录，不在单测覆盖内。
+ *   量化 GUI 场景（验收 2/3 的人机部分）、密码框/UAC 真机行为走工单文档记录，不在单测覆盖内。
  *
  *  沙盒惯例：dataDir / WORKSPACE_ROOT 先于动态 import 设置（appConfig 模块加载期固化）；
  *  全部走 "@/" 别名导入（同 specifier → 同一模块实例，tsx 双实例坑）。
@@ -26,16 +23,19 @@ process.env.WORKSPACE_ROOT = SANDBOX;
 
 const { agentTools, ToolSafetyLevel } = await import("@/tool/index.ts");
 const { filterByEnvironment } = await import("@/agent/toolFilter.ts");
-const { computerTools } = await import("@/tool/registry/computer.ts");
+const { computerTools, sensitiveProcessDenial, classifyDanger, SENSITIVE_PROCESSES } = await import("@/tool/registry/computer.ts");
 const {
     computerUseGateDenial, isComputerUseEnabledForSession,
     authorizeComputerSession, revokeComputerSession, isComputerAuthorizedSession,
+    isDangerCategoryConfirmed, markDangerCategoryConfirmed,
+    getAckWall, setAckWall, takeoverRequired,
     resetComputerSessionStateForTest,
 } = await import("@/tool/computerSession.ts");
 const { resetComputerHelperForTest, HELPER_SCRIPT } = await import("@/tool/computerIO.ts");
 const { processToolCall } = await import("@/agent/toolExecution.ts");
 
-const COMPUTER_NAMES = ["screenshot", "click", "type_text", "press_key", "get_uia_tree"];
+const COMPUTER_NAMES = ["screenshot", "click", "type_text", "press_key", "scroll", "get_uia_tree"];
+const ACTION_NAMES = ["click", "type_text", "press_key", "scroll"];
 const settingsPath = path.join(SANDBOX, "settings.json");
 const writeSettings = async (enabled: boolean | null): Promise<void> => {
     const body: any = enabled === null ? {} : { computerUse: { enabled } };
@@ -95,9 +95,9 @@ const callFake = (rawTools: any[], ctx: any): Promise<any> => processToolCall(
     { ...ctx, rawTools } as any,
 );
 
-describe("computer-use P0：协议声明红线自检", () => {
-    it("五工具全部声明：planAllowed:false / computerUse / batchAllowed:false / isSync:true / validateEnvironment", () => {
-        assert.equal(computerTools.length, 5, "P0 恰好五个工具（press_key 四修回归 P0）");
+describe("computer-use：协议声明红线自检", () => {
+    it("六工具全部声明：planAllowed:false / computerUse / batchAllowed:false / isSync:true / validateEnvironment", () => {
+        assert.equal(computerTools.length, 6, "P0 五工具 + P1 scroll");
         assert.deepEqual(computerTools.map((t: any) => t.function.name).sort(), [...COMPUTER_NAMES].sort());
         assert.ok(agentTools.some((t: any) => t.function.name === "screenshot"), "computerTools 已在 tool/index.ts 聚合");
         for (const t of computerTools as any[]) {
@@ -110,14 +110,14 @@ describe("computer-use P0：协议声明红线自检", () => {
             assert.ok(!f.exclusiveLock, `${f.name}: 不声明 exclusiveLock（后台任务占锁语义，勿误用）`);
         }
     });
-    it("读屏双件（screenshot/get_uia_tree）：SAFE + externalContent:true + parallelizable:false；动作三件 MUTATION", () => {
+    it("读屏双件（screenshot/get_uia_tree）：SAFE + externalContent:true + parallelizable:false；动作四件 MUTATION", () => {
         for (const name of ["screenshot", "get_uia_tree"]) {
             const f = (computerTools as any[]).find((t: any) => t.function.name === name)!.function;
             assert.equal(f.safetyLevel, ToolSafetyLevel.SAFE);
             assert.equal(f.externalContent, true, `${name}: 屏幕内容进 provenance 体系`);
             assert.equal(f.parallelizable, false, `${name}: SAFE+isSync 默认可并发，须显式关掉防与动作交叉`);
         }
-        for (const name of ["click", "type_text", "press_key"]) {
+        for (const name of ACTION_NAMES) {
             const f = (computerTools as any[]).find((t: any) => t.function.name === name)!.function;
             assert.equal(f.safetyLevel, ToolSafetyLevel.MUTATION, `${name}: MUTATION 天然串行`);
             assert.ok(f.requireApproval, `${name}: 审批文案在场（未授权早门拦下后不会用到，防御性保留）`);
@@ -135,7 +135,8 @@ describe("computer-use P0：协议声明红线自检", () => {
 });
 
 describe("computer-use P0：验收 1 —— 开关关闭时工具表与 main 逐字节一致", () => {
-    it("enabled 缺省（关）→ validateEnvironment 恰好剔除五个 computer 工具，其余序列与 schema 字节不变", async () => {
+    it("enabled 缺省（关）→ validateEnvironment 恰好剔除六个 computer 工具，其余序列与 schema 字节不变", async () => {
+        resetComputerSessionStateForTest();
         await writeSettings(null); // 无 computerUse 键 = 默认关
         const filtered = await filterByEnvironment(agentTools as any[], baseCtx("s_closed"));
         const filteredNames = filtered.map((t: any) => t.function.name);
@@ -147,7 +148,7 @@ describe("computer-use P0：验收 1 —— 开关关闭时工具表与 main 逐
             JSON.stringify(expectedNames.map((n: string) => cleanSchema((agentTools as any[]).find((t: any) => t.function.name === n)))),
             "cleaned schema JSON 逐字节一致",
         );
-        assert.ok(filteredNames.length > 20, "防空转假绿：过滤后工具表应仍是全量工具（只少了 5 个）");
+        assert.ok(filteredNames.length > 20, "防空转假绿：过滤后工具表应仍是全量工具（只少了 6 个）");
     });
 });
 
@@ -155,10 +156,10 @@ describe("computer-use P0：验收 7 —— 开关改配置后进行中会话不
     it("快照按 sessionId 定格：会话中途翻转 settings 不影响本会话，新会话读到新值", async () => {
         resetComputerSessionStateForTest();
         await writeSettings(true);
-        assert.equal(isComputerUseEnabledForSession("s_freeze"), true, "首个 run 定格：开");
+        assert.equal(await isComputerUseEnabledForSession("s_freeze"), true, "首个 run 定格：开");
         await writeSettings(false); // 会话中途改配置
-        assert.equal(isComputerUseEnabledForSession("s_freeze"), true, "同会话仍读定格快照（不翻转）");
-        assert.equal(isComputerUseEnabledForSession("s_freeze2"), false, "新会话读到新配置（下一会话生效）");
+        assert.equal(await isComputerUseEnabledForSession("s_freeze"), true, "同会话仍读定格快照（不翻转）");
+        assert.equal(await isComputerUseEnabledForSession("s_freeze2"), false, "新会话读到新配置（下一会话生效）");
         resetComputerSessionStateForTest();
     });
     it("validateEnvironment（win32 探活）会话冻结 + 与 computerAuthorized 无关", async (t) => {
@@ -175,6 +176,25 @@ describe("computer-use P0：验收 7 —— 开关改配置后进行中会话不
         assert.equal(third, true, "配置中途关闭：同会话 validateEnvironment 仍 true（快照冻结，工具表不翻转）");
         const fresh = await tool.function.validateEnvironment(baseCtx("s_env_new"));
         assert.equal(fresh, false, "新会话读到新配置 → 自隐藏");
+        resetComputerSessionStateForTest();
+    });
+});
+
+describe("computer-use P1：项目级信任闸门（并集语义）", () => {
+    it("项目级 settings 仅在受信任目录生效；全局关+项目(信任)开=开；全局开=恒开", async () => {
+        resetComputerSessionStateForTest();
+        await writeSettings(false); // 全局关
+        await fs.mkdir(path.join(SANDBOX, ".deepseeker-code"), { recursive: true });
+        const projectSettings = path.join(SANDBOX, ".deepseeker-code", "settings.json");
+        await fs.writeFile(projectSettings, JSON.stringify({ computerUse: { enabled: true } }));
+        assert.equal(await isComputerUseEnabledForSession("s_proj1"), false, "未信任目录：项目级开 → 恒关（信任闸门）");
+        // 信任 SANDBOX（trust/index.ts 读 dataDir/trusted_dirs.json，规范化=反斜杠转正斜杠+盘符大写）
+        await fs.writeFile(path.join(SANDBOX, "trusted_dirs.json"), JSON.stringify([SANDBOX.replace(/\\/g, "/")]));
+        assert.equal(await isComputerUseEnabledForSession("s_proj2"), true, "受信任目录：项目级开 → 开");
+        // 全局开 + 项目关 → 开（并集：全局始终生效）
+        await writeSettings(true);
+        await fs.writeFile(projectSettings, JSON.stringify({}));
+        assert.equal(await isComputerUseEnabledForSession("s_proj3"), true, "全局开 + 项目关 → 开（并集）");
         resetComputerSessionStateForTest();
     });
 });
@@ -270,8 +290,71 @@ describe("computer-use P0：验收 8 后半 —— /computer 不改工具表（�
         const a = await filterByEnvironment(agentTools as any[], baseCtx("s_tbl_auth", { computerAuthorized: true }));
         const b = await filterByEnvironment(agentTools as any[], baseCtx("s_tbl_plain", { computerAuthorized: undefined }));
         assert.equal(JSON.stringify(a.map(cleanSchema)), JSON.stringify(b.map(cleanSchema)), "授权与否不翻转工具表");
-        assert.ok(a.some((t: any) => t.function.name === "screenshot"), "开关开时五个工具在表（enabled=true）");
+        assert.ok(a.some((t: any) => t.function.name === "screenshot"), "开关开时六个工具在表（enabled=true）");
         resetComputerSessionStateForTest();
+    });
+});
+
+describe("computer-use P1：硬性禁区（第四层，客观信号）", () => {
+    it("sensitiveProcessDenial：consent.exe=UAC 硬拒；密码管理器黑名单硬拒（大小写不敏感）；普通进程放行", () => {
+        assert.match(sensitiveProcessDenial("consent")!, /UAC/, "UAC 提权确认窗硬拒");
+        assert.match(sensitiveProcessDenial("keepassxc")!, /敏感进程/, "密码管理器硬拒");
+        assert.match(sensitiveProcessDenial("1Password")!, /敏感进程/, "大小写不敏感");
+        assert.match(sensitiveProcessDenial("BitWarden")!, /敏感进程/, "大小写不敏感（2）");
+        assert.equal(sensitiveProcessDenial("code"), null, "普通进程放行");
+        assert.equal(sensitiveProcessDenial("explorer"), null);
+        assert.equal(sensitiveProcessDenial(undefined), null, "缺省放行");
+        assert.equal(sensitiveProcessDenial(""), null);
+        assert.ok(SENSITIVE_PROCESSES.length >= 8, "黑名单非空（防空转假绿）");
+    });
+});
+
+describe("computer-use P1：高危识别与首确认（第三层）", () => {
+    it("classifyDanger：按钮类控件 + 中英关键词命中四类；角色门防正文文本误触发", () => {
+        assert.equal(classifyDanger("Button", "发送"), "send");
+        assert.equal(classifyDanger("Button", "Submit form"), "send");
+        assert.equal(classifyDanger("Button", "发布动态"), "send");
+        assert.equal(classifyDanger("Button", "删除文件"), "delete");
+        assert.equal(classifyDanger("Button", "永久删除"), "delete");
+        assert.equal(classifyDanger("Button", "Empty Trash"), "delete");
+        assert.equal(classifyDanger("Button", "确认支付"), "pay");
+        assert.equal(classifyDanger("Button", "Checkout"), "pay");
+        assert.equal(classifyDanger("Button", "Upload file"), "upload");
+        assert.equal(classifyDanger("Button", "导出报表"), "upload");
+        assert.equal(classifyDanger("Button", "保存"), null, "普通按钮不触发");
+        assert.equal(classifyDanger("Button", "取消"), null);
+        assert.equal(classifyDanger("Edit", "删除"), null, "非按钮类角色不触发（正文文本防误报）");
+        assert.equal(classifyDanger("Document", "删除所有文件"), null);
+        assert.equal(classifyDanger("Button", ""), null, "空名称不触发");
+        assert.equal(classifyDanger(undefined, "发送"), null, "角色缺失不触发");
+    });
+    it("高危首确认会话记忆：mark 后同会话同类命中，异会话/异类隔离，不跨会话持久化（重置即清）", () => {
+        markDangerCategoryConfirmed("s_d1", "send");
+        assert.equal(isDangerCategoryConfirmed("s_d1", "send"), true);
+        assert.equal(isDangerCategoryConfirmed("s_d1", "delete"), false, "异类不继承");
+        assert.equal(isDangerCategoryConfirmed("s_d2", "send"), false, "异会话不继承");
+        resetComputerSessionStateForTest();
+        assert.equal(isDangerCategoryConfirmed("s_d1", "send"), false, "会话态重置即清（内存态不持久化）");
+    });
+});
+
+describe("computer-use P1：接管让渡（第二层 P1，用户输入永远优先）", () => {
+    it("takeoverRequired 纯函数：晚于水位+容差才触发；li=0/NaN（无从读取）不触发", () => {
+        assert.equal(takeoverRequired(2000, 1000, 500), true, "晚于水位+容差 → 让渡");
+        assert.equal(takeoverRequired(1400, 1000, 500), false, "容差内不触发");
+        assert.equal(takeoverRequired(1501, 1000, 500), true);
+        assert.equal(takeoverRequired(500, 1000, 500), false, "早于水位不触发");
+        assert.equal(takeoverRequired(0, 0), false, "li=0（读取失败）不触发");
+        assert.equal(takeoverRequired(NaN, 0), false, "NaN 不触发");
+    });
+    it("ackWall 水位只增不减（动作注入/让渡确认抬高，旧值不回退）", () => {
+        setAckWall("s_w", 1000);
+        assert.equal(getAckWall("s_w"), 1000);
+        setAckWall("s_w", 500);
+        assert.equal(getAckWall("s_w"), 1000, "旧值不回退");
+        setAckWall("s_w", 3000);
+        assert.equal(getAckWall("s_w"), 3000);
+        assert.equal(getAckWall("s_w2"), 0, "未记录会话水位=0");
     });
 });
 

@@ -1,34 +1,45 @@
 /**
  * @file tool/registry/computer.ts
- * @description computer-use 工具面（feat/computer-use P0，方案 §2/§3）：Windows 桌面操控五工具——
+ * @description computer-use 工具面（feat/computer-use，方案 §2/§3）：Windows 桌面操控六工具——
  *   screenshot（SAFE 只读，externalContent）/ click（MUTATION 动作）/ type_text（MUTATION 动作）/
- *   press_key（MUTATION 动作）/ get_uia_tree（SAFE 只读，externalContent）。
+ *   press_key（MUTATION 动作）/ scroll（MUTATION 动作，P1）/ get_uia_tree（SAFE 只读，externalContent）。
  *
  *  注册层薄壳：I/O 全在 computerIO.ts（常驻 PowerShell helper，JSON-line stdio），本文件只做
- *  协议包装 + 门控 + 结果文案。分层红线：不 import 任何 agent 内部（runAgent/压缩/召回零依赖），
- *  为后期 I/O 层包 MCP server 对外留路（方案 §6）。
+ *  协议包装 + 门控 + 监督式安全面 + 结果文案。分层红线：不 import 任何 agent 内部（runAgent/
+ *  压缩/召回零依赖），为后期 I/O 层包 MCP server 对外留路（方案 §6）。
  *
- *  门控三层（方案 §3.2/§3.3，验收 4/5/8）：
- *  ① validateEnvironment：非 win32 / 全局开关未开（computerUse.enabled，会话冻结快照）/
- *     powershell 探活失败 → 工具不进表（会话内恒定，不因运行期状态漂移——helper 运行期故障走
- *     execute 层失败文案，不裁表，红线 1「工具表全会话恒定」优先于「helper 起不来时剔除」）；
+ *  门控三层（方案 §3.2，验收 4/5/8）：
+ *  ① validateEnvironment：非 win32 / 全局开关未开（或受信任项目级未开）会话冻结快照 /
+ *     powershell 探活失败 → 工具不进表（会话内恒定；helper 运行期故障走 execute 层失败文案，
+ *     不裁表，红线 1「工具表全会话恒定」优先于「helper 起不来时剔除」）；
  *  ② toolExecution.resolveEarlyOutcome 早门（computerUse 声明 + computerUseGateDenial）：
  *     batch-* 恒拒 / 未授权拒答「请先 /computer 进入」——不发审批、不加锁、不进 hook（planMode 同款）；
  *  ③ execute 入口兜底（belt）：门控判定再查一次——工具自包含，非标准执行路径直调 execute 也拒。
  *
  *  串行保障（方案 §3.1 四修）：screenshot/get_uia_tree 虽为 SAFE+isSync（canParallelize 默认放行），
- *  显式声明 parallelizable:false——防与 click 等动作类交叉执行（读屏与动作错位）；click/type_text/
- *  press_key 属 MUTATION 天然串行，无需声明。勿用 exclusiveLock（那是 isSync:false 后台任务占锁的语义）。
+ *  显式声明 parallelizable:false——防与 click 等动作类交叉执行；click/type_text/press_key/scroll
+ *  属 MUTATION 天然串行，无需声明。勿用 exclusiveLock（那是 isSync:false 后台任务占锁的语义）。
  *
- *  安全面（方案 §3.3 监督式）：screenshot/get_uia_tree 声明 externalContent:true（屏幕即不可信
- *  外部内容源，进 provenance 体系——「读了屏幕的回合想写记忆/改配置」仍被既有 provenance 门强制
- *  人工确认）；provenance 门不压在动作流上（computer 工具不声明 provenanceGate）。动作类已授权
- *  会话内跳过逐动作审批（runSecurityGates 按 computerUse + ctx.computerAuthorized 放行——
- *  「会话即授权替代逐动作审批」，Skydive 同款监督式设计）。
+ *  监督式安全面（方案 §3.3）：
+ *  - 第二层（会话即授权 + 全程可见 + 随时可中断）：动作流不弹逐动作审批（runSecurityGates 按
+ *    computerUse + ctx.computerAuthorized 放行）；abortSignal 即停；P1 新增「用户输入永远优先」：
+ *    GetLastInputInfo 墙钟晚于让渡水位 → 动作让渡一次（takeoverRequired）。
+ *  - 第三层（高危倒计时，P1）：click 目标控件按 UIA 角色+名称启发式识别高危（发送/删除/支付/上传，
+ *    classifyDanger）——本会话同类第一次经 requestApproval 人工确认（会话级记忆，不跨会话持久化），
+ *    之后同类只走 3s 倒计时（emitProgress 展示 + Esc 可取消）。尽力而为，漏判兜底=第二层。
+ *  - 第四层（硬性禁区，P1，靠客观信号不靠文本猜）：UIA IsPassword 真属性（helper 在动作时点二次
+ *    硬拒 + 预检提前拒）、UAC 提权窗（consent.exe 进程）、敏感进程黑名单（密码管理器类）→ 直接拒；
+ *    不读剪贴板（helper 从未实现剪贴板通道）；不向密码框输入凭据。
+ *  - provenance：screenshot/get_uia_tree 声明 externalContent:true（屏幕即不可信外部内容源）；
+ *    provenance 门不压在动作流上（computer 工具不声明 provenanceGate）。
  */
 import { toolFailure, CustomTool, ToolContext, ToolSafetyLevel, type ToolExecuteResult } from "../type.ts";
 import { callHelper, probeHelperAvailable, SCREENSHOT_MAX_EDGE, TYPE_TEXT_MAX_CHARS, UIA_DEFAULT_DEPTH, UIA_MAX_DEPTH, UIA_DEFAULT_NODES, UIA_MAX_NODES } from "../computerIO.ts";
-import { isComputerUseEnabledForSession, computerUseGateDenial } from "../computerSession.ts";
+import {
+    isComputerUseEnabledForSession, computerUseGateDenial,
+    isDangerCategoryConfirmed, markDangerCategoryConfirmed, getAckWall, setAckWall, takeoverRequired,
+    type ComputerDangerCategory,
+} from "../computerSession.ts";
 import { computerT, fillMsg } from "./strings/computerStrings.ts";
 import { isVisionEnabled } from "@/session/contentParts.ts";
 
@@ -42,15 +53,16 @@ const requireComputerSession = (ctx?: ToolContext): ReturnType<typeof toolFailur
 };
 
 /**
- * 环境断言（工具在场性唯一来源，方案 §3.2）：win32 + 全局开关会话快照 + powershell 探活（会话缓存）。
- * 刻意不做的两件事：helper 运行期 liveness（会话内故障不裁表，execute 层失败兜底——红线 1）；
- * 视觉能力（三修订：ToolContext 无模型字段 + /model 切换与 400 自学习会翻表，视觉兜底走 execute）。
+ * 环境断言（工具在场性唯一来源，方案 §3.2）：win32 + 开关会话快照（全局 或 受信任项目级）+
+ * powershell 探活（会话缓存）。刻意不做的两件事：helper 运行期 liveness（会话内故障不裁表，
+ * execute 层失败兜底——红线 1）；视觉能力（三修订：ToolContext 无模型字段 + /model 切换与
+ * 400 自学习会翻表，视觉兜底走 execute）。
  */
 const computerEnvOk = async (ctx?: ToolContext): Promise<boolean> => {
     if (process.platform !== "win32") return false;
     const sid = ctx?.sessionId;
     if (!sid) return false; // fail-closed：validationCtx 恒带 sessionId，缺即非标准调用
-    if (!isComputerUseEnabledForSession(sid)) return false;
+    if (!(await isComputerUseEnabledForSession(sid))) return false;
     return await probeHelperAvailable(sid);
 };
 
@@ -66,6 +78,145 @@ const fgText = (fg: { process?: string; title?: string } | undefined): string =>
     return t.fgInfo(fg?.title ?? "?", fg?.process ?? "?");
 };
 
+// —— 第四层：硬性禁区（客观信号） ——
+
+/** 敏感进程黑名单（密码管理器类，小写 contains 匹配）。consent.exe（UAC 提权确认窗）单独硬拒。 */
+export const SENSITIVE_PROCESSES = [
+    "keepass", "keepassxc", "1password", "bitwarden", "lastpass", "dashlane",
+    "enpass", "roboform", "nordpass", "protonpass", "passwordsafe",
+];
+
+/** 敏感进程判定（纯函数，测试锚点）：consent=UAC 提权窗；黑名单命中=密码管理器。返回拒绝文案或 null。 */
+export const sensitiveProcessDenial = (processName: string | undefined): string | null => {
+    const p = String(processName ?? "").toLowerCase();
+    if (!p) return null;
+    const t = computerT();
+    if (p === "consent") return t.consentRefused;
+    const hit = SENSITIVE_PROCESSES.find((k) => p.includes(k));
+    return hit ? t.sensitiveProcess(p) : null;
+};
+
+// —— 第三层：高危识别（尽力而为，UIA 角色+名称启发式） ——
+
+/** 高危关键词（首批清单：发送/删除/支付/上传；中英双语）。刻意从窄——误报的代价是多一次确认/倒计时。 */
+const DANGER_PATTERNS: Array<{ category: ComputerDangerCategory; re: RegExp }> = [
+    { category: "send", re: /^(发送|发出|提交|发布|回复|send|submit|publish|post|reply)/i },
+    { category: "delete", re: /(删除|移除|清空|格式化|永久|delete|remove|clear|empty trash|permanently|format)/i },
+    { category: "pay", re: /(支付|付款|购买|结算|转账|pay|payment|purchase|buy|checkout|transfer)/i },
+    { category: "upload", re: /(上传|导出|upload|export)/i },
+];
+/** 角色门（防正文文本误触发）：只有按钮类控件参与高危匹配。 */
+const BUTTONISH_ROLES = /button|splitbutton|menuitem|hyperlink|tabitem|treeitem|listitem|custom/i;
+
+/**
+ * 高危识别（纯函数，测试锚点）：按钮类控件 + 名称命中高危关键词 → 类别；否则 null。
+ * role/name 来自 helper 的 UIA 目标查询（方案 §3.3：尽力而为，漏判兜底=第二层可见+可中断）。
+ */
+export const classifyDanger = (role: string | undefined, name: string | undefined): ComputerDangerCategory | null => {
+    const n = String(name ?? "").trim();
+    if (!n || !BUTTONISH_ROLES.test(String(role ?? ""))) return null;
+    for (const p of DANGER_PATTERNS) if (p.re.test(n)) return p.category;
+    return null;
+};
+
+/** 高危类别展示名（词表取值必须在调用期）。 */
+const dangerLabel = (category: ComputerDangerCategory): string => {
+    const t = computerT();
+    switch (category) {
+        case "send": return t.dangerCatSend;
+        case "delete": return t.dangerCatDelete;
+        case "pay": return t.dangerCatPay;
+        case "upload": return t.dangerCatUpload;
+    }
+};
+
+/** 高危倒计时时长（ms，方案 §3.3：3~5s 取 3s）。 */
+const COUNTDOWN_MS = 3_000;
+
+/** 可中断倒计时：返回 true=被中止（Esc/Ctrl+C）。100ms 步进轮询 abortSignal（3s 级别足够）。 */
+const runCountdown = async (ms: number, signal?: AbortSignal): Promise<boolean> => {
+    for (let elapsed = 0; elapsed < ms; elapsed += 100) {
+        if (signal?.aborted) return true;
+        await new Promise((r) => setTimeout(r, 100));
+    }
+    return signal?.aborted === true;
+};
+
+// —— 动作预检管线（click/type_text/press_key/scroll 共用；方案 §3.3 二/三/四层收口） ——
+
+type TargetInfo = { role?: string; name?: string; pw?: boolean };
+type PreflightOk = { target: TargetInfo; li: number; fg?: { process?: string; title?: string } };
+
+/**
+ * 动作预检：目标查询（点/焦点）→ 硬性禁区（UAC/敏感进程）→ 密码框提前拒 → 接管让渡。
+ * 全部通过返回 {target, li, fg}；任一命中返回结构化失败。不发审批（第三层在动作工具内续跑）。
+ */
+const actionPreflight = async (
+    ctx: ToolContext | undefined,
+    mode: "point" | "focused",
+    point?: { x?: number; y?: number },
+): Promise<ReturnType<typeof toolFailure> | PreflightOk> => {
+    const gate = requireComputerSession(ctx);
+    if (gate) return gate;
+    const t = computerT();
+    // 目标查询（顺带取前台窗口 + 用户输入墙钟）
+    let ti: any;
+    try {
+        ti = await callHelper('targetinfo', { mode, x: point?.x, y: point?.y }, ctx!.abortSignal);
+    } catch (e) {
+        return helperFail(e);
+    }
+    // ① UAC 提权窗 / 敏感进程黑名单（硬性禁区，客观信号）
+    const procDenial = sensitiveProcessDenial(ti?.fg?.process);
+    if (procDenial) return toolFailure(procDenial, 'permission');
+    // ② 密码框（预检提前拒；helper 在动作时点还会二次硬拒——闭竞态窗口）
+    if (ti?.target?.pw === true) return toolFailure(t.passwordDenied, 'permission');
+    // ③ 接管让渡（用户输入永远优先）：真实输入晚于让渡水位 → 让渡一次并抬水位
+    const li = Number(ti?.li) || 0;
+    if (takeoverRequired(li, getAckWall(ctx!.sessionId))) {
+        setAckWall(ctx!.sessionId, li);
+        return toolFailure(t.takeoverYielded, 'permission');
+    }
+    return { target: ti?.target ?? {}, li, fg: ti?.fg };
+};
+
+/**
+ * 高危续跑（仅 click 的目标命中 classifyDanger 时）：本会话同类首次经 requestApproval 人工确认
+ * （宿主审批通道，会话级记忆）；之后同类走 3s 倒计时（emitProgress 可见 + Esc 可取消）。
+ * @returns null=放行；否则结构化失败（用户拒绝 / 无审批通道 / 倒计时被中止）
+ */
+const dangerCountdown = async (ctx: ToolContext, category: ComputerDangerCategory, targetDesc: string): Promise<ReturnType<typeof toolFailure> | null> => {
+    const t = computerT();
+    const label = dangerLabel(category);
+    if (!ctx.requestApproval) return toolFailure(t.noApprovalChannel, 'permission');
+    if (!isDangerCategoryConfirmed(ctx.sessionId, category)) {
+        // 本会话同类首次：人工确认一次（approval 交互本身就是用户真实输入，确认后本动作跳过让渡判定、
+        // 以动作响应的 li 重抬水位——见调用方 ackInjection）
+        let decision: string;
+        try {
+            decision = await ctx.requestApproval(t.approvalDanger(label, targetDesc), {
+                toolName: "click", toolCallId: `cu-danger-${ctx.sessionId}-${category}-${Date.now()}`,
+                sessionId: ctx.sessionId, cause: 'safety',
+            });
+        } catch {
+            return toolFailure(t.noApprovalChannel, 'permission');
+        }
+        if (decision === 'deny') return toolFailure(t.dangerDeniedByUser, 'permission');
+        markDangerCategoryConfirmed(ctx.sessionId, category);
+    }
+    // 倒计时（Skydive 同款：展示将做什么 + 可打断，非审批窗）
+    ctx.emitProgress?.(t.countdownProgress(label, Math.round(COUNTDOWN_MS / 1000)));
+    if (await runCountdown(COUNTDOWN_MS, ctx.abortSignal)) return toolFailure(t.countdownAborted, 'runtime');
+    return null;
+};
+
+/** 动作成功后的水位抬升：以 helper 响应的 li（含本次注入期间的用户输入）为新让渡水位。 */
+const ackInjection = (ctx: ToolContext | undefined, r: any): void => {
+    if (!ctx) return;
+    const li = Number(r?.li) || 0;
+    setAckWall(ctx.sessionId, li > 0 ? li : Date.now());
+};
+
 export const computerTools: CustomTool[] = [
     {
         type: "function",
@@ -79,7 +230,7 @@ export const computerTools: CustomTool[] = [
             validateEnvironment: computerEnvOk,
             description:
                 `截取整个虚拟桌面（多屏拼接）为视觉图像（长边降采样 ${SCREENSHOT_MAX_EDGE}px JPEG），返回屏幕物理尺寸/缩放/前台窗口与坐标换算系数（click 用虚拟桌面物理像素 = 图中坐标 × k + 原点）。` +
-                "需要看屏幕或验证界面状态时用；由任务需要驱动，勿每步必截。",
+                "需要看屏幕/验证界面时用；勿每步必截。",
             parameters: { type: "object", properties: {}, required: [] },
             safetyLevel: ToolSafetyLevel.SAFE,
             isSync: true,
@@ -118,8 +269,9 @@ export const computerTools: CustomTool[] = [
             batchAllowed: false,
             validateEnvironment: computerEnvOk,
             description:
-                "移动真实鼠标并点击虚拟桌面物理像素坐标 (x,y)（坐标系与换算系数见 screenshot/get_uia_tree 返回值；UIA 的 rect 即物理坐标可直接用）。" +
-                "button 缺省 left，right 为右键；double=true 双击。点击前必须先 screenshot 或 get_uia_tree 定位。",
+                "移动真实鼠标并点击虚拟桌面物理像素坐标 (x,y)（坐标系见 screenshot 返回值；UIA rect 即物理坐标）。" +
+                "button 缺省 left，right 为右键；double=true 双击。点击前必须先 screenshot 或 get_uia_tree 定位。" +
+                "发送/删除/支付/上传类目标自动走确认或倒计时。",
             parameters: {
                 type: "object",
                 properties: {
@@ -135,18 +287,31 @@ export const computerTools: CustomTool[] = [
             requireApproval: (args: { x?: number; y?: number; double?: boolean }) =>
                 computerT().approvalClick(Number(args?.x) || 0, Number(args?.y) || 0, args?.double === true),
             async execute(args: { x: number; y: number; button?: "left" | "right"; double?: boolean }, ctx?: ToolContext): Promise<string | ToolExecuteResult> {
-                const gate = requireComputerSession(ctx);
-                if (gate) return gate;
+                const pre = await actionPreflight(ctx, "point", { x: args?.x, y: args?.y });
+                if (!pre || !("target" in pre)) return pre as ReturnType<typeof toolFailure>;
+                const ok = pre as PreflightOk;
+                // 第三层：高危目标（发送/删除/支付/上传类控件）→ 首次人工确认 + 倒计时（尽力而为）
+                const t = computerT();
+                const targetDesc = `(${args?.x},${args?.y}) ${ok.target?.role ?? ""} "${ok.target?.name ?? ""}"`;
+                const category = classifyDanger(ok.target?.role, ok.target?.name);
+                if (category) {
+                    const denial = await dangerCountdown(ctx!, category, targetDesc);
+                    if (denial) return denial;
+                }
                 try {
                     const r = await callHelper('click', {
                         x: args?.x, y: args?.y,
                         right: args?.button === "right",
                         double: args?.double === true,
                     }, ctx?.abortSignal);
+                    ackInjection(ctx, r);
                     const desc = (args?.double === true ? "双击" : (args?.button === "right" ? "右键点击" : "左键点击"));
                     return computerT().clickOk(args?.x, args?.y, desc, fgText(r?.fg));
                 } catch (e) {
-                    return toolFailure(fillMsg(computerT().clickFail, e instanceof Error ? e.message : String(e)), 'runtime');
+                    const msg = e instanceof Error ? e.message : String(e);
+                    // helper 动作时点二次密码硬拒（闭预检→动作的竞态窗口）
+                    if (/password field/i.test(msg)) return toolFailure(t.passwordDenied, 'permission');
+                    return toolFailure(fillMsg(t.clickFail, msg), 'runtime');
                 }
             },
         },
@@ -161,7 +326,7 @@ export const computerTools: CustomTool[] = [
             validateEnvironment: computerEnvOk,
             description:
                 `向当前焦点控件逐字符键入文本（SendInput Unicode 注入，支持中文，不经剪贴板；\\n 按 Return 键注入；单次 ≤${TYPE_TEXT_MAX_CHARS} 字符）。` +
-                "先 click 聚焦输入框再调用；回车提交、Ctrl+S 保存等按键语义用 press_key，勿把控制字符塞进 text。",
+                "先 click 聚焦输入框；回车/Ctrl+S 等按键语义用 press_key。密码框与凭据输入是硬性禁区。",
             parameters: {
                 type: "object",
                 properties: {
@@ -174,16 +339,19 @@ export const computerTools: CustomTool[] = [
             requireApproval: (args: { text?: string }) =>
                 computerT().approvalType(String(args?.text ?? "").slice(0, 80)),
             async execute(args: { text: string }, ctx?: ToolContext): Promise<string | ToolExecuteResult> {
-                const gate = requireComputerSession(ctx);
-                if (gate) return gate;
+                const pre = await actionPreflight(ctx, "focused");
+                if (!pre || !("target" in pre)) return pre as ReturnType<typeof toolFailure>;
                 const text = typeof args?.text === "string" ? args.text : "";
                 if (text.length === 0) return toolFailure(computerT().typeEmpty, 'syntax');
                 if (text.length > TYPE_TEXT_MAX_CHARS) return toolFailure(computerT().typeTooLong(TYPE_TEXT_MAX_CHARS, text.length), 'syntax');
                 try {
                     const r = await callHelper('type', { text }, ctx?.abortSignal);
+                    ackInjection(ctx, r);
                     return computerT().typeOk(Number(r?.count) || 0, fgText(r?.fg));
                 } catch (e) {
-                    return toolFailure(fillMsg(computerT().typeFail, e instanceof Error ? e.message : String(e)), 'runtime');
+                    const msg = e instanceof Error ? e.message : String(e);
+                    if (/password field/i.test(msg)) return toolFailure(computerT().passwordDenied, 'permission');
+                    return toolFailure(fillMsg(computerT().typeFail, msg), 'runtime');
                 }
             },
         },
@@ -197,8 +365,8 @@ export const computerTools: CustomTool[] = [
             batchAllowed: false,
             validateEnvironment: computerEnvOk,
             description:
-                "向焦点应用发送按键/组合键。示例（照抄形态）：Return / Esc / Tab / ctrl+s / ctrl+shift+esc / alt+Tab。" +
-                "用于回车提交、快捷键保存等 type_text 输不了的按键。",
+                "向当前焦点应用发送按键/组合键。示例（照抄形态）：Return / Esc / Tab / ctrl+s / ctrl+shift+esc / alt+Tab。" +
+                "回车提交/快捷键保存用。密码框是硬性禁区。",
             parameters: {
                 type: "object",
                 properties: {
@@ -210,18 +378,67 @@ export const computerTools: CustomTool[] = [
             isSync: true,
             requireApproval: (args: { key?: string }) => computerT().approvalKey(String(args?.key ?? "")),
             async execute(args: { key: string }, ctx?: ToolContext): Promise<string | ToolExecuteResult> {
-                const gate = requireComputerSession(ctx);
-                if (gate) return gate;
+                const pre = await actionPreflight(ctx, "focused");
+                if (!pre || !("target" in pre)) return pre as ReturnType<typeof toolFailure>;
                 const key = typeof args?.key === "string" ? args.key.trim() : "";
                 if (key.length === 0) return toolFailure(computerT().keyUnknown("(空)"), 'syntax');
                 try {
                     const r = await callHelper('key', { key }, ctx?.abortSignal);
+                    ackInjection(ctx, r);
                     return computerT().keyOk(key, fgText(r?.fg));
                 } catch (e) {
                     const msg = e instanceof Error ? e.message : String(e);
                     // helper 对无法识别的键名抛 "unsupported key"——转成引导文案而非笼统失败
                     if (/unsupported key/i.test(msg)) return toolFailure(computerT().keyUnknown(key), 'syntax');
+                    if (/password field/i.test(msg)) return toolFailure(computerT().passwordDenied, 'permission');
                     return toolFailure(fillMsg(computerT().keyFail, msg), 'runtime');
+                }
+            },
+        },
+    },
+    {
+        type: "function",
+        function: {
+            name: "scroll",
+            computerUse: true,
+            planAllowed: false,
+            batchAllowed: false,
+            validateEnvironment: computerEnvOk,
+            description:
+                "在指定物理像素坐标（缺省当前鼠标位置）滚动滚轮：direction up/down，amount 格数（缺省 3，上限 10）。" +
+                "页面/列表滚动用；点按用 click。",
+            parameters: {
+                type: "object",
+                properties: {
+                    x: { type: "number", description: "滚动目标物理像素 X（可选）" },
+                    y: { type: "number", description: "滚动目标物理像素 Y（可选）" },
+                    direction: { type: "string", enum: ["up", "down"], description: "滚动方向（缺省 down）" },
+                    amount: { type: "number", description: "滚动格数（缺省 3，上限 10）" },
+                },
+                required: [],
+            },
+            safetyLevel: ToolSafetyLevel.MUTATION,
+            isSync: true,
+            requireApproval: (args: { direction?: string; amount?: number }) =>
+                computerT().approvalScroll(args?.direction === "up" ? "up" : "down", Number(args?.amount) || 3),
+            async execute(args: { x?: number; y?: number; direction?: "up" | "down"; amount?: number }, ctx?: ToolContext): Promise<string | ToolExecuteResult> {
+                const hasPoint = typeof args?.x === "number" && typeof args?.y === "number";
+                const pre = await actionPreflight(ctx, hasPoint ? "point" : "focused", hasPoint ? { x: args?.x, y: args?.y } : undefined);
+                if (!pre || !("target" in pre)) return pre as ReturnType<typeof toolFailure>;
+                const t = computerT();
+                const up = args?.direction === "up";
+                const amount = Math.min(Math.max(Math.floor(Number(args?.amount)) || 3, 1), 10);
+                try {
+                    const r = await callHelper('scroll', {
+                        x: hasPoint ? args?.x : undefined, y: hasPoint ? args?.y : undefined,
+                        up, amount,
+                    }, ctx?.abortSignal);
+                    ackInjection(ctx, r);
+                    const at = hasPoint ? ` 在 (${args?.x},${args?.y})` : "";
+                    const dir = up ? t.scrollDirUp : t.scrollDirDown;
+                    return t.scrollOk(at, dir, Number(r?.amount) || amount, fgText(r?.fg));
+                } catch (e) {
+                    return toolFailure(fillMsg(t.scrollFail, e instanceof Error ? e.message : String(e)), 'runtime');
                 }
             },
         },
@@ -239,7 +456,7 @@ export const computerTools: CustomTool[] = [
             validateEnvironment: computerEnvOk,
             description:
                 `读取前台窗口 UIA 控件树（角色/名称/AutomationId/物理坐标矩形；默认深度≤${UIA_DEFAULT_DEPTH}、节点≤${UIA_DEFAULT_NODES}，上限 ${UIA_MAX_DEPTH}/${UIA_MAX_NODES}）。` +
-                "纯文本省 token、坐标精确（rect 即 click 可用坐标）；密码控件只标记不读。视觉定位不确定时的兜底、非视觉模型的主感知通道；" +
+                "纯文本省 token、坐标精确（rect 即 click 可用坐标）；密码控件只标记不读。非视觉模型的主感知通道与视觉不确定时的兜底；" +
                 "非 UIA 应用（画布/游戏/远程桌面）无树，改用 screenshot。",
             parameters: {
                 type: "object",

@@ -66,7 +66,11 @@ public static class DscWin {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
     [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
+    [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+    [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+    [DllImport("kernel32.dll")] public static extern uint GetTickCount();
     public const int SM_X = 76; public const int SM_Y = 77; public const int SM_W = 78; public const int SM_H = 79; public const int SM_MONS = 80;
+    const uint MOUSEEVENTF_WHEEL = 0x0800;
     [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public InputUnion u; }
     [StructLayout(LayoutKind.Explicit)] public struct InputUnion { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
     [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
@@ -79,6 +83,18 @@ public static class DscWin {
     public static int PrimaryDpi() {
         try { using (System.Drawing.Graphics g = System.Drawing.Graphics.FromHwnd(IntPtr.Zero)) { return (int)Math.Round(g.DpiX); } }
         catch { return 96; }
+    }
+    public static long LastInputWallMs() {
+        try {
+            LASTINPUTINFO li = new LASTINPUTINFO();
+            li.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+            if (!GetLastInputInfo(ref li)) return 0;
+            uint age = GetTickCount() - li.dwTime;
+            return (long)(DateTime.UtcNow.Ticks / TimeSpan.TicksPerMillisecond) - age;
+        } catch { return 0; }
+    }
+    public static void Wheel(int delta) {
+        mouse_event(MOUSEEVENTF_WHEEL, 0, 0, unchecked((uint)delta), UIntPtr.Zero);
     }
     public static string ForegroundInfo() {
         IntPtr h = GetForegroundWindow();
@@ -163,6 +179,7 @@ try {
     Add-Type -AssemblyName System.Drawing | Out-Null
     Add-Type -AssemblyName UIAutomationClient | Out-Null
     Add-Type -AssemblyName UIAutomationTypes | Out-Null
+    Add-Type -AssemblyName WindowsBase | Out-Null
     Add-Type -TypeDefinition $dscCs -Language CSharp -ReferencedAssemblies System.Drawing | Out-Null
     [DscWin]::MakeDpiAware()
 } catch {
@@ -193,9 +210,32 @@ function Get-Screen {
         primaryScale = [math]::Round([DscWin]::PrimaryDpi() / 96.0, 3) }
 }
 
-function Add-Fg($data) {
+function Add-Ctx($data) {
     $parts = ([DscWin]::ForegroundInfo()).Split([char]9)
     $data.fg = @{ process = $parts[0]; title = $parts[1] }
+    $data.li = [DscWin]::LastInputWallMs()
+}
+
+function Get-ElInfo($el) {
+    try {
+        $cur = $el.Current
+        $name = $cur.Name
+        if ($null -eq $name) { $name = '' }
+        if ($name.Length -gt 60) { $name = $name.Substring(0, 60) + '...' }
+        @{ role = ($cur.ControlType.ProgrammaticName -replace '^ControlType\\.', ''); name = $name; pw = [bool]$cur.IsPassword }
+    } catch { @{ role = 'unavailable'; name = ''; pw = $false } }
+}
+
+function Get-TargetAt([double]$x, [double]$y) {
+    Get-ElInfo ([System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point($x, $y))))
+}
+
+function Get-FocusedElInfo {
+    Get-ElInfo ([System.Windows.Automation.AutomationElement]::FocusedElement)
+}
+
+function Assert-NotPassword($ti) {
+    if ($ti.pw) { throw 'target is a password field - denied (hard rule)' }
 }
 
 function Invoke-Uia([int]$maxDepth, [int]$maxNodes) {
@@ -259,14 +299,35 @@ while ($true) {
             $shot = [DscWin]::Shot(1536, 85)
             $p = $shot.Split([char]9)
             $data = @{ screen = (Get-Screen); image = @{ b64 = $p[0]; w = [int]$p[1]; h = [int]$p[2] } }
+        } elseif ($op -eq 'targetinfo') {
+            $mode = [string]$a.mode
+            if ($mode -eq 'point') {
+                if ($null -eq $a.x -or $null -eq $a.y) { throw 'targetinfo: x and y required for point mode' }
+                $data = @{ target = (Get-TargetAt ([double]$a.x) ([double]$a.y)) }
+            } elseif ($mode -eq 'focused') {
+                $data = @{ target = (Get-FocusedElInfo) }
+            } else {
+                throw ('targetinfo: unknown mode ' + $mode)
+            }
         } elseif ($op -eq 'click') {
             if ($null -eq $a.x -or $null -eq $a.y) { throw 'click: x and y are required (physical pixels)' }
             $x = [int][double]$a.x; $y = [int][double]$a.y
+            Assert-NotPassword (Get-TargetAt $x $y)
             [DscWin]::Click($x, $y, [bool]$a.right, [bool]$a.'double')
             $data = @{ x = $x; y = $y }
+        } elseif ($op -eq 'scroll') {
+            $amount = [int]$a.amount; if ($amount -le 0) { $amount = 3 }
+            if ($amount -gt 10) { $amount = 10 }
+            $up = [bool]$a.up
+            if ($null -ne $a.x -and $null -ne $a.y) { [DscWin]::SetCursorPos([int][double]$a.x, [int][double]$a.y) | Out-Null }
+            $delta = $amount * 120
+            if (-not $up) { $delta = -$delta }
+            [DscWin]::Wheel($delta)
+            $data = @{ amount = $amount; up = $up }
         } elseif ($op -eq 'type') {
             $text = [string]$a.text
             if ($text.Length -eq 0) { throw 'type: text is required' }
+            Assert-NotPassword (Get-FocusedElInfo)
             $data = @{ count = [DscWin]::SendText($text) }
         } elseif ($op -eq 'key') {
             $raw = [string]$a.key
@@ -285,6 +346,7 @@ while ($true) {
                 }
             }
             if ($null -eq $mainName) { throw ('key: no main key in "' + $raw + '"') }
+            Assert-NotPassword (Get-FocusedElInfo)
             $vk = Resolve-Vk $mainName
             foreach ($m in $mods) { [DscWin]::SendInputVk([uint16]$m, $false) }
             [DscWin]::SendInputVk($vk, $false)
@@ -302,7 +364,7 @@ while ($true) {
         } else {
             throw ('unknown op: ' + $op)
         }
-        Add-Fg $data
+        Add-Ctx $data
         $resp = @{ id = $id; ok = $true; data = $data } | ConvertTo-Json -Compress -Depth 6
     } catch {
         $resp = @{ id = $id; ok = $false; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress -Depth 3

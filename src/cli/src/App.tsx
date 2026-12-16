@@ -434,7 +434,7 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
                     state.pushInfo(S.computerSet(false, false));
                 } else {
                     authorizeComputerSession(sid);
-                    state.pushInfo(S.computerSet(true, isComputerUseEnabledForSession(sid)));
+                    state.pushInfo(S.computerSet(true, await isComputerUseEnabledForSession(sid)));
                 }
                 return true;
             }
@@ -812,7 +812,7 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
                 </Box>
 
                 <Box paddingX={1} marginTop={1} flexShrink={0}>
-                    <StatusStrip model={modelDisplay} busy={state.busy} aborting={state.aborting} planMode={state.getPlanMode()} autoMode={state.getAutoMode()} sessionShort={sessionShort} cols={cols} customLine={statusLineText} bgTasks={statusLineText ? undefined : bgRunning} />
+                    <StatusStrip model={modelDisplay} busy={state.busy} aborting={state.aborting} planMode={state.getPlanMode()} autoMode={state.getAutoMode()} computerOn={state.sessionIdRef.current ? isComputerAuthorizedSession(state.sessionIdRef.current) : false} sessionShort={sessionShort} cols={cols} customLine={statusLineText} bgTasks={statusLineText ? undefined : bgRunning} />
                 </Box>
             </Box>
         </Box>

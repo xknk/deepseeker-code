@@ -17,6 +17,8 @@ type Props = {
     aborting: boolean;
     planMode: boolean;
     autoMode: boolean;
+    /** ★ computer-use 会话授权中（P1 可见性：「computer 操作中」全程可见，方案 §3.3 第二层）。 */
+    computerOn: boolean;
     sessionShort: string;
     cols: number;
     /** P2-16 自定义状态栏文本（statusLine.command 产出）；非空则替代内置段位行。 */
@@ -25,13 +27,14 @@ type Props = {
     bgTasks?: number;
 };
 
-export const StatusStrip = ({ model, busy, aborting, planMode, autoMode, sessionShort, customLine, bgTasks }: Props): React.ReactElement => {
+export const StatusStrip = ({ model, busy, aborting, planMode, autoMode, computerOn, sessionShort, customLine, bgTasks }: Props): React.ReactElement => {
     const stateText = aborting ? S.statusAborting : busy ? S.statusStreaming : S.statusIdle;
     const stateColor = busy ? THEME.coralBright : THEME.gray;
     const bits = [
         model ? `model: ${model}` : "",
         planMode ? S.statusPlan : "",
         autoMode ? S.statusAuto : "",
+        computerOn ? S.statusComputer : "",
         `state: ${stateText}`,
         (bgTasks ?? 0) > 0 ? `● ${S.bgTasksRunning(bgTasks!)}` : "",
         sessionShort ? `session: ${sessionShort}` : "",

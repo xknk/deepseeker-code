@@ -155,6 +155,8 @@ interface StringDict {
     askTrust: (cwd: string) => string;
     optTrust: string;
     optExit: string;
+    /** ★ computer-use 会话授权中（P1 可见性，状态栏段位） */
+    statusComputer: string;
     /** 本地命令回显（/trust /archive /plan /budget /auto /thinking 与未识别命令） */
     trustEmpty: string;
     trustList: (list: string) => string;
@@ -328,6 +330,7 @@ const STRINGS: Record<Locale, StringDict> = {
         outputStyleSet: (name) => `输出风格已切换：${name}（下次回复生效）。`,
         askTrust: (cwd) => `安全检查：这是你信任的项目吗？\n${cwd}\n\nDeepSeeker-Code 将在此目录读取、编辑和执行文件。`,
         optTrust: "信任此目录",
+        statusComputer: "🖥 computer-use",
         optExit: "退出",
         trustEmpty: "已信任目录：（无）。首次进入某目录时会询问是否信任。",
         trustList: (list) => `已信任目录（撤销用 /trust <序号 或 路径>）：\n${list}\n\n撤销后需重启 CLI 生效（项目级配置仅在启动时加载）。`,
@@ -524,6 +527,7 @@ const STRINGS: Record<Locale, StringDict> = {
         outputStyleSet: (name) => `Output style: ${name} (takes effect on next reply).`,
         askTrust: (cwd) => `Quick safety check: is this a project you trust?\n${cwd}\n\nDeepSeeker-Code will read, edit, and execute files here.`,
         optTrust: "Yes, I trust this folder",
+        statusComputer: "🖥 computer-use",
         optExit: "No, exit",
         trustEmpty: "Trusted dirs: (none). You'll be asked on first entry to a directory.",
         trustList: (list) => `Trusted dirs (revoke with /trust <index or path>):\n${list}\n\nRevocation takes effect after a CLI restart (project config loads at startup only).`,

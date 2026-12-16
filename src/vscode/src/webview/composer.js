@@ -35,6 +35,13 @@ addInfo(S.cpAutoMode(state.autoMode));
 syncToolbar();
 return true;
 }
+case "computer": {
+// ★ computer-use 会话授权（feat/computer-use P1：VSCode 端接入）。授权态在 core 按 sessionId
+//   内存注册（tool/computerSession.ts），宿主进程 toggle 后回 info 行（文案在 host 侧 i18n，
+//   含总开关未开提示）；webview 不本地存授权态——重启/新会话不继承的语义由 core 注册表保证。
+vscode.postMessage({ type: "toggleComputer" });
+return true;
+}
 case "model":
 if (arg) {
 state.model = arg;
@@ -250,6 +257,7 @@ const SLASH = [
 { cmd: "/status", hintKey: "slStatus", arg: false },
 { cmd: "/plan", hintKey: "slPlan", arg: false },
 { cmd: "/auto", hintKey: "slAuto", arg: false },
+{ cmd: "/computer", hintKey: "slComputer", arg: false },
 { cmd: "/model", hintKey: "slModel", arg: true },
 { cmd: "/switch", hintKey: "slSwitch", arg: false },
 { cmd: "/thinking", hintKey: "slThinking", arg: true },

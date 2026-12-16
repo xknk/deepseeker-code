@@ -27,6 +27,7 @@ import { recordCheckpoint, listCheckpoints as listCheckpointsCore, rewindToCheck
 import { compactSessionNow } from "@/agent/truncate.ts";
 import { createWebRequestApproval } from "@/host/webHost.ts";
 import { resolveUserApprovalLock } from "@/tool/approvalGate.ts";
+import { authorizeComputerSession, revokeComputerSession, isComputerAuthorizedSession, isComputerUseEnabledForSession } from "@/tool/computerSession.ts"; // ★ computer-use（P1 VSCode 端接入）
 import type { ApprovalDecision, QuestionRequest, QuestionAnswer, IdeActionRequest, IdeActionResult } from "@/host/type.ts";
 import { MODEL_THINKING_ENABLED, MODEL_REASONING_EFFORT } from "@/llm/createModel.ts";
 import type { ThinkingLevel } from "@/agent/type.ts";
@@ -361,6 +362,9 @@ export class ChatHost {
       ideAction: (req) => this.callbacks.onIdeAction(req),
       onUIEvent: (evt: any) => this.sink(evt),
       planMode,
+      // ★ computer-use 会话授权（P1 VSCode 端）：按 sessionId 查 core 内存注册表（/computer 置位）。
+      //   未建会话/未授权 → undefined=fail-closed，computer 工具执行层早门拒答。
+      computerAuthorized: this.sessionId ? isComputerAuthorizedSession(this.sessionId) : false,
       permissionMode: !autoApprove && this.autoMode ? "auto" : undefined,
       model: this.model || undefined,
       thinkingLevel: this.thinkingLevel,
@@ -809,6 +813,20 @@ export class ChatHost {
   }
   setPlanMode(on: boolean): void {
     this.planMode = on;
+  }
+  /** ★ computer-use 会话授权（P1 VSCode 端，/computer 命令）：按 sessionId toggle core 内存注册表。
+   *  只设授权标志不改工具表；总开关未开时附提示行（工具尚未在表中）。 */
+  async toggleComputer(): Promise<void> {
+    const sid = this.sessionId;
+    if (!sid) { this.sink({ type: "info", text: this.t("computerNoSession") }); return; }
+    if (isComputerAuthorizedSession(sid)) {
+      revokeComputerSession(sid);
+      this.sink({ type: "info", text: this.t("computerExited") });
+      return;
+    }
+    authorizeComputerSession(sid);
+    const enabled = await isComputerUseEnabledForSession(sid);
+    this.sink({ type: "info", text: this.t("computerEntered") + (enabled ? "" : "\n" + this.t("computerSwitchOff")) });
   }
   setAutoMode(on: boolean): void {
     this.autoMode = on;

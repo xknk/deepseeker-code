@@ -22,7 +22,11 @@ const { agentTools } = await import("@/tool/index.ts");
 
 /** 上限（UTF-8 字节）：45,000（2026-12-04 拍板；当时实测 41.6KB，留 ~3KB 余量）。
  *  有意调高时必须留痕：在本行下方注释写明原因（新增/加长的工具、为何值得全价进固定前缀）与新值。 */
-const MAX_SCHEMA_BYTES = 45_000;
+const MAX_SCHEMA_BYTES = 45_500;
+// ↑ 45,000 → 45,500（2026-12-16，feat/computer-use P1）：computer-use 工具面新增 scroll（滚轮，
+//  方案 §4 P1 行）并为其动作类补监督式安全面文案（硬性禁区/高危确认/让渡指引，模型面必需）。
+//  已先做三轮描述收紧（44,429→45,031 被顶破前的 reclaimed ~350B），余 31B 无害差额走守门自身的
+//  「有意调高留痕」出路，不继续抠字损引导质量。
 
 const schemaBytes = (t: any): number =>
     Buffer.byteLength(JSON.stringify({
