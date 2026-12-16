@@ -369,6 +369,10 @@ describe("computer-use P2：键盘高危语义映射（七修拍板落地，Dele
         assert.equal(classifyKeyDanger("ctrl+shift+Delete", { role: "Edit" }, "chrome"), "delete", "清浏览数据组合键");
         assert.equal(classifyKeyDanger("ctrl+Delete", { role: "ListItem" }, "code"), null, "ctrl+Delete=词删除（编辑语义），放行");
         assert.equal(classifyKeyDanger("Backspace", { role: "ListItem" }, "chrome"), null, "Backspace=浏览器返回/编辑删除，不判");
+        // ★ 真机实证形态（2026-12-16 K2 诊断，Win11 explorer 文件项）：role=ListItem 带 ValuePattern——项类角色 + SelectionItem 反信号都不算可编辑
+        assert.equal(classifyKeyDanger("Delete", { role: "ListItem", patterns: ["InvokePatternIdentifiers.Pattern", "ValuePatternIdentifiers.Pattern", "SelectionItemPatternIdentifiers.Pattern", "ScrollItemPatternIdentifiers.Pattern"] }, "explorer"), "delete", "explorer 文件项（ListItem+Value+SelectionItem）裸 Delete=delete 类（K2 漏判回归钉）");
+        assert.equal(classifyKeyDanger("Delete", { role: "TreeItem", patterns: ["ValuePatternIdentifiers.Pattern"] }, "explorer"), "delete", "树项带 Value 也不豁免（树上 Delete=删文件夹）");
+        assert.equal(classifyKeyDanger("Delete", { role: "Custom", patterns: ["ValuePatternIdentifiers.Pattern", "SelectionItemPatternIdentifiers.Pattern"] }, "explorer"), "delete", "SelectionItem 反信号：可选中项≠编辑框");
     });
     it("Return：可编辑焦点 + 聊天进程清单 → send；清单外/非编辑焦点/组合键/无目标一律不触发", () => {
         assert.equal(classifyKeyDanger("Return", { role: "Edit", patterns: ["ValuePattern"] }, "Weixin"), "send", "微信回车=发送");

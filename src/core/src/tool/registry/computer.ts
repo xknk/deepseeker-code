@@ -142,12 +142,22 @@ const COUNTDOWN_MS = 3_000;
 export const CHAT_PROCESSES = ["weixin", "wechat", "qq", "tim", "telegram", "discord", "slack", "feishu", "lark", "dingtalk"];
 
 /** 可编辑焦点判定：role=Edit（文本框本体）直判；Document/Text 等宽义角色必须看 Value/Text
- *  pattern（只读文档视图无编辑 pattern——裸 Delete 对选中项是破坏性操作，不豁免）。 */
+ *  pattern（只读文档视图无编辑 pattern——裸 Delete 对选中项是破坏性操作，不豁免）。
+ *  ★ P2 真机实证修正（2026-12-16，K2 诊断）：Win11 explorer 文件项 role=ListItem 却带
+ *  ValuePattern（重命名/详细信息面板用）——纯 pattern 启发式把"选中项"误判成可编辑，裸 Delete
+ *  漏拦。两条反信号封口：项类角色（ListItem/TreeItem 等）恒不可编辑；带 SelectionItemPattern
+ *  = 可被选中项 ≠ 编辑框（explorer 文件项实证形态：Invoke+Value+SelectionItem+ScrollItem）。 */
 const EDITABLE_ROLE = /^edit$/i;
 const EDITABLE_PATTERN = /valuepattern|textpattern/i;
-const isEditableTarget = (target: TargetInfo | undefined): boolean =>
-    EDITABLE_ROLE.test(String(target?.role ?? "")) ||
-    (target?.patterns ?? []).some((p) => EDITABLE_PATTERN.test(String(p)));
+/** 项类角色：其 ValuePattern 是显示值（重命名/详情），不是可编辑文本。 */
+const ITEMISH_ROLES = /^(listitem|treeitem|dataitem|header|headeritem|menuitem|tabitem|combobox)$/i;
+const isEditableTarget = (target: TargetInfo | undefined): boolean => {
+    const role = String(target?.role ?? "");
+    if (ITEMISH_ROLES.test(role)) return false;
+    const pats = (target?.patterns ?? []).map(String);
+    if (pats.some((p) => /selectionitempattern/i.test(p))) return false;
+    return EDITABLE_ROLE.test(role) || pats.some((p) => EDITABLE_PATTERN.test(p));
+};
 
 /**
  * 键盘高危语义映射（纯函数，测试锚点）：焦点角色/pattern + 键名 → 高危类别；null=放行。
