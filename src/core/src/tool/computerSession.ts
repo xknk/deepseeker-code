@@ -167,6 +167,7 @@ const COMPUTER_FENCE = "⟦DSC:COMPUTER⟧";
  *  工具 schema description 同为模型面中文惯例。 */
 const COMPUTER_GUIDANCE = `【computer-use 使用守则】
 - 到达目标应用的优先级（勿颠倒）：先 list_windows 查清单 → 已在列表 → activate_window 直接切换（**绝不用开始菜单搜索重新开**，alt+tab/点任务栏是备选）；不在列表 → 开始菜单搜索启动一次。已在前台就直接用，任何切换都别绕路。
+- 打开/切换/操作应用程序（微信/浏览器/记事本/资源管理器等）一律走上述 computer 工具路径，**勿用 run_command 启动应用**——命令执行会触发人工审批打断任务，且绕过窗口管理。
 - 动作前先定位：优先 get_uia_tree（省 token，rect 即物理坐标），辅以 screenshot；无定位凭据不盲点坐标。
 - 截图节流：仅在需要判断界面状态时截图；连续动作（输入→回车→保存）不必每步截图，任务节点处再截。
 - 失败处理：点击无反应先重定位（get_uia_tree/截图），勿原地重复同一坐标；同点连续 2 次无效即换路径或报告用户。

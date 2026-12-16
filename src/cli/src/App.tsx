@@ -21,6 +21,7 @@ import { useChatState, type ChatRow } from "./useChatState.ts";
 import { THEME } from "./theme.ts";
 import { S, LOCAL_COMMAND_NAMES, getLocale, setLocale } from "./strings.ts";
 import { authorizeComputerSession, revokeComputerSession, isComputerAuthorizedSession, isComputerUseEnabledForSession } from "@/tool/computerSession.ts";
+import { getOrCreateSessionId } from "@/session/store.ts";
 import { writeLocale, readModelPref } from "./prefs.ts";
 import type { Locale } from "@/common/index.ts";
 import { dimRule, truncateMiddle } from "./util.ts";
@@ -427,8 +428,12 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
                 // ★ computer-use 会话授权（feat/computer-use P0，方案 §3.2）：按 sessionId 内存注册表
                 //   置位/撤销（core 的 tool/computerSession.ts），只设授权标志、不改工具表——未授权时
                 //   computer 工具由执行层早门拒答。授权不落盘：新会话/进程重启/spawn_agent 子代理不继承。
-                const sid = state.sessionIdRef.current;
-                if (!sid) { state.pushInfo(S.computerNoSession); return true; }
+                //   体验修复（2026-12-16）：无会话直接创建——「先发消息建会话」是纯入口摩擦，无安全价值。
+                let sid = state.sessionIdRef.current;
+                if (!sid) {
+                    sid = await getOrCreateSessionId(undefined);
+                    state.sessionIdRef.current = sid;
+                }
                 if (isComputerAuthorizedSession(sid)) {
                     revokeComputerSession(sid);
                     state.pushInfo(S.computerSet(false, false));

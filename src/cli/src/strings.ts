@@ -80,9 +80,7 @@ interface StringDict {
     cmdPlan: string;
     cmdAuto: string;
     /** ★ computer-use 会话授权（feat/computer-use，/computer） */
-    cmdComputer: string;
-    computerNoSession: string;
-    computerSet: (on: boolean, switchOn: boolean) => string;
+    cmdComputer: string;    computerSet: (on: boolean, switchOn: boolean) => string;
     cmdModel: string;
     cmdThinking: string;
     cmdLang: string;
@@ -343,9 +341,7 @@ const STRINGS: Record<Locale, StringDict> = {
         budgetOff: "💰 预算已关闭（不限花费）。",
         budgetUsage: "用法：/budget 0.5（元/run）· /budget off · /budget 查看",
         budgetSet: (n) => `💰 预算已设置：每 run ¥${n}（超限先提醒收敛，仍超 120% 将截断本 run）。`,
-        autoModeSet: (on) => `自动模式：${on ? "开（工作区内文件编辑由分类器自动放行，高危转人工）" : "关"}`,
-        computerNoSession: "🖥 尚无活动会话：先发送一条消息建立会话，再 /computer 进入桌面操控。",
-        computerSet: (on, switchOn) => on
+        autoModeSet: (on) => `自动模式：${on ? "开（工作区内文件编辑由分类器自动放行，高危转人工）" : "关"}`,        computerSet: (on, switchOn) => on
             ? `🖥 已进入 computer-use 会话（本会话内桌面操控工具放行、不弹逐动作审批；/computer 再输一次退出；Esc/Ctrl+C 随时可停）。${switchOn ? "" : "\n⚠️ 总开关未开：~/.deepseeker-code/settings.json 设 computerUse.enabled=true 并重开会话后，桌面工具才会进工具表。"}`
             : "🖥 已退出 computer-use 会话（授权仅本会话内存保存，新会话/重启/子代理不继承）。",
         thinkingInvalid: (arg) => `无效等级：${arg}（可选：off 关闭 / high 常规 / max 深度）`,
@@ -540,9 +536,7 @@ const STRINGS: Record<Locale, StringDict> = {
         budgetOff: "💰 Budget disabled (no cap).",
         budgetUsage: "Usage: /budget 0.5 (¥/run) · /budget off · /budget to view",
         budgetSet: (n) => `💰 Budget set: ¥${n} per run (soft nudge on breach, hard truncation at 120%).`,
-        autoModeSet: (on) => `Auto mode: ${on ? "on (in-workspace file edits auto-approved by classifier, risky ops to human)" : "off"}`,
-        computerNoSession: "🖥 No active session yet: send a message first to create one, then /computer to enter desktop control.",
-        computerSet: (on, switchOn) => on
+        autoModeSet: (on) => `Auto mode: ${on ? "on (in-workspace file edits auto-approved by classifier, risky ops to human)" : "off"}`,        computerSet: (on, switchOn) => on
             ? `🖥 Entered computer-use session (desktop-control tools are unlocked without per-action approval prompts for this session; run /computer again to leave; Esc/Ctrl+C always stops).${switchOn ? "" : "\n⚠️ Master switch is off: set computerUse.enabled=true in ~/.deepseeker-code/settings.json and start a new session for the desktop tools to appear in the tool table."}`
             : "🖥 Left the computer-use session (authorization is per-session in memory only; never inherited across new sessions/restarts/subagents).",
         thinkingInvalid: (arg) => `Invalid level: ${arg} (choose: off / high / max)`,

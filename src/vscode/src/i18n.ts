@@ -95,9 +95,7 @@ const STRINGS: Record<UiLocale, Record<string, any>> = {
     autoExecuteOn: "⚡ 已进入自动执行：实现阶段工具将免审批直接运行。",
     planStayed: "✋ 已留在计划模式：继续输入补充要求，模型将修订方案后再次提交（/plan 或模式面板可退出）。",
     computerEntered: "🖥 已进入 computer-use 会话（本会话内桌面操控工具放行、不弹逐动作审批；高危动作首次确认+倒计时；/computer 再输一次退出）。",
-    computerExited: "🖥 已退出 computer-use 会话（授权仅本会话内存保存，新会话/重启/子代理不继承）。",
-    computerNoSession: "🖥 尚无活动会话：先发送一条消息建立会话，再 /computer 进入桌面操控。",
-    computerSwitchOff: "（提示）总开关未开：~/.deepseeker-code/settings.json 设 computerUse.enabled=true（或受信任项目的项目级 settings）并重开会话后，桌面工具才会进工具表。",
+    computerExited: "🖥 已退出 computer-use 会话（授权仅本会话内存保存，新会话/重启/子代理不继承）。",    computerSwitchOff: "（提示）总开关未开：~/.deepseeker-code/settings.json 设 computerUse.enabled=true（或受信任项目的项目级 settings）并重开会话后，桌面工具才会进工具表。",
     bangUsage: "用法：!<shell 命令>（如 !git status）；输出会带入下轮对话上下文。",
     bangHead: (r: { timedOut: boolean; ok: boolean; exitCode: number | null }) =>
       r.timedOut ? "⏱ 超时中止" : r.ok ? "✅ 退出码 0" : r.exitCode != null ? `❌ 退出码 ${r.exitCode}` : "❌ 已中止",
@@ -219,9 +217,7 @@ const STRINGS: Record<UiLocale, Record<string, any>> = {
     autoExecuteOn: "⚡ Auto-execute on: implementation-phase tools run without approval.",
     planStayed: "✋ Staying in plan mode: keep typing requirements and the model will revise the plan (/plan or the mode panel exits).",
     computerEntered: "🖥 Entered computer-use session (desktop-control tools are unlocked without per-action approval prompts for this session; dangerous actions get first-confirm + countdown; run /computer again to leave).",
-    computerExited: "🖥 Left the computer-use session (authorization is per-session in memory only; never inherited across new sessions/restarts/subagents).",
-    computerNoSession: "🖥 No active session yet: send a message first to create one, then /computer to enter desktop control.",
-    computerSwitchOff: "(hint) Master switch is off: set computerUse.enabled=true in ~/.deepseeker-code/settings.json (or a trusted project's project settings) and start a new session for the desktop tools to appear in the tool table.",
+    computerExited: "🖥 Left the computer-use session (authorization is per-session in memory only; never inherited across new sessions/restarts/subagents).",    computerSwitchOff: "(hint) Master switch is off: set computerUse.enabled=true in ~/.deepseeker-code/settings.json (or a trusted project's project settings) and start a new session for the desktop tools to appear in the tool table.",
     bangUsage: "Usage: !<shell command> (e.g. !git status); output joins the next turn's context.",
     bangHead: (r: { timedOut: boolean; ok: boolean; exitCode: number | null }) =>
       r.timedOut ? "⏱ timed out" : r.ok ? "✅ exit 0" : r.exitCode != null ? `❌ exit ${r.exitCode}` : "❌ aborted",

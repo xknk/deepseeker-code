@@ -815,10 +815,14 @@ export class ChatHost {
     this.planMode = on;
   }
   /** ★ computer-use 会话授权（P1 VSCode 端，/computer 命令）：按 sessionId toggle core 内存注册表。
-   *  只设授权标志不改工具表；总开关未开时附提示行（工具尚未在表中）。 */
+   *  只设授权标志不改工具表；总开关未开时附提示行（工具尚未在表中）。
+   *  体验修复（2026-12-16）：无会话直接创建（同 runOnce 的 getOrCreateSessionId 模式）——入口摩擦无安全价值。 */
   async toggleComputer(): Promise<void> {
-    const sid = this.sessionId;
-    if (!sid) { this.sink({ type: "info", text: this.t("computerNoSession") }); return; }
+    let sid = this.sessionId;
+    if (!sid) {
+      sid = await getOrCreateSessionId(undefined);
+      this.setSessionId(sid);
+    }
     if (isComputerAuthorizedSession(sid)) {
       revokeComputerSession(sid);
       this.sink({ type: "info", text: this.t("computerExited") });
