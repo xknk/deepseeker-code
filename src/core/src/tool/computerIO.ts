@@ -65,6 +65,7 @@ public static class DscWin {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
     [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
     [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
@@ -118,32 +119,55 @@ public static class DscWin {
     [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
     [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
-    // Collect visible top-level windows (alt-tab like: has title, visible, not tool window)
+    // IME/host noise windows hosted inside real app processes (their process name matches the
+    // app, so activate("weixin") could hit them instead of the real window - user report follow-up)
+    private static readonly System.Collections.Generic.HashSet<string> NoiseTitles = new System.Collections.Generic.HashSet<string> {
+        "MSCTFIME UI", "Default IME", "OleMainThreadWndName", "CiceroUIWndFrame", "GDI+ Window", "DDE Server Window"
+    };
+    // Collect titled top-level windows incl. hidden/tray ones (v flag: visible=1/hidden=0) -
+    // tray-minimized apps (WeChat etc.) hide their window; filtering them out made the agent
+    // think the app was not running and fall back to menu search (user report 2026-12-16).
     public static System.Collections.Generic.List<string> ListWindows() {
         var list = new System.Collections.Generic.List<string>();
+        var hiddenSeen = new System.Collections.Generic.HashSet<string>();
         EnumWindows((h, l) => {
             try {
-                if (!IsWindowVisible(h)) return true;
                 if (GetWindowTextLength(h) == 0) return true;
                 StringBuilder sb = new StringBuilder(512);
                 GetWindowText(h, sb, 512);
                 string title = sb.ToString();
                 if (title.Length == 0) return true;
+                if (NoiseTitles.Contains(title)) return true;
                 uint pid; GetWindowThreadProcessId(h, out pid);
                 string proc = "?";
                 try { proc = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
-                list.Add(proc + "\\t" + title + "\\t" + h.ToInt64());
+                bool vis = IsWindowVisible(h);
+                if (!vis) {
+                    // hidden windows: one per process (longest title wins) - tray apps matter,
+                    // overlay/system spam does not; keeps the list model-friendly
+                    string key = proc.ToLowerInvariant();
+                    if (hiddenSeen.Contains(key)) {
+                        for (int i = 0; i < list.Count; i++) {
+                            string[] p = list[i].Split('\\t');
+                            if (p.Length >= 4 && p[0].ToLowerInvariant() == key && p[1].Length < title.Length) { list[i] = proc + "\\t" + title + "\\t" + h.ToInt64() + "\\t0"; return true; }
+                        }
+                        return true;
+                    }
+                    hiddenSeen.Add(key);
+                }
+                list.Add(proc + "\\t" + title + "\\t" + h.ToInt64() + "\\t" + (vis ? "1" : "0"));
             } catch { }
             return true;
         }, IntPtr.Zero);
         return list;
     }
-    // Activate by handle: restore if minimized, bypass foreground lock via AttachThreadInput
+    // Activate by handle: restore if minimized, SHOW if hidden (tray), bypass foreground lock via AttachThreadInput
     public static bool ActivateWindow(long handle) {
         IntPtr h = new IntPtr(handle);
-        if (h == IntPtr.Zero || !IsWindowVisible(h)) return false;
+        if (h == IntPtr.Zero) return false;
         if (GetForegroundWindow() == h) return true;
         if (IsIconic(h)) ShowWindow(h, 9); // SW_RESTORE
+        else if (!IsWindowVisible(h)) ShowWindow(h, 5); // SW_SHOW (hidden/tray window)
         uint fgPid; uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out fgPid);
         uint cur = GetCurrentThreadId();
         bool attached = false;
@@ -151,6 +175,14 @@ public static class DscWin {
             if (fgThread != 0 && fgThread != cur) attached = AttachThreadInput(cur, fgThread, true);
             SetForegroundWindow(h);
             BringWindowToTop(h);
+            if (GetForegroundWindow() != h) {
+                // foreground-lock fallback (classic): synthesize an ALT press to earn the
+                // SetForegroundWindow right, then retry - handles rapid successive switches
+                keybd_event(0x12, 0, 0, UIntPtr.Zero);
+                SetForegroundWindow(h);
+                keybd_event(0x12, 0, 2, UIntPtr.Zero);
+                BringWindowToTop(h);
+            }
         } finally {
             if (attached) AttachThreadInput(cur, fgThread, false);
         }
@@ -161,9 +193,11 @@ public static class DscWin {
         string q = (query ?? "").ToLowerInvariant();
         foreach (string w in ListWindows()) {
             string[] p = w.Split('\\t');
-            if (p.Length < 3) continue;
+            if (p.Length < 4) continue;
             if (p[0].ToLowerInvariant().Contains(q) || p[1].ToLowerInvariant().Contains(q)) hits.Add(w);
         }
+        // prefer visible windows (real app window) over tray/message windows
+        hits.Sort((x, y) => (x.EndsWith("\\t1") ? 0 : 1) - (y.EndsWith("\\t1") ? 0 : 1));
         return hits;
     }
     public static void Click(int x, int y, bool right, bool dbl) {
@@ -422,12 +456,14 @@ while ($true) {
         } elseif ($op -eq 'info') {
             $data = @{ screen = (Get-Screen) }
         } elseif ($op -eq 'winlist') {
-            $data = @{ windows = @([DscWin]::ListWindows() | ForEach-Object { $p = $_.Split([char]9); @{ process = $p[0]; title = $p[1] } }) }
+            $data = @{ windows = @([DscWin]::ListWindows() | ForEach-Object { $p = $_.Split([char]9); @{ process = $p[0]; title = $p[1]; v = ($p[3] -eq '1') } }) }
         } elseif ($op -eq 'activate') {
-            $q = [string]$a.query
-            if ($q.Length -eq 0) { throw 'activate: query is required (title/process substring)' }
-            $hits = [DscWin]::FindWindows($q)
-            if ($hits.Count -eq 0) { throw ('activate: no window matches "' + $q + '"') }
+            $qs = @([string]$a.query) + @($a.queries | ForEach-Object { [string]$_ })
+            $qs = @($qs | Where-Object { $_ -and $_.Length -gt 0 } | Select-Object -Unique)
+            if ($qs.Count -eq 0) { throw 'activate: query is required (title/process substring)' }
+            $hits = @()
+            foreach ($q in $qs) { $hits = [DscWin]::FindWindows($q); if ($hits.Count -gt 0) { break } }
+            if ($hits.Count -eq 0) { throw ('activate: no window matches "' + ($qs -join '/') + '"') }
             $parts = $hits[0].Split([char]9)
             if (-not [DscWin]::ActivateWindow([int64]$parts[2])) { throw ('activate: failed to bring to front: ' + $parts[1]) }
             $data = @{ activated = $parts[1]; matches = $hits.Count }

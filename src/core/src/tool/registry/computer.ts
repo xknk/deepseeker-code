@@ -570,7 +570,7 @@ export const computerTools: CustomTool[] = [
             maxOutputCharacters: 6000,
             validateEnvironment: computerEnvOk,
             description:
-                "列出可见顶层窗口（进程名+标题）。到目标应用先查此表：在则 activate_window 切换（勿搜索勿重开），不在才启动。",
+                "列出顶层窗口（进程+标题，含托盘/后台隐藏窗口，标[后台]）。到目标应用先查此表：在则 activate_window 切换（勿搜索勿重开），不在才启动。",
             parameters: { type: "object", properties: {}, required: [] },
             safetyLevel: ToolSafetyLevel.SAFE,
             isSync: true,
@@ -581,7 +581,7 @@ export const computerTools: CustomTool[] = [
                     const r = await callHelper('winlist', undefined, ctx?.abortSignal);
                     const t = computerT();
                     const list: any[] = Array.isArray(r?.windows) ? r.windows : [];
-                    const lines = list.map((w) => `- ${w?.process ?? "?"}  "${String(w?.title ?? "").slice(0, 60)}"`);
+                    const lines = list.map((w) => `- ${w?.process ?? "?"}  "${String(w?.title ?? "").slice(0, 60)}"${w?.v === false ? "  [后台]" : ""}`);
                     return t.winlistOk(list.length, fgText(r?.fg)) + (lines.length ? "\n" + lines.join("\n") : "\n(无可见窗口)");
                 } catch (e) {
                     return toolFailure(fillMsg(computerT().winlistFail, e instanceof Error ? e.message : String(e)), 'runtime');
@@ -614,8 +614,14 @@ export const computerTools: CustomTool[] = [
                 if (gate) return gate;
                 const q = typeof args?.query === "string" ? args.query.trim() : "";
                 if (!q) return toolFailure(computerT().activateEmpty, 'syntax');
+                // 常用应用中文别名 → 进程名候选（托盘态标题如 WxTrayIconMessageWindow 不含中文，须按进程兜底）
+                const ALIAS: Record<string, string[]> = {
+                    "微信": ["weixin", "wechat"], "飞书": ["feishu", "lark"], "钉钉": ["dingtalk"],
+                    "记事本": ["notepad"], "浏览器": ["chrome", "msedge"], "资源管理器": ["explorer"], "终端": ["windowsterminal"],
+                };
+                const queries = [q, ...(ALIAS[q] ?? [])];
                 try {
-                    const r = await callHelper('activate', { query: q }, ctx?.abortSignal);
+                    const r = await callHelper('activate', { query: q, queries }, ctx?.abortSignal);
                     ackInjection(ctx, r);
                     return computerT().activateOk(String(r?.activated ?? "?"), Number(r?.matches) || 1, fgText(r?.fg));
                 } catch (e) {
