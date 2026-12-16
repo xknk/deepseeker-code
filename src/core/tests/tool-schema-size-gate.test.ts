@@ -22,11 +22,15 @@ const { agentTools } = await import("@/tool/index.ts");
 
 /** 上限（UTF-8 字节）：45,000（2026-12-04 拍板；当时实测 41.6KB，留 ~3KB 余量）。
  *  有意调高时必须留痕：在本行下方注释写明原因（新增/加长的工具、为何值得全价进固定前缀）与新值。 */
-const MAX_SCHEMA_BYTES = 45_500;
+const MAX_SCHEMA_BYTES = 46_200;
 // ↑ 45,000 → 45,500（2026-12-16，feat/computer-use P1）：computer-use 工具面新增 scroll（滚轮，
 //  方案 §4 P1 行）并为其动作类补监督式安全面文案（硬性禁区/高危确认/让渡指引，模型面必需）。
 //  已先做三轮描述收紧（44,429→45,031 被顶破前的 reclaimed ~350B），余 31B 无害差额走守门自身的
 //  「有意调高留痕」出路，不继续抠字损引导质量。
+// ↑ 45,500 → 46,200（2026-12-16，feat/computer-use P2）：新增窗口管理两工具 list_windows /
+//  activate_window（Win32 EnumWindows/SetForegroundWindow 确定性切换，用户真机反馈「每次先搜索
+//  而非直切已开窗口」的对症解）。两工具描述已收紧一轮（净增 ~790B→~650B），45,927 顶破旧上限
+//  427B 属功能净增非失控；继续抠字会伤「到达优先级」行为引导，不取。
 
 const schemaBytes = (t: any): number =>
     Buffer.byteLength(JSON.stringify({

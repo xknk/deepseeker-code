@@ -64,6 +64,12 @@ export const COMPUTER_STRINGS = {
         scrollDirUp: "向上",
         scrollDirDown: "向下",
         approvalScroll: (dir: string, n: number) => `让 agent 在桌面${dir === "up" ? "向上" : "向下"}滚动滚轮 ${n} 格？`,
+        winlistOk: (n: number, fg: string) => `✅ 当前可见顶层窗口 ${n} 个（进程 + "标题"；activate_window 按子串切换）。前台：${fg}。`,
+        winlistFail: "[枚举窗口失败]: {msg}",
+        activateOk: (title: string, matches: number, fg: string) => `✅ 已切换到窗口「${title}」（匹配 ${matches} 个取最前）。当前前台：${fg}。`,
+        activateFail: "[切换窗口失败]: {msg}",
+        activateEmpty: "❌ query 不能为空（窗口标题或进程名子串，如：微信 / Weixin / 记事本）。",
+        approvalActivate: (q: string) => `让 agent 把窗口切到前台（匹配「${q}」）？`,
     },
     en: {
         gateNotAuthorized: "[computer-use not authorized] This tool belongs to the desktop-control tool face: ask the user to enter a computer-use session via /computer in the CLI first (a tool being in the table ≠ being authorized; authorization is per-session and never inherited across restarts/new sessions/subagents).",
@@ -119,6 +125,12 @@ export const COMPUTER_STRINGS = {
         scrollDirUp: "up",
         scrollDirDown: "down",
         approvalScroll: (dir: string, n: number) => `Let the agent scroll the desktop wheel ${dir} ${n} notch(es)?`,
+        winlistOk: (n: number, fg: string) => `✅ ${n} visible top-level windows (process + "title"; use activate_window with a substring to switch). Foreground: ${fg}.`,
+        winlistFail: "[List windows failed]: {msg}",
+        activateOk: (title: string, matches: number, fg: string) => `✅ Switched to window "${title}" (${matches} match(es), first taken). Foreground now: ${fg}.`,
+        activateFail: "[Activate window failed]: {msg}",
+        activateEmpty: "❌ query must not be empty (title or process substring, e.g. Weixin / notepad / chrome).",
+        approvalActivate: (q: string) => `Let the agent bring the window matching "${q}" to the foreground?`,
     },
 } satisfies LocaleTable;
 

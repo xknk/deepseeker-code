@@ -256,7 +256,9 @@ const dangerCountdown = async (ctx: ToolContext, category: ComputerDangerCategor
     if (!countdownOnly && !ctx.requestApproval) return toolFailure(t.noApprovalChannel, 'permission');
     if (!countdownOnly && !isDangerCategoryConfirmed(ctx.sessionId, category)) {
         // 本会话同类首次：人工确认一次（approval 交互本身就是用户真实输入，确认后本动作跳过让渡判定、
-        // 以动作响应的 li 重抬水位——见调用方 ackInjection）
+        // 以动作响应的 li 重抬水位——见调用方 ackInjection）。TS 窄化兜底：块内重查通道（countdownOnly
+        // 路径不进本块，但控制流分析不跨分支共享上一行的非空结论）
+        if (!ctx.requestApproval) return toolFailure(t.noApprovalChannel, 'permission');
         let decision: string;
         try {
             decision = await ctx.requestApproval(t.approvalDanger(label, targetDesc), {
@@ -554,6 +556,70 @@ export const computerTools: CustomTool[] = [
                     return head + String(r?.tree ?? "");
                 } catch (e) {
                     return toolFailure(fillMsg(computerT().uiaFail, e instanceof Error ? e.message : String(e)), 'runtime');
+                }
+            },
+        },
+    },
+    {
+        type: "function",
+        function: {
+            name: "list_windows",
+            computerUse: true,
+            planAllowed: false,
+            batchAllowed: false,
+            maxOutputCharacters: 6000,
+            validateEnvironment: computerEnvOk,
+            description:
+                "列出可见顶层窗口（进程名+标题）。到目标应用先查此表：在则 activate_window 切换（勿搜索勿重开），不在才启动。",
+            parameters: { type: "object", properties: {}, required: [] },
+            safetyLevel: ToolSafetyLevel.SAFE,
+            isSync: true,
+            async execute(_args: Record<string, never>, ctx?: ToolContext): Promise<string | ToolExecuteResult> {
+                const gate = requireComputerSession(ctx);
+                if (gate) return gate;
+                try {
+                    const r = await callHelper('winlist', undefined, ctx?.abortSignal);
+                    const t = computerT();
+                    const list: any[] = Array.isArray(r?.windows) ? r.windows : [];
+                    const lines = list.map((w) => `- ${w?.process ?? "?"}  "${String(w?.title ?? "").slice(0, 60)}"`);
+                    return t.winlistOk(list.length, fgText(r?.fg)) + (lines.length ? "\n" + lines.join("\n") : "\n(无可见窗口)");
+                } catch (e) {
+                    return toolFailure(fillMsg(computerT().winlistFail, e instanceof Error ? e.message : String(e)), 'runtime');
+                }
+            },
+        },
+    },
+    {
+        type: "function",
+        function: {
+            name: "activate_window",
+            computerUse: true,
+            planAllowed: false,
+            batchAllowed: false,
+            validateEnvironment: computerEnvOk,
+            description:
+                "按标题/进程名子串把已打开窗口切到前台（大小写不敏感，多匹配取最前）。到达目标应用的优先手段，勿搜索重开。",
+            parameters: {
+                type: "object",
+                properties: {
+                    query: { type: "string", description: "标题或进程子串（如 微信 / chrome）" },
+                },
+                required: ["query"],
+            },
+            safetyLevel: ToolSafetyLevel.MUTATION,
+            isSync: true,
+            requireApproval: (args: { query?: string }) => computerT().approvalActivate(String(args?.query ?? "").slice(0, 40)),
+            async execute(args: { query: string }, ctx?: ToolContext): Promise<string | ToolExecuteResult> {
+                const gate = requireComputerSession(ctx);
+                if (gate) return gate;
+                const q = typeof args?.query === "string" ? args.query.trim() : "";
+                if (!q) return toolFailure(computerT().activateEmpty, 'syntax');
+                try {
+                    const r = await callHelper('activate', { query: q }, ctx?.abortSignal);
+                    ackInjection(ctx, r);
+                    return computerT().activateOk(String(r?.activated ?? "?"), Number(r?.matches) || 1, fgText(r?.fg));
+                } catch (e) {
+                    return toolFailure(fillMsg(computerT().activateFail, e instanceof Error ? e.message : String(e)), 'runtime');
                 }
             },
         },

@@ -34,7 +34,7 @@ const {
 const { resetComputerHelperForTest, HELPER_SCRIPT } = await import("@/tool/computerIO.ts");
 const { processToolCall } = await import("@/agent/toolExecution.ts");
 
-const COMPUTER_NAMES = ["screenshot", "click", "type_text", "press_key", "scroll", "get_uia_tree"];
+const COMPUTER_NAMES = ["screenshot", "click", "type_text", "press_key", "scroll", "get_uia_tree", "list_windows", "activate_window"];
 const ACTION_NAMES = ["click", "type_text", "press_key", "scroll"];
 const settingsPath = path.join(SANDBOX, "settings.json");
 const writeSettings = async (enabled: boolean | null): Promise<void> => {
@@ -96,8 +96,8 @@ const callFake = (rawTools: any[], ctx: any): Promise<any> => processToolCall(
 );
 
 describe("computer-use：协议声明红线自检", () => {
-    it("六工具全部声明：planAllowed:false / computerUse / batchAllowed:false / isSync:true / validateEnvironment", () => {
-        assert.equal(computerTools.length, 6, "P0 五工具 + P1 scroll");
+    it("八工具全部声明：planAllowed:false / computerUse / batchAllowed:false / isSync:true / validateEnvironment", () => {
+        assert.equal(computerTools.length, 8, "P0 五工具 + P1 scroll + P2 窗口两件（list/activate）");
         assert.deepEqual(computerTools.map((t: any) => t.function.name).sort(), [...COMPUTER_NAMES].sort());
         assert.ok(agentTools.some((t: any) => t.function.name === "screenshot"), "computerTools 已在 tool/index.ts 聚合");
         for (const t of computerTools as any[]) {
@@ -135,7 +135,7 @@ describe("computer-use：协议声明红线自检", () => {
 });
 
 describe("computer-use P0：验收 1 —— 开关关闭时工具表与 main 逐字节一致", () => {
-    it("enabled 缺省（关）→ validateEnvironment 恰好剔除六个 computer 工具，其余序列与 schema 字节不变", async () => {
+    it("enabled 缺省（关）→ validateEnvironment 恰好剔除八个 computer 工具，其余序列与 schema 字节不变", async () => {
         resetComputerSessionStateForTest();
         await writeSettings(null); // 无 computerUse 键 = 默认关
         const filtered = await filterByEnvironment(agentTools as any[], baseCtx("s_closed"));
@@ -290,7 +290,7 @@ describe("computer-use P0：验收 8 后半 —— /computer 不改工具表（�
         const a = await filterByEnvironment(agentTools as any[], baseCtx("s_tbl_auth", { computerAuthorized: true }));
         const b = await filterByEnvironment(agentTools as any[], baseCtx("s_tbl_plain", { computerAuthorized: undefined }));
         assert.equal(JSON.stringify(a.map(cleanSchema)), JSON.stringify(b.map(cleanSchema)), "授权与否不翻转工具表");
-        assert.ok(a.some((t: any) => t.function.name === "screenshot"), "开关开时六个工具在表（enabled=true）");
+        assert.ok(a.some((t: any) => t.function.name === "screenshot"), "开关开时八个工具在表（enabled=true）");
         resetComputerSessionStateForTest();
     });
 });

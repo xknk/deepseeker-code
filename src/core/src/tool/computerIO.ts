@@ -108,6 +108,64 @@ public static class DscWin {
         if (title.Length == 0) title = "?";
         return proc + "\\t" + title;
     }
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr l);
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    // Collect visible top-level windows (alt-tab like: has title, visible, not tool window)
+    public static System.Collections.Generic.List<string> ListWindows() {
+        var list = new System.Collections.Generic.List<string>();
+        EnumWindows((h, l) => {
+            try {
+                if (!IsWindowVisible(h)) return true;
+                if (GetWindowTextLength(h) == 0) return true;
+                StringBuilder sb = new StringBuilder(512);
+                GetWindowText(h, sb, 512);
+                string title = sb.ToString();
+                if (title.Length == 0) return true;
+                uint pid; GetWindowThreadProcessId(h, out pid);
+                string proc = "?";
+                try { proc = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName; } catch { }
+                list.Add(proc + "\\t" + title + "\\t" + h.ToInt64());
+            } catch { }
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+    // Activate by handle: restore if minimized, bypass foreground lock via AttachThreadInput
+    public static bool ActivateWindow(long handle) {
+        IntPtr h = new IntPtr(handle);
+        if (h == IntPtr.Zero || !IsWindowVisible(h)) return false;
+        if (GetForegroundWindow() == h) return true;
+        if (IsIconic(h)) ShowWindow(h, 9); // SW_RESTORE
+        uint fgPid; uint fgThread = GetWindowThreadProcessId(GetForegroundWindow(), out fgPid);
+        uint cur = GetCurrentThreadId();
+        bool attached = false;
+        try {
+            if (fgThread != 0 && fgThread != cur) attached = AttachThreadInput(cur, fgThread, true);
+            SetForegroundWindow(h);
+            BringWindowToTop(h);
+        } finally {
+            if (attached) AttachThreadInput(cur, fgThread, false);
+        }
+        return GetForegroundWindow() == h;
+    }
+    public static System.Collections.Generic.List<string> FindWindows(string query) {
+        var hits = new System.Collections.Generic.List<string>();
+        string q = (query ?? "").ToLowerInvariant();
+        foreach (string w in ListWindows()) {
+            string[] p = w.Split('\\t');
+            if (p.Length < 3) continue;
+            if (p[0].ToLowerInvariant().Contains(q) || p[1].ToLowerInvariant().Contains(q)) hits.Add(w);
+        }
+        return hits;
+    }
     public static void Click(int x, int y, bool right, bool dbl) {
         if (!SetCursorPos(x, y)) throw new Win32Exception(Marshal.GetLastWin32Error(), "SetCursorPos failed");
         const uint LEFT_DOWN = 0x02; const uint LEFT_UP = 0x04; const uint RIGHT_DOWN = 0x08; const uint RIGHT_UP = 0x10;
@@ -363,6 +421,16 @@ while ($true) {
             $data = @{ tree = $r.tree; truncated = [bool]$r.truncated; nodes = [int]$r.nodes }
         } elseif ($op -eq 'info') {
             $data = @{ screen = (Get-Screen) }
+        } elseif ($op -eq 'winlist') {
+            $data = @{ windows = @([DscWin]::ListWindows() | ForEach-Object { $p = $_.Split([char]9); @{ process = $p[0]; title = $p[1] } }) }
+        } elseif ($op -eq 'activate') {
+            $q = [string]$a.query
+            if ($q.Length -eq 0) { throw 'activate: query is required (title/process substring)' }
+            $hits = [DscWin]::FindWindows($q)
+            if ($hits.Count -eq 0) { throw ('activate: no window matches "' + $q + '"') }
+            $parts = $hits[0].Split([char]9)
+            if (-not [DscWin]::ActivateWindow([int64]$parts[2])) { throw ('activate: failed to bring to front: ' + $parts[1]) }
+            $data = @{ activated = $parts[1]; matches = $hits.Count }
         } else {
             throw ('unknown op: ' + $op)
         }
@@ -491,6 +559,8 @@ const OP_TIMEOUT_MS: Record<string, number> = {
     type: 8_000,
     key: 6_000,
     info: 10_000,
+    winlist: 8_000,
+    activate: 6_000,
 };
 
 /**

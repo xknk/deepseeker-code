@@ -33,6 +33,8 @@ const S0: Record<string, "hidden" | "safe" | "edit" | "card"> = {
     press_key: "hidden",
     scroll: "hidden",
     get_uia_tree: "hidden",
+    list_windows: "hidden",
+    activate_window: "hidden",
     // —— 编辑白名单（MUTATION 级，审批自动应答器 allow-once）——
     edit_file: "edit",
     create_file: "edit",

@@ -143,11 +143,11 @@ describe("工具策略声明化防漂移（#8a：新增工具只声明不动名�
             .sort();
         assert.deepEqual(excluded,
             [
-                "click", "get_uia_tree", "press_key", "run_workflow", "screenshot",
+                "activate_window", "click", "get_uia_tree", "list_windows", "press_key", "run_workflow", "screenshot",
                 "scroll", "spawn_agent", "stop_background_task", "type_text", "wait_http_ready",
             ],
-            "显式排除面（花钱的子代理两件套 + 杀进程 + 联网等待 + computer-use 六工具：计划模式不点桌面、"
-            + "读屏在计划模式同样无意义，feat/computer-use P0/P1）；新 SAFE 带副作用工具出现时须显式登记 false");
+            "显式排除面（花钱的子代理两件套 + 杀进程 + 联网等待 + computer-use 八工具：计划模式不点桌面、"
+            + "读屏在计划模式同样无意义，feat/computer-use P0-P2）；新 SAFE 带副作用工具出现时须显式登记 false");
     });
 
     it("⑤c V9 十八样本端到端（planMode:true + execute 桩）：14 个 SAFE 执行、4 个显式排除被拒、非 SAFE 照旧被拒", async () => {
