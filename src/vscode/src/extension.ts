@@ -43,7 +43,7 @@ let untrustDirFn: (dir: string) => Promise<boolean> = async () => false;
 /** 会话存在性检查（页签复活时校验序列化态里的会话 id；activate 第 4 步动态 import 后赋值）。 */
 let sessionExistsFn: (id: string) => Promise<boolean> = async () => false;
 /** /model 选择器的内置候选清单（activate 第 4 步动态 import 后赋值）。 */
-let selectableModels: string[] = ["deepseek-flash", "deepseek-v4-pro", "deepseek-flash-vision-exp"];
+let selectableModels: string[] = ["deepseek-flash", "deepseek-v4-pro"];
 /** 全局默认模型名（core MODEL_NAME 的回退快照：env 未配时为 deepseek-flash）。状态快照下发「生效模型」用。 */
 let modelName = "deepseek-flash";
 /** per-workspace 持久化（模型选择等）；activate 赋值。 */
