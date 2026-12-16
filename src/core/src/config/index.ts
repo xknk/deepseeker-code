@@ -138,7 +138,7 @@ export const appConfig = {
  * 切到大窗口模型时过早压缩（白击穿前缀缓存）。本表按模型 id 给出差异化工作窗口。
  *
  *  - 缺省（表外模型）保守回退 appConfig.MAX_HISTORY_TOKENS（= 现状行为，零回归）；
- *  - 当前三款在售模型（SELECTABLE_MODELS）刻意**不填表**：MAX_HISTORY_TOKENS=250K 本就是针对
+ *  - 当前三款在售模型（SELECTABLE_MODELS；2026-12-16 起两款——vision-exp 已被 API 拒收，见 createModel.ts）刻意**不填表**：MAX_HISTORY_TOKENS=250K 本就是针对
  *    DeepSeek-V4（标称 1M）按编码甜点区裁定的产品决策（见上方 MAX_HISTORY_TOKENS 注释），
  *    不是「未感知模型差异」——臆造差异化数字反而推翻已调好的甜点区；
  *  - 日后接入窗口不同的模型（如 32K 轻量档），在此填 `"<modelId>": <tokens>` 即全局生效
