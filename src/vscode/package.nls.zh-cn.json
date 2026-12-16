@@ -12,7 +12,7 @@
   "cmd.viewBatchQueue": "DeepSeeker-Code: 查看挂机队列",
   "config.apiKey": "DeepSeek API Key。**推荐留空**，改为设环境变量 `DEEP_SEEK_API_KEY`（密钥不落 settings.json、不随机器迁移）。留空时自动回退读取该环境变量。此配置 scope 为 `machine`，不会被 Settings Sync 同步到云端。",
   "config.model": "默认模型（如 deepseek-flash / deepseek-v4-pro）。留空时用环境变量 DEEP_SEEK_MODEL，再缺省为 deepseek-flash。",
-  "config.models": "「切换模型」选择器的候选模型清单：非空时作为全量候选（替换内置 deepseek-flash / deepseek-v4-pro / deepseek-flash-vision-exp——配了什么选择器就只有什么），留空用内置。改完即生效，无需重启。",
+  "config.models": "「切换模型」选择器的候选模型清单：非空时作为全量候选（替换内置 deepseek-flash / deepseek-v4-pro——配了什么选择器就只有什么），留空用内置。改完即生效，无需重启。",
   "config.locale": "界面/回复语言。留空表示首次询问。",
   "config.apiUrl": "DeepSeek 兼容 API 接入点。留空回退环境变量 DEEP_SEEK_API_URL，再缺省 https://api.deepseek.com。",
   "config.auxModel": "辅助模型（摘要等轻量任务）。留空回退 DEEP_SEEK_AUX_MODEL，再缺省 deepseek-flash。",
