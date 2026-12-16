@@ -25,6 +25,7 @@ import { readFileSync } from "fs";
 import path from "path";
 import { appConfig } from "@/config/index.ts";
 import { isTrustedDir } from "@/trust/index.ts";
+import { injectMarkedBlock } from "@/common/index.ts";
 import { computerT } from "./registry/strings/computerStrings.ts";
 
 /** 「batch-」前缀：batchRunner 派生会话 id 的形态（batch-<工单id>）。方案 §3.2 batch 硬闸锚点。 */
@@ -154,4 +155,26 @@ export const resetComputerSessionStateForTest = (): void => {
     authorizedSessions.clear();
     dangerConfirmed.clear();
     ackWalls.clear();
+};
+
+// —— P2：computer-use 使用守则（fence 注入，方案 §4 P2「提示词」面 + 工单 §九发现 3 效率对策）——
+//  承载：定位优先级 / 截图节流 / 失败换路径 / grounding 自检。开关按会话冻结 → 注入文本跨 run
+//  字节恒定，不破前缀缓存（fence 幂等机制与 memory/locale 同款）。
+
+const COMPUTER_FENCE = "⟦DSC:COMPUTER⟧";
+
+/** 守则正文（模型面，固定中文；改动=下一会话生效，会话内字节恒定）。刻意不进 locale 词表——
+ *  工具 schema description 同为模型面中文惯例。 */
+const COMPUTER_GUIDANCE = `【computer-use 使用守则】
+- 动作前先定位：优先 get_uia_tree（省 token，rect 即物理坐标），辅以 screenshot；无定位凭据不盲点坐标。
+- 截图节流：仅在需要判断界面状态时截图；连续动作（输入→回车→保存）不必每步截图，任务节点处再截。
+- 失败处理：点击无反应先重定位（get_uia_tree/截图），勿原地重复同一坐标；同点连续 2 次无效即换路径或报告用户。
+- 提交类动作（发送/保存/删除）完成后截图确认实际效果再继续（grounding 自检）。
+- 文本编辑中 Ctrl+A+Delete 清空重写属合法编辑；密码框/凭据输入由用户处理，勿尝试。
+- 坐标一律虚拟桌面物理像素（screenshot 返回已附换算系数）。`;
+
+/** 注入使用守则到系统提示词（fence 幂等）。调用方（systemInjections）须先判 win32 + 会话开关已开
+ *  （await isComputerUseEnabledForSession）——本函数不做判定，只负责注入。 */
+export const injectComputerGuidance = (message: any[]): void => {
+    injectMarkedBlock(message, COMPUTER_FENCE, COMPUTER_GUIDANCE);
 };

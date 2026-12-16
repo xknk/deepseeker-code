@@ -23,7 +23,7 @@ process.env.WORKSPACE_ROOT = SANDBOX;
 
 const { agentTools, ToolSafetyLevel } = await import("@/tool/index.ts");
 const { filterByEnvironment } = await import("@/agent/toolFilter.ts");
-const { computerTools, sensitiveProcessDenial, classifyDanger, SENSITIVE_PROCESSES } = await import("@/tool/registry/computer.ts");
+const { computerTools, sensitiveProcessDenial, classifyDanger, classifyKeyDanger, SENSITIVE_PROCESSES } = await import("@/tool/registry/computer.ts");
 const {
     computerUseGateDenial, isComputerUseEnabledForSession,
     authorizeComputerSession, revokeComputerSession, isComputerAuthorizedSession,
@@ -355,6 +355,66 @@ describe("computer-use P1：接管让渡（第二层 P1，用户输入永远优�
         setAckWall("s_w", 3000);
         assert.equal(getAckWall("s_w"), 3000);
         assert.equal(getAckWall("s_w2"), 0, "未记录会话水位=0");
+    });
+});
+
+describe("computer-use P2：键盘高危语义映射（七修拍板落地，Delete/Return 盲区修复）", () => {
+    it("Delete：非编辑焦点=delete 类；编辑焦点（pattern 或 role）=放行（护住场景 A 清空重写）；组合键按语义", () => {
+        assert.equal(classifyKeyDanger("Delete", { role: "ListItem", patterns: ["LegacyIAccessiblePattern"] }, "explorer"), "delete", "非编辑焦点裸 Delete=删选中项");
+        assert.equal(classifyKeyDanger("Delete", { role: "Edit", patterns: ["ValuePattern"] }, "code"), null, "编辑焦点裸 Delete=纯文本编辑，放行");
+        assert.equal(classifyKeyDanger("Delete", { role: "Edit" }, "notepad"), null, "role=Edit 无 patterns 也放行");
+        assert.equal(classifyKeyDanger("Delete", { role: "Document", patterns: ["TextPattern"] }, "code"), null, "TextPattern=可编辑，放行");
+        assert.equal(classifyKeyDanger("Delete", { role: "Document", patterns: [] }, "code"), "delete", "无编辑 pattern 的 Document 裸 Delete=delete");
+        assert.equal(classifyKeyDanger("shift+Delete", { role: "Edit", patterns: ["ValuePattern"] }, "explorer"), "delete", "shift+Delete=永久删除，编辑焦点也拦");
+        assert.equal(classifyKeyDanger("ctrl+shift+Delete", { role: "Edit" }, "chrome"), "delete", "清浏览数据组合键");
+        assert.equal(classifyKeyDanger("ctrl+Delete", { role: "ListItem" }, "code"), null, "ctrl+Delete=词删除（编辑语义），放行");
+        assert.equal(classifyKeyDanger("Backspace", { role: "ListItem" }, "chrome"), null, "Backspace=浏览器返回/编辑删除，不判");
+    });
+    it("Return：可编辑焦点 + 聊天进程清单 → send；清单外/非编辑焦点/组合键/无目标一律不触发", () => {
+        assert.equal(classifyKeyDanger("Return", { role: "Edit", patterns: ["ValuePattern"] }, "Weixin"), "send", "微信回车=发送");
+        assert.equal(classifyKeyDanger("Return", { role: "Document", patterns: ["TextPattern"] }, "wechat"), "send", "process 含 wechat（大小写不敏感）");
+        assert.equal(classifyKeyDanger("Return", { role: "Edit" }, "QQ"), "send");
+        assert.equal(classifyKeyDanger("Return", { role: "Edit", patterns: ["ValuePattern"] }, "Code"), null, "非聊天进程不触发");
+        assert.equal(classifyKeyDanger("Return", { role: "Edit", patterns: ["ValuePattern"] }, "chrome"), null, "浏览器地址栏回车不触发");
+        assert.equal(classifyKeyDanger("Return", { role: "ListItem" }, "Weixin"), null, "非可编辑焦点不触发");
+        assert.equal(classifyKeyDanger("ctrl+Return", { role: "Edit" }, "Weixin"), null, "组合键不判");
+        assert.equal(classifyKeyDanger("Return", undefined, "Weixin"), null, "无目标信息不触发（fail-open 到第二层）");
+    });
+    it("无关按键与畸形输入安全", () => {
+        assert.equal(classifyKeyDanger("Escape", { role: "ListItem" }, "explorer"), null);
+        assert.equal(classifyKeyDanger("Tab", { role: "ListItem" }, "explorer"), null);
+        assert.equal(classifyKeyDanger("f5", { role: "ListItem" }, "chrome"), null);
+        assert.equal(classifyKeyDanger("", { role: "ListItem" }, "explorer"), null);
+        assert.equal(classifyKeyDanger("ctrl+", { role: "ListItem" }, "explorer"), null, "无主键不触发");
+        assert.equal(classifyKeyDanger("a+b", { role: "ListItem" }, "explorer"), null, "多主键语义不明不触发");
+    });
+});
+
+describe("computer-use P2：使用守则 fence（grounding 自检 + 截图节流的 prompt 落位）", () => {
+    it("开启会话注入且跨 run 字节恒定；关闭会话不注入", async () => {
+        resetComputerSessionStateForTest();
+        await writeSettings(true);
+        const { prepareToolsAndInjections } = await import("@/agent/systemInjections.ts");
+        const mkMsg = (): any[] => [{ role: "system", content: "sys" }, { role: "user", content: "hi" }];
+        const mkOpts = (sid: string): any => ({
+            sessionId: sid, cwd: SANDBOX, depth: 0, keepRecentUnits: 6, compactRatio: 0.7, modelWindow: 128000,
+            parentSystemPrompt: "", events: async () => {}, toolSchemas: [], locale: undefined, outputStyle: undefined,
+            abortSignal: undefined, onUIEvent: undefined, requestApproval: undefined, requestQuestion: undefined, ideAction: undefined,
+        });
+        const ev = (async () => {}) as any;
+        const m1 = mkMsg();
+        await prepareToolsAndInjections(m1, mkOpts("s_fence"), ev);
+        const first = JSON.stringify(m1[0]);
+        assert.ok(first.includes("⟦DSC:COMPUTER⟧"), "开启会话注入守则");
+        assert.ok(first.includes("截图节流"), "守则内容在场（节流/grounding 引导）");
+        const m2 = mkMsg();
+        await prepareToolsAndInjections(m2, mkOpts("s_fence"), ev);
+        assert.equal(JSON.stringify(m2[0]), first, "跨 run 字节恒定（fence 幂等，前缀缓存红线）");
+        await writeSettings(false);
+        const m3 = mkMsg();
+        await prepareToolsAndInjections(m3, mkOpts("s_fence_off"), ev);
+        assert.ok(!JSON.stringify(m3[0]).includes("⟦DSC:COMPUTER⟧"), "关闭会话不注入");
+        resetComputerSessionStateForTest();
     });
 });
 

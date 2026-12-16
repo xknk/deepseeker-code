@@ -20,6 +20,7 @@ import { injectAgentCatalog } from "@/agents/inject.ts";
 import { injectProjectGuide } from "@/projectGuide/inject.ts";
 import { injectOutputStyle } from "@/outputStyles/inject.ts";
 import { injectMemory } from "@/memory/inject.ts";
+import { injectComputerGuidance, isComputerUseEnabledForSession } from "@/tool/computerSession.ts";
 import { injectMarkedBlock, detectTextLocale, type Locale } from "@/common/index.ts";
 
 // ★ 工具 schema 清洗 + token 粗估的逐工具 memo（2026-09-15）：原实现每次 runAgent setup 都对全部
@@ -136,5 +137,11 @@ export const prepareToolsAndInjections = async (
     //   fence 机制，不动 message 下标；带 sessionId 启用 M2 会话级快照冻结——会话中途写记忆不再改写
     //   message[0]（前缀缓存不被击穿），新记忆下一会话生效。
     injectMemory(message, options.sessionId);
+    // ★ computer-use 使用守则（feat/computer-use P2）：工具面开启的会话注入一次——fence 幂等 +
+    //   开关按 sessionId 冻结 → 跨 run 字节恒定，不破前缀缓存。承载方案 §4 P2 提示词面（grounding
+    //   自检/截图节流/失败换路径，工单 §九发现 3 效率对策）；非 win32 或开关关 = 不注入（零影响）。
+    if (process.platform === "win32" && await isComputerUseEnabledForSession(options.sessionId)) {
+        injectComputerGuidance(message);
+    }
     return { rawTools, cleanedToolSchemas, toolsTokens };
 };

@@ -133,6 +133,56 @@ const dangerLabel = (category: ComputerDangerCategory): string => {
 /** 高危倒计时时长（ms，方案 §3.3：3~5s 取 3s）。 */
 const COUNTDOWN_MS = 3_000;
 
+// —— P2：键盘高危语义映射（方案七修拍板落地，press_key 的 Delete/Return 盲区修复）——
+//  背景：classifyDanger 只判 click 目标按钮，聊天窗「打完字按 Return 发送」与资源管理器
+//  「按 Delete 删文件」两大键盘主路径不经高危判定（P1 真机实测零确认直落，工单 §九发现 2）。
+//  从窄实现（宁漏勿滥，漏判兜底=第二层）：编辑焦点放行护住普通文本编辑（场景 A 清空重写）。
+
+/** 聊天应用进程清单（Return→send 的唯一触发面；清单外回车一律不判——地址栏/记事本/表单零误伤）。 */
+export const CHAT_PROCESSES = ["weixin", "wechat", "qq", "tim", "telegram", "discord", "slack", "feishu", "lark", "dingtalk"];
+
+/** 可编辑焦点判定：role=Edit（文本框本体）直判；Document/Text 等宽义角色必须看 Value/Text
+ *  pattern（只读文档视图无编辑 pattern——裸 Delete 对选中项是破坏性操作，不豁免）。 */
+const EDITABLE_ROLE = /^edit$/i;
+const EDITABLE_PATTERN = /valuepattern|textpattern/i;
+const isEditableTarget = (target: TargetInfo | undefined): boolean =>
+    EDITABLE_ROLE.test(String(target?.role ?? "")) ||
+    (target?.patterns ?? []).some((p) => EDITABLE_PATTERN.test(String(p)));
+
+/**
+ * 键盘高危语义映射（纯函数，测试锚点）：焦点角色/pattern + 键名 → 高危类别；null=放行。
+ * - Delete/Del：非编辑焦点裸按 → delete 类；shift+Delete（资源管理器永久删除/浏览器清数据）
+ *   无论焦点 → delete 类；ctrl(+alt)+Delete（词/行删除）→ 放行。
+ * - Backspace：编辑删除/浏览器返回皆非破坏性，一律放行。
+ * - Return/Enter：可编辑焦点 且 前台进程 ∈ 聊天清单 → send 类；其余一律放行。
+ * - 其余按键 / 组合键无主键 / 多主键 / 无目标信息 → null（fail-open 到第二层可见+可停）。
+ */
+export const classifyKeyDanger = (
+    key: string,
+    target: TargetInfo | undefined,
+    processName: string | undefined,
+): ComputerDangerCategory | null => {
+    const raw = String(key ?? "").trim().toLowerCase();
+    if (!raw) return null;
+    const MODIFIERS = new Set(["ctrl", "control", "alt", "shift", "win", "meta", "cmd"]);
+    const parts = raw.split("+").filter((p) => p !== "");
+    const mods = new Set(parts.filter((p) => MODIFIERS.has(p)));
+    const mains = parts.filter((p) => !MODIFIERS.has(p));
+    if (mains.length !== 1) return null; // 无主键 / 多主键：语义不明，不判
+    const main = mains[0];
+    if (main === "delete" || main === "del") {
+        if (mods.has("shift")) return "delete"; // 永久删除 / 清浏览数据类，编辑焦点也拦
+        if (mods.size === 0) return isEditableTarget(target) ? null : "delete"; // 裸 Delete：编辑=放行
+        return null; // ctrl/alt+Delete = 词/行删除（编辑语义）
+    }
+    if (main === "return" || main === "enter") {
+        if (mods.size > 0 || !isEditableTarget(target)) return null;
+        const p = String(processName ?? "").toLowerCase();
+        return CHAT_PROCESSES.some((c) => p.includes(c)) ? "send" : null;
+    }
+    return null;
+};
+
 /** 可中断倒计时：返回 true=被中止（Esc/Ctrl+C）。100ms 步进轮询 abortSignal（3s 级别足够）。 */
 const runCountdown = async (ms: number, signal?: AbortSignal): Promise<boolean> => {
     for (let elapsed = 0; elapsed < ms; elapsed += 100) {
@@ -144,7 +194,7 @@ const runCountdown = async (ms: number, signal?: AbortSignal): Promise<boolean> 
 
 // —— 动作预检管线（click/type_text/press_key/scroll 共用；方案 §3.3 二/三/四层收口） ——
 
-type TargetInfo = { role?: string; name?: string; pw?: boolean };
+type TargetInfo = { role?: string; name?: string; pw?: boolean; patterns?: string[] };
 type PreflightOk = { target: TargetInfo; li: number; fg?: { process?: string; title?: string } };
 
 /**
@@ -366,7 +416,7 @@ export const computerTools: CustomTool[] = [
             validateEnvironment: computerEnvOk,
             description:
                 "向当前焦点应用发送按键/组合键。示例（照抄形态）：Return / Esc / Tab / ctrl+s / ctrl+shift+esc / alt+Tab。" +
-                "回车提交/快捷键保存用。密码框是硬性禁区。",
+                "回车提交/快捷键保存用。密码框是硬性禁区；聊天窗回车发送与非编辑焦点 Delete 属高危路径，自动走确认或倒计时。",
             parameters: {
                 type: "object",
                 properties: {
@@ -382,6 +432,14 @@ export const computerTools: CustomTool[] = [
                 if (!pre || !("target" in pre)) return pre as ReturnType<typeof toolFailure>;
                 const key = typeof args?.key === "string" ? args.key.trim() : "";
                 if (key.length === 0) return toolFailure(computerT().keyUnknown("(空)"), 'syntax');
+                // P2 键盘高危语义映射（七修拍板）：非编辑焦点裸 Delete / shift+Delete / 聊天进程可编辑焦点
+                // 的 Return → 高危类别，走首确认 + 倒计时；其余按键放行（从窄，防误伤普通编辑）
+                const ok = pre as PreflightOk;
+                const keyCategory = classifyKeyDanger(key, ok.target, ok.fg?.process);
+                if (keyCategory) {
+                    const denial = await dangerCountdown(ctx!, keyCategory, `按键 ${key}（焦点：${ok.target?.role ?? ""} "${ok.target?.name ?? ""}"）`);
+                    if (denial) return denial;
+                }
                 try {
                     const r = await callHelper('key', { key }, ctx?.abortSignal);
                     ackInjection(ctx, r);

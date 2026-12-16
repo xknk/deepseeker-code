@@ -222,8 +222,10 @@ function Get-ElInfo($el) {
         $name = $cur.Name
         if ($null -eq $name) { $name = '' }
         if ($name.Length -gt 60) { $name = $name.Substring(0, 60) + '...' }
-        @{ role = ($cur.ControlType.ProgrammaticName -replace '^ControlType\\.', ''); name = $name; pw = [bool]$cur.IsPassword }
-    } catch { @{ role = 'unavailable'; name = ''; pw = $false } }
+        $pats = @()
+        try { $pats = @($el.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName } | Select-Object -First 8) } catch { }
+        @{ role = ($cur.ControlType.ProgrammaticName -replace '^ControlType\\.', ''); name = $name; pw = [bool]$cur.IsPassword; patterns = $pats }
+    } catch { @{ role = 'unavailable'; name = ''; pw = $false; patterns = @() } }
 }
 
 function Get-TargetAt([double]$x, [double]$y) {
