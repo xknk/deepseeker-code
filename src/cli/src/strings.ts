@@ -79,6 +79,10 @@ interface StringDict {
     cmdStatus: string;
     cmdPlan: string;
     cmdAuto: string;
+    /** ★ computer-use 会话授权（feat/computer-use，/computer） */
+    cmdComputer: string;
+    computerNoSession: string;
+    computerSet: (on: boolean, switchOn: boolean) => string;
     cmdModel: string;
     cmdThinking: string;
     cmdLang: string;
@@ -254,6 +258,7 @@ const STRINGS: Record<Locale, StringDict> = {
         cmdStatus: "查看当前模型/会话/模式",
         cmdPlan: "切换计划模式（只读调研→审批→实现）",
         cmdAuto: "切换自动模式（文件编辑分类器自动放行，高危转人工）",
+        cmdComputer: "切换 computer-use 桌面操控授权（仅本会话生效，需全局开关已开）",
         cmdModel: "切换模型（直输）：/model <模型id>，无参查看当前模型",
         cmdSwitch: "弹出候选模型选择器（↑↓ 选择）",
         cmdThinking: "切换思考等级：/thinking <off|high|max>",
@@ -336,6 +341,10 @@ const STRINGS: Record<Locale, StringDict> = {
         budgetUsage: "用法：/budget 0.5（元/run）· /budget off · /budget 查看",
         budgetSet: (n) => `💰 预算已设置：每 run ¥${n}（超限先提醒收敛，仍超 120% 将截断本 run）。`,
         autoModeSet: (on) => `自动模式：${on ? "开（工作区内文件编辑由分类器自动放行，高危转人工）" : "关"}`,
+        computerNoSession: "🖥 尚无活动会话：先发送一条消息建立会话，再 /computer 进入桌面操控。",
+        computerSet: (on, switchOn) => on
+            ? `🖥 已进入 computer-use 会话（本会话内桌面操控工具放行、不弹逐动作审批；/computer 再输一次退出；Esc/Ctrl+C 随时可停）。${switchOn ? "" : "\n⚠️ 总开关未开：~/.deepseeker-code/settings.json 设 computerUse.enabled=true 并重开会话后，桌面工具才会进工具表。"}`
+            : "🖥 已退出 computer-use 会话（授权仅本会话内存保存，新会话/重启/子代理不继承）。",
         thinkingInvalid: (arg) => `无效等级：${arg}（可选：off 关闭 / high 常规 / max 深度）`,
         thinkingCurrent: (level) => `当前思考等级：${level}（off 关闭 / high 常规 / max 深度）`,
         thinkingSet: (lvl) => `思考等级：${lvl}${lvl === "off" ? "（关闭，简单任务更快更省）" : lvl === "max" ? "（深度，复杂任务）" : "（常规）"}`,
@@ -349,6 +358,7 @@ const STRINGS: Record<Locale, StringDict> = {
         helpText: (model, thinking, locale) => [
             "/help · /status · /clear · /exit",
             "/plan  — 切换计划模式（只读调研 → 方案审批 → 实现）",
+            "/computer — 切换 computer-use 桌面操控授权（仅本会话；需 settings 开关 computerUse.enabled）",
             `/model <模型id> — 切换模型（直输，当前 ${model}）`,
             "/switch — 弹出候选模型选择器",
             "/archive — 查看最近一次压缩的归档摘要",
@@ -444,6 +454,7 @@ const STRINGS: Record<Locale, StringDict> = {
         cmdStatus: "Show current model/session/mode",
         cmdPlan: "Toggle plan mode (read-only research → review → implement)",
         cmdAuto: "Toggle auto mode (classifier auto-approves file edits, escalates risky)",
+        cmdComputer: "Toggle computer-use desktop-control authorization (this session only; requires the global switch)",
         cmdModel: "Switch model (direct): /model <model-id>; no arg shows current",
         cmdSwitch: "Open the model picker (↑↓ to pick)",
         cmdThinking: "Switch thinking level: /thinking <off|high|max>",
@@ -526,6 +537,10 @@ const STRINGS: Record<Locale, StringDict> = {
         budgetUsage: "Usage: /budget 0.5 (¥/run) · /budget off · /budget to view",
         budgetSet: (n) => `💰 Budget set: ¥${n} per run (soft nudge on breach, hard truncation at 120%).`,
         autoModeSet: (on) => `Auto mode: ${on ? "on (in-workspace file edits auto-approved by classifier, risky ops to human)" : "off"}`,
+        computerNoSession: "🖥 No active session yet: send a message first to create one, then /computer to enter desktop control.",
+        computerSet: (on, switchOn) => on
+            ? `🖥 Entered computer-use session (desktop-control tools are unlocked without per-action approval prompts for this session; run /computer again to leave; Esc/Ctrl+C always stops).${switchOn ? "" : "\n⚠️ Master switch is off: set computerUse.enabled=true in ~/.deepseeker-code/settings.json and start a new session for the desktop tools to appear in the tool table."}`
+            : "🖥 Left the computer-use session (authorization is per-session in memory only; never inherited across new sessions/restarts/subagents).",
         thinkingInvalid: (arg) => `Invalid level: ${arg} (choose: off / high / max)`,
         thinkingCurrent: (level) => `Current thinking level: ${level} (off / high / max)`,
         thinkingSet: (lvl) => `Thinking level: ${lvl}${lvl === "off" ? " (off — faster and cheaper for simple tasks)" : lvl === "max" ? " (deep, for complex tasks)" : " (standard)"}`,
@@ -539,6 +554,7 @@ const STRINGS: Record<Locale, StringDict> = {
         helpText: (model, thinking, locale) => [
             "/help · /status · /clear · /exit",
             "/plan  — Toggle plan mode (read-only research → review → implement)",
+            "/computer — Toggle computer-use desktop-control authorization (this session; needs computerUse.enabled in settings)",
             `/model <model-id> — Switch model (direct input; current ${model})`,
             "/switch — Open the model picker",
             "/archive — Show the latest compaction summary",
@@ -583,4 +599,4 @@ export const S: StringDict = new Proxy({} as StringDict, {
 /** 本地斜杠命令名（name 是命令键不翻译；描述在渲染时用 S.cmdXxx 现取）。 */
 // ★ I-3 第四批：rewind/diff 注册在 usage 之后（undo 族紧邻观测命令；第三方守门按「fork,undo,usage」
 //   前缀断言，插入点选其后不破既有闸门）。
-export const LOCAL_COMMAND_NAMES = ["help", "status", "plan", "auto", "model", "switch", "thinking", "lang", "output-style", "new", "sessions", "fork", "undo", "usage", "rewind", "diff", "budget", "context", "permissions", "mcp", "hooks", "trust", "debug", "clear", "exit"] as const;
+export const LOCAL_COMMAND_NAMES = ["help", "status", "plan", "auto", "computer", "model", "switch", "thinking", "lang", "output-style", "new", "sessions", "fork", "undo", "usage", "rewind", "diff", "budget", "context", "permissions", "mcp", "hooks", "trust", "debug", "clear", "exit"] as const;

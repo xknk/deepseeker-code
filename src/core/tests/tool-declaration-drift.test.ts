@@ -142,8 +142,12 @@ describe("工具策略声明化防漂移（#8a：新增工具只声明不动名�
             .map(t => t.function.name)
             .sort();
         assert.deepEqual(excluded,
-            ["run_workflow", "spawn_agent", "stop_background_task", "wait_http_ready"],
-            "显式排除面恰为四工具（花钱的子代理两件套 + 杀进程 + 联网等待）；新 SAFE 带副作用工具出现时须显式登记 false");
+            [
+                "click", "get_uia_tree", "press_key", "run_workflow", "screenshot",
+                "spawn_agent", "stop_background_task", "type_text", "wait_http_ready",
+            ],
+            "显式排除面（花钱的子代理两件套 + 杀进程 + 联网等待 + computer-use 五工具：计划模式不点桌面、"
+            + "读屏在计划模式同样无意义，feat/computer-use P0）；新 SAFE 带副作用工具出现时须显式登记 false");
     });
 
     it("⑤c V9 十八样本端到端（planMode:true + execute 桩）：14 个 SAFE 执行、4 个显式排除被拒、非 SAFE 照旧被拒", async () => {
@@ -161,7 +165,12 @@ describe("工具策略声明化防漂移（#8a：新增工具只声明不动名�
             assert.equal(t.function.safetyLevel, ToolSafetyLevel.SAFE, `V9 前提：${name} 应为 SAFE`);
             return t;
         };
-        const PLAN_ALLOWED_FALSE = new Set(["spawn_agent", "run_workflow", "stop_background_task", "wait_http_ready"]);
+        // feat/computer-use P0（2026-12-16）：computer-use 五工具显式登记 false——计划模式不点桌面，
+        // 读屏在计划模式同样无意义（方案 §3.1：全部工具 planAllowed:false）。
+        const PLAN_ALLOWED_FALSE = new Set([
+            "spawn_agent", "run_workflow", "stop_background_task", "wait_http_ready",
+            "screenshot", "click", "type_text", "press_key", "get_uia_tree",
+        ]);
         // ★ 执行样本须过 #8c 运行时参数校验（计划门禁先于校验，故被拒的 4 个无需合法参数）：
         //   按各工具 schema 的 required 集合给最小合法参数。
         const ARGS: Record<string, any> = {

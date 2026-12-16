@@ -89,6 +89,11 @@ export interface RunAgentOptions {
     archivedMessageCount?: number,
     /** 计划模式：仅允许只读/研究类工具 + exit_plan_mode，先调研产出方案、经用户审批后再实现（见 agent/planMode.ts）。 */
     planMode?: boolean,
+    /** ★ computer-use 会话授权标志（feat/computer-use，方案 §3.2）：宿主按 sessionId 内存注册表
+     *  （tool/computerSession.ts，CLI 端 /computer 置位）在 options 构造期查询传入。缺省/undefined =
+     *  未授权 → computerUse 工具在执行层早门拒答（工具表不变）。按 sessionId 天然隔离：进程重启、
+     *  新会话不继承；spawn_agent 子代理 options 逐字段构造不含本字段 → 子代理恒拒答。 */
+    computerAuthorized?: boolean,
     /** 关闭 EARLY_FINAL 早收尾守护（子 agent 用）：final 是交付父级的汇报，「轮次少且无完成声明」是常态而非病理，
      *  误推一轮 = 白烧一次全上下文调用；父级可经 spawn_agent 续跑纠错。TOOL_DIGEST/PHANTOM 不受影响仍拦。 */
     noEarlyFinal?: boolean,

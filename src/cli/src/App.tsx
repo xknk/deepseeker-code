@@ -20,6 +20,7 @@ import type { ThinkingLevel } from "@/agent/type.ts";
 import { useChatState, type ChatRow } from "./useChatState.ts";
 import { THEME } from "./theme.ts";
 import { S, LOCAL_COMMAND_NAMES, getLocale, setLocale } from "./strings.ts";
+import { authorizeComputerSession, revokeComputerSession, isComputerAuthorizedSession, isComputerUseEnabledForSession } from "@/tool/computerSession.ts";
 import { writeLocale, readModelPref } from "./prefs.ts";
 import type { Locale } from "@/common/index.ts";
 import { dimRule, truncateMiddle } from "./util.ts";
@@ -229,6 +230,7 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
                 case "status": return S.cmdStatus;
                 case "plan": return S.cmdPlan;
                 case "auto": return S.cmdAuto;
+                case "computer": return S.cmdComputer;
                 case "model": return S.cmdModel;
                 case "switch": return S.cmdSwitch;
                 case "thinking": return S.cmdThinking;
@@ -419,6 +421,21 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
                 const on = !state.getAutoMode();
                 state.setAutoMode(on);
                 state.pushInfo(S.autoModeSet(on));
+                return true;
+            }
+            case "/computer": {
+                // ★ computer-use 会话授权（feat/computer-use P0，方案 §3.2）：按 sessionId 内存注册表
+                //   置位/撤销（core 的 tool/computerSession.ts），只设授权标志、不改工具表——未授权时
+                //   computer 工具由执行层早门拒答。授权不落盘：新会话/进程重启/spawn_agent 子代理不继承。
+                const sid = state.sessionIdRef.current;
+                if (!sid) { state.pushInfo(S.computerNoSession); return true; }
+                if (isComputerAuthorizedSession(sid)) {
+                    revokeComputerSession(sid);
+                    state.pushInfo(S.computerSet(false, false));
+                } else {
+                    authorizeComputerSession(sid);
+                    state.pushInfo(S.computerSet(true, isComputerUseEnabledForSession(sid)));
+                }
                 return true;
             }
             case "/model":

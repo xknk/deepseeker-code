@@ -10,6 +10,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { handleUnifiedChat, type HostOptions } from "@/serve/chatProcessing.ts";
+import { isComputerAuthorizedSession } from "@/tool/computerSession.ts";
 import { getOrCreateSessionId, listSessions, type SessionSummary } from "@/session/store.ts";
 import { readTranscriptLines } from "@/session/transcript.ts";
 import { forkSession, listForkAnchors, type ForkAnchor } from "@/session/fork.ts";
@@ -613,6 +614,9 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
             onUIEvent: pushEvent,
             onTrace,
             planMode,
+            // ★ computer-use 会话授权（feat/computer-use）：按 sessionId 内存注册表查询（/computer 置位）。
+            //   未建立会话（sid 为空）→ false=fail-closed；新会话/重启/子代理不继承（注册表键控保证）。
+            computerAuthorized: sid ? isComputerAuthorizedSession(sid) : false,
             permissionMode: (!autoApprove && autoModeRef.current) ? 'auto' : undefined,
             model: modelRef.current || undefined,
             thinkingLevel: thinkingLevelRef.current,

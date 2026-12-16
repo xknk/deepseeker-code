@@ -53,6 +53,11 @@ export interface HostOptions {
     onUIEvent?: (evt: UIEvent) => void;
     /** 计划模式（CLI 两阶段用）：true=只读调研，模型 exit_plan_mode 后 yield plan.proposed 并结束本轮。缺省 false。 */
     planMode?: boolean;
+    /** ★ computer-use 会话授权标志（feat/computer-use，方案 §3.2）：宿主经 tool/computerSession.ts 的
+     *  isComputerAuthorizedSession(sessionId) 查询后传入（CLI 端 /computer 置位）。缺省 undefined =
+     *  未授权 → computerUse 工具执行层早门拒答「请先 /computer 进入」。VSCode/serve/batch 宿主不传，
+     *  一律拒答（方案 §3.2：P0 只做 CLI 一端）。 */
+    computerAuthorized?: boolean;
     /** 权限模式（CLI `/auto`/`--auto`）：auto=工作区内文件编辑分类器智能放行、高危转人工；缺省 default（常规人工审批）。 */
     permissionMode?: PermissionMode;
     /** per-agent 模型覆盖（CLI /model 用）。缺省回退全局 MODEL_NAME。 */
@@ -268,6 +273,7 @@ const handleUnifiedChatRun = async (
             ideAction: opts?.ideAction,
             // ★ CLI 宿主注入项：计划模式两阶段 / 模型覆盖 / 思考等级。serve 不传 → 均为 undefined，行为不变。
             planMode: opts?.planMode,
+            computerAuthorized: opts?.computerAuthorized, // ★ computer-use 会话授权（/computer 置位；缺省 undefined=拒答，见 HostOptions 注）
             permissionMode: opts?.permissionMode,
             model: opts?.model,
             thinkingLevel: opts?.thinkingLevel,

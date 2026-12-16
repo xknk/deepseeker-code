@@ -31,6 +31,7 @@ import { recallTools } from "./registry/recall.ts";
 import { spreadsheetTools } from "./registry/spreadsheet.ts";
 import { documentTools } from "./registry/document.ts";
 import { ideTools } from "./registry/ide.ts";
+import { computerTools } from "./registry/computer.ts";
 
 export * from "./type.ts";
 
@@ -66,4 +67,5 @@ agentTools.push(
     ...spreadsheetTools, // read_xlsx（Excel 工作簿读取，补 read_file 读不了的二进制 xlsx）
     ...documentTools,    // read_docx / read_pdf（Word / PDF 文档读取，补 read_file 读不了的二进制文档）
     ...ideTools,         // IDE 桥（ide_open_file / ide_diagnostics / ide_run_task；仅 VSCode 宿主注入钩子，否则 validateEnvironment 自隐藏）
+    ...computerTools,    // computer-use 桌面操控五工具（feat/computer-use；win32 + 全局 computerUse.enabled 会话冻结快照才进表，/computer 授权门控走执行层早门——方案 §3.1/§3.2）
 );

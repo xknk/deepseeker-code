@@ -21,6 +21,7 @@ import { computeLockKey, isLockHeld } from "@/tool/lockManager.ts";
 import { runBackgroundTool } from "./backgroundTool.ts";
 import { beforeMutationBackup } from "@/tool/undo/backup.ts";
 import { runAutoCheck, matchCommandDeny, matchBuiltinDeny, isReadOnlyCommand, isScriptRunnerCommand } from "@/tool/autoPermission.ts";
+import { computerUseGateDenial } from "@/tool/computerSession.ts";
 import { resolveMcpPermissionName } from "@/tool/mcp/loader.ts";
 import { appConfig } from "@/config/index.ts";
 import path from "path";
@@ -106,6 +107,10 @@ export type ToolCallContext = {
     permissionMode: PermissionMode | undefined;
     /** ★ P0-A 计划模式（runtime 档执行层门禁用）：计划期写工具在 processToolCall 拒绝，工具表不裁剪（保前缀缓存）。 */
     planMode: boolean | undefined;
+    /** ★ computer-use 会话授权（feat/computer-use，方案 §3.2）：computerUse 工具早门（resolveEarlyOutcome）
+     *  与审批放行（runSecurityGates）按本字段分流。宿主按 sessionId 内存注册表在 options 构造期查询
+     *  传入（CLI /computer）；undefined=未授权=fail-closed 拒答。子代理 options 逐字段构造不含 → 恒 undefined。 */
+    computerAuthorized: boolean | undefined;
     onUIEvent: ((evt: UIEvent) => void) | undefined;
     requestApproval: RequestApprovalFn | undefined;
     requestQuestion: RequestQuestionFn | undefined;
@@ -275,6 +280,20 @@ const resolveEarlyOutcome = (ctx: ToolCallContext, toolCall: any, state: ToolCal
         emitValidationFailed(ctx, toolCall, state);
         return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: note, resultForUser: note, ok: false };
     }
+    // ★ computer-use 门控早门（feat/computer-use P0，方案 §3.2，planMode 同款门禁位）：声明 computerUse
+    //   的工具在此按 computerUseGateDenial 判定——batch-* 会话恒拒（硬闸：batchAllowed:false 挡不住工单
+    //   tools: 显式解锁，会话前缀才是硬依据；无任何解锁槽位）；未授权会话（ctx.computerAuthorized !==
+    //   true）拒答「请先 /computer 进入」。不发审批、不加锁、不进 hook 流水线（未授权的 MUTATION 动作
+    //   若落到安全链会先弹一次注定被 execute 拒掉的审批窗——UX 陷阱，早门消灭它）。
+    //   工具表恒定不受影响：/computer 只设会话标志（computerAuthorized），本门只做执行层拒绝。
+    if (!parseFailed && matchedTool?.function?.computerUse) {
+        const denial = computerUseGateDenial(ctx.computerAuthorized === true, ctx.sessionId);
+        if (denial) {
+            state.result = denial;
+            emitValidationFailed(ctx, toolCall, state);
+            return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: denial, resultForUser: denial, ok: false };
+        }
+    }
     return null;
 };
 
@@ -291,6 +310,15 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
     const level = matchedTool.function.safetyLevel;
     let needApproval = level === ToolSafetyLevel.MUTATION || level === ToolSafetyLevel.DANGER;
     let autoGateAsked = false; // ★ I-5：auto 分类器未放行（'ask'）→ 审批 detail 补来由说明
+    // ★ computer-use 会话授权放行（feat/computer-use P0，方案 §3.3 监督式设计）：声明 computerUse 的
+    //   工具在已授权会话（ctx.computerAuthorized === true）内跳过逐动作人工审批——「会话即授权替代
+    //   逐动作审批」（Skydive 同款：全程可见 + 可中断兜底，工具调用流天然展示参数）。未授权/batch
+    //   会话已在 resolveEarlyOutcome 早门拒答，走不到这里。位置在 checkPermission 之前：放行只是
+    //   默认值——用户显式 permissions.ask/deny 规则（下方）仍可把 needApproval 拉回 true / 直接拒；
+    //   provenancePinned（本工具不声明 provenanceGate，恒 false）结构上无法被本分支覆盖。
+    if (matchedTool.function.computerUse && ctx.computerAuthorized === true) {
+        needApproval = false;
+    }
     // ★ provenance 强制人工闩锁（终审 P1-A 补漏，2026-11-19）：provenanceGate 判 'confirm' 后置 true，
     //   审批条件改读 `needApproval || provenancePinned`。为何需要闩锁而非仅置 needApproval=true：
     //   门之后还有两处会把它改回 false——只读命令免审（下方）与分类器 auto==='allow'（下方分类器段）；
@@ -784,9 +812,9 @@ const processToolCallInner = async (toolCall: any, ctx: ToolCallContext): Promis
     //   的回退（process.env.WORKSPACE_ROOT || process.cwd()）不同源——在 VSCode 多根重定向未 chdir / run_workflow
     //   worktree 子 agent 下，审批网关 isProtectedWrite(path, toolCtx.cwd) 与工具实际操作的根会指向不同目录。
     //   统一到 getActiveWorkspaceRoot() 消除错位（ToolCallContext.cwd 字段仍保留，供 subagent/runAgent 透传）。
-    const { sessionId, depth, signal, events, permissionMode, onUIEvent, requestApproval: hostRequestApproval, requestQuestion: hostRequestQuestion, ideAction,
+    const { sessionId, depth, signal, events, permissionMode, computerAuthorized, onUIEvent, requestApproval: hostRequestApproval, requestQuestion: hostRequestQuestion, ideAction,
         keepRecentUnits, compactRatio, modelWindow, parentSystemPrompt, readTracker, reportCost, toolCostSink, onAuxUsage, budgetCheck } = ctx;
-    const toolCtx: ToolContext = { sessionId, cwd: getActiveWorkspaceRoot(), abortSignal: signal, depth, keepRecentUnits, compactRatio, modelWindow, parentSystemPrompt, events, onUIEvent, requestApproval: hostRequestApproval, requestQuestion: hostRequestQuestion, ideAction, emitProgress: (m: string) => onUIEvent?.({ type: 'tool.progress', toolsId: toolCall.id, toolName: state.calledName, message: m }), permissionMode, readTracker, reportCost, toolCostSink, onAuxUsage, budgetCheck };
+    const toolCtx: ToolContext = { sessionId, cwd: getActiveWorkspaceRoot(), abortSignal: signal, depth, keepRecentUnits, compactRatio, modelWindow, parentSystemPrompt, events, onUIEvent, requestApproval: hostRequestApproval, requestQuestion: hostRequestQuestion, ideAction, emitProgress: (m: string) => onUIEvent?.({ type: 'tool.progress', toolsId: toolCall.id, toolName: state.calledName, message: m }), permissionMode, computerAuthorized, readTracker, reportCost, toolCostSink, onAuxUsage, budgetCheck };
     if (state.parseFailed) {
         // ★ 同上（畸形 arguments 原文里同样可能带 emoji：裸 slice 劈半即回灌孤立代理给模型）
         failResult(state, agentT().argsJsonParseFail(sliceHeadNoSplit(JSON.stringify(toolCall), 300)), 'syntax');

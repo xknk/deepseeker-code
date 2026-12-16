@@ -120,6 +120,12 @@ export interface ToolContext {
     ideAction?: RequestIdeActionFn;
     /** 权限模式透传（spawn_agent 子 agent 继承父级 auto mode）：auto=分类器智能放行；缺省 default。 */
     permissionMode?: PermissionMode;
+    /** ★ computer-use 会话授权标志（feat/computer-use，方案 §3.2）：宿主按 sessionId 内存快照在
+     *  options 构造期决定（CLI 端 /computer 置位；进程重启/新会话/spawn_agent 子代理均不继承——
+     *  子会话 sessionId 不同，宿主不传即 undefined=fail-closed）。computerUse 工具以此分流：
+     *  false/undefined → 早门拒答「请先 /computer 进入」；true → MUTATION 动作类跳过逐动作审批
+     *  （监督式会话授权，方案 §3.3），用户显式 permissions.ask/deny 规则仍可收紧。 */
+    computerAuthorized?: boolean;
     /** 允许工具在异步执行期间，实时向终端用户刷新进度文字（如 "正在下载依赖包 45%..."）。
      *  已注入默认实现：runAgent 构造 toolCtx 时将其转发为 tool.progress UIEvent 推前端（onUIEvent）。 */
     emitProgress?: (message: string) => void;
@@ -270,6 +276,19 @@ export type CustomTool = OpenAI.Chat.Completions.ChatCompletionTool & {
          * 缺省按 CLI 宿主兜底名单（batchRunner BATCH_DEFAULT_DENYLIST）判定，同上退化逻辑。
          */
         batchAllowed?: boolean;
+
+        /**
+         * ★ computer-use 工具面声明（feat/computer-use P0，方案 §3.2/§3.3）：true = 本工具属于桌面
+         * 操控工具面，受双重门控——
+         * ① toolExecution.resolveEarlyOutcome 早门（computerUseGateDenial，planMode 同款门禁位）：
+         *    batch-* 会话恒拒（硬闸不可被任何解锁顶掉——batchAllowed 挡不住工单 tools: 显式解锁）；
+         *    未授权会话拒答「请先 /computer 进入」，不发审批、不加锁、不进 hook 流水线；
+         * ② runSecurityGates：已授权会话（ctx.computerAuthorized === true）内 MUTATION 动作类跳过
+         *    逐动作人工审批——监督式设计（会话即授权 + 全程可见 + 随时可中断，方案 §3.3）；
+         *    用户显式 permissions.ask/deny 规则在 checkPermission 仍生效（放行只是默认值非特权）。
+         * 工具表在场性与本字段无关（由 settings 开关 + validateEnvironment 决定，会话冻结）。
+         */
+        computerUse?: boolean;
 
         /**
          * 声明式风险标记（仅在 safetyLevel 为 MUTATION 或 DANGER 时被执行层消费）

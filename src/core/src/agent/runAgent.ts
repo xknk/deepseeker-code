@@ -551,6 +551,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 signal, rawTools, events,
                 permissionMode: options.permissionMode,
                 planMode: !!options.planMode, // ★ P0-A runtime 档：计划期写工具在 processToolCall 执行层拒绝（工具表恒定不裁剪）
+                computerAuthorized: options.computerAuthorized === true, // ★ computer-use 会话授权（宿主按 sessionId 注册表查询传入；undefined=fail-closed 拒答）
                 onUIEvent: options.onUIEvent,
                 requestApproval: options.requestApproval,
                 requestQuestion: options.requestQuestion,

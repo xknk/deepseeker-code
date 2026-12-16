@@ -24,6 +24,14 @@ const S0: Record<string, "hidden" | "safe" | "edit" | "card"> = {
     run_command: "hidden",
     delete_path: "hidden",
     run_in_background: "hidden",
+    // feat/computer-use P0：桌面操控五工具 batchAllowed:false 缺省禁用。注意即使工单 tools: 显式解锁
+    // 使其可见（matchUnlockedTool 优先命中），执行层早门（computerUseGateDenial 按 batch- 前缀）仍恒拒
+    // ——无人值守操控真实桌面无任何解锁路径（方案 §3.2 硬闸），此处分类只钉「缺省不可见」。
+    screenshot: "hidden",
+    click: "hidden",
+    type_text: "hidden",
+    press_key: "hidden",
+    get_uia_tree: "hidden",
     // —— 编辑白名单（MUTATION 级，审批自动应答器 allow-once）——
     edit_file: "edit",
     create_file: "edit",
@@ -85,7 +93,7 @@ test("注册表全量对账：每个工具都有分类（漏一个就红），�
     assert.deepEqual(stale, [], `分类表条目已不在注册表（工具已删，表过期）：${stale.join(", ")}`);
 });
 
-test("S0 逐工具断言：可见性与审批走向与分类表一致（49 工具全覆盖）", () => {
+test("S0 逐工具断言：可见性与审批走向与分类表一致（54 工具全覆盖）", () => {
     const policy = buildBatchToolPolicy([]);
     for (const x of agentTools as any[]) {
         const name = x?.function?.name as string;
