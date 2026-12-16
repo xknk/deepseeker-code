@@ -1,0 +1,16 @@
+{
+  "name": "deepseeker-computer-mcp",
+  "version": "0.1.0",
+  "description": "computer-use desktop-control MCP server (Windows) — screenshot / UIA tree / click / type / keys / scroll / window management, with built-in safety shell (password-field refusal, sensitive-process blocklist, dangerous-key countdown). Bring your own agent (Claude Code, Codex, any MCP host).",
+  "type": "module",
+  "bin": { "deepseeker-computer-mcp": "dist/index.mjs" },
+  "files": ["dist"],
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "node build.mjs",
+    "smoke": "node smoke.mjs"
+  },
+  "keywords": ["mcp", "computer-use", "desktop-automation", "windows", "claude-code", "codex"],
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/xknk/deepseeker-code.git" }
+}
