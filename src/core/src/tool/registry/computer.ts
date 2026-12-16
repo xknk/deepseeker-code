@@ -186,7 +186,10 @@ export const classifyKeyDanger = (
         return null; // ctrl/alt+Delete = 词/行删除（编辑语义）
     }
     if (main === "return" || main === "enter") {
-        if (mods.size > 0 || !isEditableTarget(target)) return null;
+        if (mods.size > 0) return null;
+        // ★ 照抄 Skydive 口径（2026-12-16 真机拍板）：聊天进程内回车一律 send，不看焦点形态——
+        //   微信 4.0 UIA 空壳实证（树仅 Window+Pane，输入框无语义控件），可编辑判定无从命中。
+        //   触发后恒走 3s 倒计时（首次也无弹窗，Skydive「暂停几秒可打断」同款）。
         const p = String(processName ?? "").toLowerCase();
         return CHAT_PROCESSES.some((c) => p.includes(c)) ? "send" : null;
     }
@@ -241,15 +244,17 @@ const actionPreflight = async (
 };
 
 /**
- * 高危续跑（仅 click 的目标命中 classifyDanger 时）：本会话同类首次经 requestApproval 人工确认
- * （宿主审批通道，会话级记忆）；之后同类走 3s 倒计时（emitProgress 可见 + Esc 可取消）。
+ * 高危续跑（click 命中 classifyDanger / press_key 命中 classifyKeyDanger 时）：本会话同类首次经
+ * requestApproval 人工确认（宿主审批通道，会话级记忆）；之后同类走 3s 倒计时（emitProgress 可见 +
+ * Esc 可取消）。★ send 类恒 countdownOnly（照抄 Skydive：首次也只暂停几秒可打断，无弹窗——
+ * 2026-12-16 真机拍板；亦不依赖审批通道）。
  * @returns null=放行；否则结构化失败（用户拒绝 / 无审批通道 / 倒计时被中止）
  */
-const dangerCountdown = async (ctx: ToolContext, category: ComputerDangerCategory, targetDesc: string): Promise<ReturnType<typeof toolFailure> | null> => {
+const dangerCountdown = async (ctx: ToolContext, category: ComputerDangerCategory, targetDesc: string, countdownOnly = false): Promise<ReturnType<typeof toolFailure> | null> => {
     const t = computerT();
     const label = dangerLabel(category);
-    if (!ctx.requestApproval) return toolFailure(t.noApprovalChannel, 'permission');
-    if (!isDangerCategoryConfirmed(ctx.sessionId, category)) {
+    if (!countdownOnly && !ctx.requestApproval) return toolFailure(t.noApprovalChannel, 'permission');
+    if (!countdownOnly && !isDangerCategoryConfirmed(ctx.sessionId, category)) {
         // 本会话同类首次：人工确认一次（approval 交互本身就是用户真实输入，确认后本动作跳过让渡判定、
         // 以动作响应的 li 重抬水位——见调用方 ackInjection）
         let decision: string;
@@ -442,12 +447,13 @@ export const computerTools: CustomTool[] = [
                 if (!pre || !("target" in pre)) return pre as ReturnType<typeof toolFailure>;
                 const key = typeof args?.key === "string" ? args.key.trim() : "";
                 if (key.length === 0) return toolFailure(computerT().keyUnknown("(空)"), 'syntax');
-                // P2 键盘高危语义映射（七修拍板）：非编辑焦点裸 Delete / shift+Delete / 聊天进程可编辑焦点
-                // 的 Return → 高危类别，走首确认 + 倒计时；其余按键放行（从窄，防误伤普通编辑）
+                // P2 键盘高危语义映射（七修拍板 + 12-16 照抄口径）：非编辑焦点裸 Delete / shift+Delete /
+                // 聊天进程内 Return → 高危类别；send 类恒倒计时（Skydive「暂停几秒可打断」同款，无弹窗），
+                // delete 类走首确认 + 倒计时
                 const ok = pre as PreflightOk;
                 const keyCategory = classifyKeyDanger(key, ok.target, ok.fg?.process);
                 if (keyCategory) {
-                    const denial = await dangerCountdown(ctx!, keyCategory, `按键 ${key}（焦点：${ok.target?.role ?? ""} "${ok.target?.name ?? ""}"）`);
+                    const denial = await dangerCountdown(ctx!, keyCategory, `按键 ${key}（焦点：${ok.target?.role ?? ""} "${ok.target?.name ?? ""}"）`, keyCategory === "send");
                     if (denial) return denial;
                 }
                 try {

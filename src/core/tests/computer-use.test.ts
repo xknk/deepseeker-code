@@ -374,15 +374,17 @@ describe("computer-use P2：键盘高危语义映射（七修拍板落地，Dele
         assert.equal(classifyKeyDanger("Delete", { role: "TreeItem", patterns: ["ValuePatternIdentifiers.Pattern"] }, "explorer"), "delete", "树项带 Value 也不豁免（树上 Delete=删文件夹）");
         assert.equal(classifyKeyDanger("Delete", { role: "Custom", patterns: ["ValuePatternIdentifiers.Pattern", "SelectionItemPatternIdentifiers.Pattern"] }, "explorer"), "delete", "SelectionItem 反信号：可选中项≠编辑框");
     });
-    it("Return：可编辑焦点 + 聊天进程清单 → send；清单外/非编辑焦点/组合键/无目标一律不触发", () => {
+    it("Return：聊天进程内一律 send（不看焦点——微信 4.0 UIA 空壳实证，12-16 照抄拍板）；清单外/组合键不触发", () => {
         assert.equal(classifyKeyDanger("Return", { role: "Edit", patterns: ["ValuePattern"] }, "Weixin"), "send", "微信回车=发送");
         assert.equal(classifyKeyDanger("Return", { role: "Document", patterns: ["TextPattern"] }, "wechat"), "send", "process 含 wechat（大小写不敏感）");
         assert.equal(classifyKeyDanger("Return", { role: "Edit" }, "QQ"), "send");
         assert.equal(classifyKeyDanger("Return", { role: "Edit", patterns: ["ValuePattern"] }, "Code"), null, "非聊天进程不触发");
         assert.equal(classifyKeyDanger("Return", { role: "Edit", patterns: ["ValuePattern"] }, "chrome"), null, "浏览器地址栏回车不触发");
-        assert.equal(classifyKeyDanger("Return", { role: "ListItem" }, "Weixin"), null, "非可编辑焦点不触发");
+        assert.equal(classifyKeyDanger("Return", { role: "ListItem" }, "Weixin"), "send", "聊天进程不看焦点形态（照抄拍板，原 null 断言作废）");
+        assert.equal(classifyKeyDanger("Return", undefined, "Weixin"), "send", "无目标信息也触发（UIA 空壳正是此形态）");
+        assert.equal(classifyKeyDanger("Return", { role: "Pane", patterns: [] }, "Weixin"), "send", "微信 4.0 空壳形态（树仅 Window+Pane）真机钉");
+        assert.equal(classifyKeyDanger("Return", { role: "Pane", patterns: [] }, "explorer"), null, "非聊天进程的空壳不触发");
         assert.equal(classifyKeyDanger("ctrl+Return", { role: "Edit" }, "Weixin"), null, "组合键不判");
-        assert.equal(classifyKeyDanger("Return", undefined, "Weixin"), null, "无目标信息不触发（fail-open 到第二层）");
     });
     it("无关按键与畸形输入安全", () => {
         assert.equal(classifyKeyDanger("Escape", { role: "ListItem" }, "explorer"), null);
