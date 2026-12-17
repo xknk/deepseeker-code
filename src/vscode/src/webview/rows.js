@@ -210,20 +210,19 @@ case "tool": {
         ? `<span class="tool-status run"><span class="codicon codicon-loading codicon-modifier-spin"></span><span class="t-elapsed" data-s="${row.startedAt || ""}"></span></span>`
         : "";
       const head = `<span class="tool-icon lvl-${level}">⏺</span><span class="tool-name lvl-${level}">${escapeHtml(row.toolName)}</span>` +
-        (statusIcon ? `<span class="tool-status ${statusCls}">${statusIcon}</span>` : runningBadge);
-      // ★ IN/OUT 内联卡（对标终端风）：IN=调用原文（命令全文/关键参数，左缘竖线强调），
-      //   OUT=结果/进度（实底面板）。全文进 DOM、钳高纯 CSS（底缘渐隐示意「还有更多」），
-      //   点击卡面【就地】展开（不弹窗）；每卡自带复制钮只复制本卡——要复制命令就是命令本身。
+        (statusIcon ? `<span class="tool-status ${statusCls}">${statusIcon}${!running && row.durationMs != null ? " " + fmtSecs(row.durationMs) : ""}</span>` : runningBadge);
+      // ★ 一体化终端卡（方案 A，2026-12-17 用户拍板）：IN+OUT 合进一张卡、中缝 hairline 分隔，
+      //   标签竖排在卡内左列、复制钮各段右上角（hover 显形）。全文进 DOM、钳高纯 CSS
+      //   （底缘渐隐示意「还有更多」），点击段面就地展开——不弹窗；复制钮只复制本段全文。
       let body = "";
       const inv = formatInvocation(row.toolName, row.args);
-      if (inv) body += buildIoCard("in", inv, { open: row.inOpen });
       let outText = "";
       if (running) {
         outText = row.progress ? (String(row.progress).replace(/\r/g, "").split("\n").map((s) => s.trim()).filter(Boolean).pop() || "") : "";
       } else if (row.status === "done" && row.result != null && String(row.result).trim()) {
         outText = String(row.result);
       }
-      if (outText) body += buildIoCard("out", outText, { open: row.outOpen, tone: running ? "run" : row.ok ? "ok" : "fail" });
+      if (inv || outText) body += buildToolCard(row, inv, outText, running);
       // ★ 编辑类工具：args → 左右对比 diff（纯 UI 计算，回放同样可看）；host 有修改前快照时附「打开对比」按钮
       if (!running && row.ok && EDIT_TOOL_NAMES.includes(row.toolName)) {
         const diffHtml = buildDiffHtml(row.toolName, row.args);
@@ -233,20 +232,20 @@ case "tool": {
         }
       }
       wrap.innerHTML = `<div class="tool-head">${head}</div>${body}`;
-      // 钳高卡点击=就地展开/收起（选中文本视为复制不触发）；open 态记在 row 上，rebuildRow 不丢
-      wrap.querySelectorAll(".tool-io.clamped").forEach((card) => {
-        card.addEventListener("click", () => {
+      // 钳高段点击=就地展开/收起（选中文本视为复制不触发）；open 态记在 row 上，rebuildRow 不丢
+      wrap.querySelectorAll(".tool-sec.clamped").forEach((sec) => {
+        sec.addEventListener("click", () => {
           if (window.getSelection()?.toString()) return;
-          if (card.classList.contains("tool-in")) row.inOpen = !row.inOpen;
+          if (sec.classList.contains("in")) row.inOpen = !row.inOpen;
           else row.outOpen = !row.outOpen;
-          card.classList.toggle("open");
+          sec.classList.toggle("open");
         });
       });
-      // 卡片复制钮：只复制本卡全文（io-body 恒为全文，钳高只是视觉）
-      wrap.querySelectorAll(".io-copy").forEach((btn) => {
+      // 段级复制钮：只复制本段全文（sec-body 恒为全文，钳高只是视觉）
+      wrap.querySelectorAll(".sec-copy").forEach((btn) => {
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
-          flashCopied(btn, copyText(btn.closest(".tool-io")?.querySelector(".io-body")?.textContent ?? ""));
+          flashCopied(btn, copyText(btn.closest(".tool-sec")?.querySelector(".sec-body")?.textContent ?? ""));
         });
       });
       wrap.querySelector(".diff-open-btn")?.addEventListener("click", (e) => {
@@ -325,20 +324,33 @@ function formatInvocation(toolName, args) {
   return lines.join("\n");
 }
 
-// ★ IN/OUT 卡骨架：顶行（标签 + 复制钮）+ 正文 pre。全文进 DOM，钳高纯 CSS——
-//   超行数/字数才挂 .clamped（渐隐 + 点击展开），短内容无交互负担。
+// ★ 一体化终端卡骨架（方案 A）：.tool-card 内含 IN/OUT 两段（.tool-sec，hairline 分隔）。
+//   每段=左列标签 + 右上角复制钮 + 正文 pre；全文进 DOM，超行数/字数才挂 .clamped
+//   （渐隐条 + 点击就地展开），短内容无交互负担。
 const IO_IN_CLAMP = { lines: 14, chars: 1400 };
 const IO_OUT_CLAMP = { lines: 10, chars: 900 };
 const ioClampable = (t, c) => t.split("\n").length > c.lines || t.length > c.chars;
-function buildIoCard(kind, text, { open = false, tone = "" } = {}) {
+const fmtSecs = (ms) => {
+  const s = Math.max(0, ms / 1000);
+  return s >= 10 ? `${Math.round(s)}s` : `${Math.round(s * 10) / 10}s`;
+};
+function buildToolSec(kind, text, open, tone) {
   const clamp = ioClampable(text, kind === "in" ? IO_IN_CLAMP : IO_OUT_CLAMP);
-  const cls = `tool-io tool-${kind}${tone ? ` ${tone}` : ""}${clamp ? " clamped" : ""}${clamp && open ? " open" : ""}`;
+  const cls = `tool-sec ${kind}${tone ? ` ${tone}` : ""}${clamp ? " clamped" : ""}${clamp && open ? " open" : ""}`;
   const title = clamp ? ` title="${S.rwIOExpand}"` : "";
   const copyTitle = kind === "in" ? S.rwCopyIn : S.rwCopyOut;
   return `<div class="${cls}"${title}>` +
-    `<span class="io-label">${kind.toUpperCase()}</span>` +
-    `<pre class="io-body">${escapeHtml(text)}</pre>` +
-    `<button type="button" class="io-copy" title="${copyTitle}">⧉</button></div>`;
+    `<span class="sec-label">${kind.toUpperCase()}</span>` +
+    `<button type="button" class="sec-copy" title="${copyTitle}">⧉</button>` +
+    `<pre class="sec-body">${escapeHtml(text)}</pre>` +
+    (clamp ? `<div class="sec-fade"></div>` : "") +
+    `</div>`;
+}
+function buildToolCard(row, inv, outText, running) {
+  let secs = "";
+  if (inv) secs += buildToolSec("in", inv, row.inOpen, "");
+  if (outText) secs += buildToolSec("out", outText, row.outOpen, running ? "run" : row.ok ? "ok" : "fail");
+  return `<div class="tool-card">${secs}</div>`;
 }
 
 function rebuildRow(row) {

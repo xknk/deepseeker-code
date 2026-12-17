@@ -928,7 +928,7 @@ body {
   }
 }
 
-/* 工具调用：⏺ 安全色头行（名称+状态）+ IN/OUT 内联卡（见下方 .tool-io） */
+/* 工具调用：⏺ 安全色头行（名称+状态+耗时）+ 一体化终端卡（见下方 .tool-card） */
 .row-tool {
   margin: 3px 0;
 }
@@ -998,143 +998,129 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* ———————— IN/OUT 内联卡（v2，2026-12-17：网格布局，对标终端参考稿） ————————
-   结构=网格两列：左列 IN/OUT 小标签（与正文首行对齐，不独占一行），右侧内容体——
-   IN=细边框卡（正文左缘内侧竖线强调），OUT=实底面板（运行中灰字、失败红字）。
-   复制钮绝对定位在内容体右上角（hover 显形、实底小徽章不压字）。全文进 DOM、
-   钳高纯 CSS：超长底缘渐隐示意「还有更多」，点击卡面就地展开——内容区零弹窗。 */
-.tool-io {
-  position: relative;
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr);
-  column-gap: 4px;
-  margin: 5px 0 0 4px;
-  font-size: 11.5px;
-  line-height: 1.5;
+/* ———————— 工具调用卡（方案 A · 一体化终端卡，2026-12-17 用户拍板） ————————
+   IN+OUT 合一张卡，中缝 hairline 分隔；标签竖排在卡内左列，复制钮各段右上角
+   （hover 显形）。全文进 DOM、钳高纯 CSS：超长段底缘渐隐示意「还有更多」，
+   点击段面就地展开（.open 放开 max-height，渐隐消失）——内容区零弹窗。 */
+.tool-card {
+  margin: 6px 0 0 6px;
+  border: 1px solid rgba(128, 128, 128, 0.24);
+  border-radius: 8px;
+  background: rgba(128, 128, 128, 0.05);
+  overflow: hidden;
 }
 
-.tool-io .io-label {
-  grid-column: 1;
-  padding-top: 5px;
+.tool-sec {
+  position: relative;
+  padding: 11px 40px 11px 50px; /* 左 50px=标签列，右 40px=复制钮位 */
+}
+
+.tool-sec + .tool-sec {
+  border-top: 1px solid rgba(128, 128, 128, 0.22);
+}
+
+.tool-sec.out {
+  background: rgba(128, 128, 128, 0.08);
+}
+
+.tool-sec .sec-label {
+  position: absolute;
+  left: 15px;
+  top: 14px;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 10px;
+  font-weight: 600;
   letter-spacing: 0.14em;
+  line-height: 1;
   color: var(--fg-faint);
   user-select: none;
 }
 
-.tool-io .io-body {
-  grid-column: 2;
-  position: relative;
+.tool-sec .sec-body {
   margin: 0;
-  padding: 5px 9px;
-  border-radius: 7px;
   font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.7;
   white-space: pre-wrap;
   word-break: break-word;
   overflow: hidden;
   color: var(--fg);
 }
 
-/* IN=细边框卡 + 内侧竖线强调（参照终端风截图的引用块线） */
-.tool-io.tool-in .io-body {
-  border: 1px solid rgba(128, 128, 128, 0.28);
-  background: rgba(128, 128, 128, 0.04);
-  padding-left: 13px;
-}
-
-.tool-io.tool-in .io-body::before {
-  content: "";
-  position: absolute;
-  left: 4px;
-  top: 6px;
-  bottom: 6px;
-  width: 2px;
-  border-radius: 1px;
-  background: rgba(128, 128, 128, 0.38);
-}
-
-/* OUT=实底面板（比背景略浅的灰） */
-.tool-io.tool-out .io-body {
-  background: rgba(128, 128, 128, 0.08);
-}
-
-.tool-io.tool-out.run .io-body {
+.tool-sec.out .sec-body {
   color: var(--fg-dim);
 }
 
-.tool-io.tool-out.fail .io-body {
+.tool-sec.out.run .sec-body {
+  color: var(--fg-dim);
+}
+
+.tool-sec.out.fail .sec-body {
   color: var(--error);
 }
 
-/* 复制钮：内容体右上角小徽章（实底+描边，hover 时压住底下文字仍可读）；hover 卡显形 */
-.tool-io .io-copy {
+/* 段级复制钮：右上角实底小徽章（hover 段显形；copied 变 ✓ 绿） */
+.tool-sec .sec-copy {
   position: absolute;
-  top: 3px;
-  right: 3px;
+  right: 8px;
+  top: 8px;
   z-index: 1;
-  border: 1px solid var(--border-soft);
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  border-radius: 5px;
   background: var(--vscode-sideBar-background, #252526);
   color: var(--fg-dim);
   font-size: 12px;
   line-height: 1;
-  padding: 3px 4px;
-  border-radius: 4px;
+  padding: 4px 5px;
   cursor: pointer;
   opacity: 0;
   transition: opacity 0.12s ease, color 0.12s ease;
 }
 
-.tool-io:hover .io-copy,
-.tool-io .io-copy.copied {
+.tool-sec:hover .sec-copy,
+.tool-sec .sec-copy.copied {
   opacity: 1;
 }
 
-.tool-io .io-copy:hover {
+.tool-sec .sec-copy:hover {
   color: var(--fg);
 }
 
-.tool-io .io-copy.copied {
+.tool-sec .sec-copy.copied {
   color: var(--diff-add);
 }
 
-/* 钳高 + 底缘渐隐：只有 .clamped 且未展开才钳（点击卡面切换 .open，渐隐随 open 消失）。
-   渐隐只罩内容体（left 越过标签列），终点=侧栏底色实底防透字。 */
-.tool-io.clamped {
+/* 钳高 + 底缘渐隐：只有 .clamped 且未展开才钳（点击段面切换 .open，渐隐随 open 消失） */
+.tool-sec.clamped {
   cursor: pointer;
 }
 
-.tool-io.tool-in.clamped:not(.open) .io-body {
-  max-height: 21em; /* ~14 行 */
+.tool-sec.in.clamped:not(.open) .sec-body {
+  max-height: 24em; /* ~14 行 */
 }
 
-.tool-io.tool-out.clamped:not(.open) .io-body {
-  max-height: 15em; /* ~10 行 */
+.tool-sec.out.clamped:not(.open) .sec-body {
+  max-height: 17em; /* ~10 行 */
 }
 
-.tool-io.clamped:not(.open)::after {
-  content: "";
+.tool-sec .sec-fade {
   position: absolute;
-  left: 30px; /* 26px 标签列 + 4px 列距：渐隐只罩内容体 */
+  left: 0;
   right: 0;
   bottom: 0;
-  height: 30px;
+  height: 34px;
   pointer-events: none;
-  border-radius: 0 0 7px 7px;
-  background: linear-gradient(transparent, var(--vscode-sideBar-background, #1e1e1e));
+  background: linear-gradient(transparent, rgba(128, 128, 128, 0.14));
 }
 
-.tool-io.tool-out.clamped:not(.open)::after {
-  background: linear-gradient(
-    transparent,
-    color-mix(in srgb, rgba(128, 128, 128, 0.07), var(--vscode-sideBar-background, #1e1e1e))
-  );
+.tool-sec.clamped.open .sec-fade {
+  display: none;
 }
 
 /* ———————— 文件修改类工具的左右对比 diff（GitHub 式：左=修改前，右=修改后） ———————— */
 .tool-diff {
   position: relative;
-  margin: 4px 0 0 14px; /* 与 IN/OUT 卡左缘对齐 */
+  margin: 4px 0 0 6px; /* 与工具卡左缘对齐 */
   border: 1px solid var(--border-soft);
   border-radius: 4px;
   overflow: hidden;
@@ -1222,7 +1208,7 @@ body {
 
 /* 「打开左右对比」按钮：host 有修改前快照时出现，点开原生 vscode.diff */
 .diff-open-btn {
-  margin: 4px 2px 0 14px;
+  margin: 4px 2px 0 6px;
   padding: 1px 8px;
   font-size: 10.5px;
   font-family: var(--font-mono);

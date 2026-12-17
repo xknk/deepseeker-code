@@ -30,6 +30,9 @@ export type ChatRow =
         status: "running" | "done";
         /** 运行中最新进度片段（tool.progress，如 run_command 的 stdout 末行）；done 后不展示。 */
         progress?: string;
+        /** 执行耗时（tool.end 落值）：头行「✓ 3.2s」；回放行无真实时间戳，缺省只显 ✓。 */
+        startedAt?: number;
+        durationMs?: number;
     }
     /** 任务清单行（内联于消息流）：active=true 时留动态区随状态更新；新轮开始冻结为 Static，留在原位（新消息上方）。 */
     | { id: number; kind: "todos"; todos: Todo[]; active?: boolean }

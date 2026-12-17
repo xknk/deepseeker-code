@@ -103,7 +103,9 @@ switch (evt.type) {
       case "tool.end": {
         flush();
         const key = state.toolRowByCallId.get(String(evt.toolCallId ?? ""));
-        if (key) updateRow(key, { status: "done", result: String(evt.result ?? ""), ok: !!evt.ok });
+        const trow = key ? state.rowMap.get(key) : null;
+        // ★ 终态耗时（对标终端卡「✓ 3.2s」）：startedAt 在 tool.start 落行上，此处差值入行
+        if (key) updateRow(key, { status: "done", result: String(evt.result ?? ""), ok: !!evt.ok, durationMs: trow?.startedAt ? Date.now() - trow.startedAt : null });
         break;
       }
       case "tool.progress": {
