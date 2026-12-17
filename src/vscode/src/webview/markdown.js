@@ -1,8 +1,9 @@
 /**
  * @file vscode/src/webview/markdown.js
  * @description 零依赖 markdown/文本渲染工具（从 app.js 拆出，2026-09-16 防腐化拆分）：
- *  escapeHtml / 围栏代码块 + GFM 表格 + 行内规则的 mdToHtml / 摘要截断 truncate / 工具参数提示 argHint。
+ *  escapeHtml / 围栏代码块 + GFM 表格 + 行内规则的 mdToHtml / 摘要截断 truncate。
  *  mdToHtml 产出的代码块自带 .md-copy 按钮（i18n 文案经 strings.js 的 S 取词——本模块唯一的非纯依赖）。
+ *  （argHint 已随 2026-12-17 IN/OUT 卡重设计移除——调用展示由 rows.js formatInvocation 接管。）
  */
 import { S } from "./strings.js";
 
@@ -100,21 +101,4 @@ export const mdToHtml = (src) => {
 export const truncate = (s, n) => {
   const t = String(s ?? "").replace(/\s+\n/g, "\n").trim();
   return t.length > n ? t.slice(0, n) + "…" : t;
-};
-
-export const argHint = (args) => {
-  if (args == null || args === "") return "";
-  if (typeof args === "string") return truncate(args, 60);
-  if (typeof args === "object") {
-    for (const k of ["path", "file", "filePath", "filename", "command", "cmd", "query", "url", "pattern", "name"]) {
-      const v = args[k];
-      if (typeof v === "string" && v) return truncate(v, 60);
-    }
-    try {
-      return truncate(JSON.stringify(args), 60);
-    } catch {
-      return "";
-    }
-  }
-  return "";
 };

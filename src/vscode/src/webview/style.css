@@ -564,10 +564,11 @@ body {
   bottom: auto;
 }
 
-/* ★ 超长提问点击全文阅读：气泡被 320px 封顶后行内自滚，点气泡弹全屏浮层看全文（复用 assistant
-   长文浮层，零新 UI）；类由 rows.js 按文本长度判定挂上，短提问不给手型不响应点击（误触面为零） */
-.row-user .user-bubble.expandable {
-  cursor: pointer;
+/* ★ 超长提问就地展开（2026-12-17 改）：「展开」pill 点击放开 max-height（展开⇄收起互切），
+   不再弹全屏浮层——气泡点击零交互，原生选词复制。 */
+.row-user .user-bubble.expanded {
+  max-height: none;
+  overflow-y: visible;
 }
 
 .user-block {
@@ -630,7 +631,7 @@ body {
   /* ★ 钉顶配套：超长输入（贴日志）封顶、块内自滚——50vh 半屏太霸道（吃掉半个面板），
      压到 320px（小面板自动取半屏兜底）；真行是自然流全高气泡随内容滚走，钉顶提醒由
      占位卡接管（钳高只在卡克隆上）；
-     ↺ 徽标挂在 .user-block 上不受此裁剪；全屏看全文走 .expandable 点击浮层 */
+     ↺ 徽标挂在 .user-block 上不受此裁剪；读全文走右下角「展开」pill 就地放开 */
   max-height: min(50vh, 320px);
   overflow-y: auto;
   /* ★ 滚动条隐藏（反馈：钳高后 Windows 原生滚动条特别丑，CC 无滚动条、靠末行截断示意）：
@@ -929,24 +930,18 @@ body {
   }
 }
 
-/* 工具调用：CLI 同款无背景终端行（⏺ 安全色标记 + ⎿ 结果前缀） */
+/* 工具调用：⏺ 安全色头行（名称+状态）+ IN/OUT 内联卡（见下方 .tool-io） */
 .row-tool {
   margin: 3px 0;
 }
 
+/* ★ 头行只做信息展示（不可点、无 hover——展开交互归 IN/OUT 卡） */
 .row-tool .tool-head {
   display: flex;
   align-items: baseline;
   gap: 8px;
   padding: 3px 6px;
-  border-radius: 4px;
-  cursor: pointer;
   font-size: 12px;
-  transition: background 0.1s;
-}
-
-.row-tool .tool-head:hover {
-  background: var(--hover);
 }
 
 /* ⏺ 安全色标记（对齐 CLI：只读=蓝 / 写入=橙 / 危险=红，均取主题语义色） */
@@ -979,14 +974,6 @@ body {
   color: var(--fg);
 }
 
-.row-tool .tool-hint {
-  color: var(--fg-dim);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11px;
-}
-
 .row-tool .tool-status {
   margin-left: auto;
   font-size: 11px;
@@ -1013,52 +1000,163 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* ⎿ 结果/进度前缀（CLI 连接线） */
-.row-tool .tool-progress::before,
-.row-tool .tool-result::before {
-  content: "⎿ ";
-  color: var(--fg-faint);
-}
-
-.row-tool .tool-progress,
-.row-tool .tool-result {
-  color: var(--fg-dim);
+/* ———————— IN/OUT 内联卡（对标终端风卡片，2026-12-17 重设计） ————————
+   IN=细边框卡（调用原文，正文左缘竖线强调）；OUT=实底面板（结果/进度，失败红、运行中灰）。
+   正文全文进 DOM、钳高纯 CSS：超长 .clamped 底缘渐隐示意「还有更多」，点击卡面就地展开
+   （.open 放开 max-height，渐隐消失）——内容区零弹窗。复制钮在卡顶行右侧，只复制本卡全文。 */
+.tool-io {
+  position: relative;
+  margin: 4px 0 0 14px;
+  border-radius: 6px;
   font-size: 11.5px;
-  margin: 3px 2px 0 4px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.5;
 }
 
-.row-tool .tool-result.fail {
-  color: var(--error);
+.tool-io .io-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 8px 0;
 }
 
-.row-tool .tool-detail pre {
-  background: var(--bg-deep);
-  border: 1px solid var(--border-soft);
-  border-radius: 4px;
-  padding: 8px 10px;
-  margin: 5px 0 0;
-  overflow-x: auto;
-  font-size: 11px;
-  white-space: pre-wrap;
-  word-break: break-word;
+.tool-io .io-label {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--fg-faint);
   font-family: var(--font-mono);
 }
 
-.row-tool .tool-detail pre.dim {
+/* 卡级复制钮：hover 卡显形（与消息级 ⧉ 同款反馈） */
+.tool-io .io-copy {
+  border: none;
+  background: none;
   color: var(--fg-dim);
+  font-size: 12px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.tool-io:hover .io-copy,
+.tool-io .io-copy.copied {
+  opacity: 1;
+}
+
+.tool-io .io-copy:hover {
+  color: var(--fg);
+}
+
+.tool-io .io-copy.copied {
+  color: var(--diff-add);
+}
+
+.tool-io .io-body {
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: hidden;
+  padding: 4px 8px 0;
+  margin: 0;
+  color: var(--fg);
+}
+
+/* IN 卡：细边框 + 正文左缘竖线（引用块强调，参照终端风截图） */
+.tool-io.tool-in {
+  border: 1px solid var(--border-soft);
+  padding-bottom: 6px;
+}
+
+.tool-io.tool-in .io-body {
+  border-left: 2px solid rgba(128, 128, 128, 0.4);
+  margin: 3px 8px 0 10px;
+  padding-left: 8px;
+}
+
+/* OUT 卡：实底面板（比背景略浅的灰）；运行中=灰字、失败=红字 */
+.tool-io.tool-out {
+  background: rgba(128, 128, 128, 0.07);
+  padding-bottom: 6px;
+}
+
+.tool-io.tool-out.run .io-body {
+  color: var(--fg-dim);
+}
+
+.tool-io.tool-out.fail .io-body {
+  color: var(--error);
+}
+
+/* 钳高 + 底缘渐隐：只有 .clamped 且未展开才钳（点击卡面切换 .open，渐隐随 open 消失）。
+   渐隐终点色=卡自身合成底色（OUT 有 7% 灰底，须混出同色才不突兀；不支持 color-mix 的宿主退纯底色） */
+.tool-io.clamped {
+  cursor: pointer;
+}
+
+.tool-io.tool-in.clamped:not(.open) .io-body {
+  max-height: 21em; /* ~14 行 */
+}
+
+.tool-io.tool-out.clamped:not(.open) .io-body {
+  max-height: 15em; /* ~10 行 */
+}
+
+.tool-io.clamped:not(.open)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 32px;
+  pointer-events: none;
+  border-radius: 0 0 6px 6px;
+  background: linear-gradient(transparent, var(--vscode-sideBar-background, #1e1e1e));
+}
+
+.tool-io.tool-out.clamped:not(.open)::after {
+  background: linear-gradient(
+    transparent,
+    color-mix(in srgb, rgba(128, 128, 128, 0.07), var(--vscode-sideBar-background, #1e1e1e))
+  );
 }
 
 /* ———————— 文件修改类工具的左右对比 diff（GitHub 式：左=修改前，右=修改后） ———————— */
 .tool-diff {
-  margin: 4px 2px 0 18px; /* 与 ⎿ 结果行对齐 */
+  position: relative;
+  margin: 4px 0 0 14px; /* 与 IN/OUT 卡左缘对齐 */
   border: 1px solid var(--border-soft);
   border-radius: 4px;
   overflow: hidden;
   font-size: 11px;
   line-height: 1.5;
+}
+
+/* 卡角显式放大钮（hover 显形）：点它才弹全屏 overlay，卡面其余区域点击无反应 */
+.tool-diff .diff-zoom {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 1;
+  border: none;
+  background: var(--bg-deep);
+  color: var(--fg-dim);
+  font-size: 12px;
+  line-height: 1;
+  padding: 3px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.tool-diff:hover .diff-zoom {
+  opacity: 1;
+}
+
+.tool-diff .diff-zoom:hover {
+  color: var(--fg);
 }
 
 .tool-diff .diff-hunk-label {
@@ -1115,7 +1213,7 @@ body {
 
 /* 「打开左右对比」按钮：host 有修改前快照时出现，点开原生 vscode.diff */
 .diff-open-btn {
-  margin: 4px 2px 0 18px;
+  margin: 4px 2px 0 14px;
   padding: 1px 8px;
   font-size: 10.5px;
   font-family: var(--font-mono);
@@ -1488,6 +1586,28 @@ body {
   color: var(--fg-dim);
 }
 
+/* ★ 计划条放大阅读钮（标题行右端，hover 显形）：替代旧版「点正文任意处弹全屏浮层」——
+   放大是显式动作，读正文/选词复制与点击解耦 */
+.modal-title .plan-zoom {
+  margin-left: auto;
+  float: right;
+  border: none;
+  background: none;
+  color: var(--fg-dim);
+  font-size: 13px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.12s ease, color 0.12s ease;
+}
+
+.modal-title .plan-zoom:hover {
+  opacity: 1;
+  color: var(--fg);
+}
+
 .plan-collapsed-hint {
   font-weight: 400;
   font-size: 11px;
@@ -1495,48 +1615,9 @@ body {
   margin-left: 4px;
 }
 
-/* 长 assistant 行（实现方案/计划）可折叠头部 */
-.assistant-head {
-  cursor: pointer;
-  user-select: none;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 6px;
-  margin-bottom: 4px;
-  border-radius: 4px;
-  color: var(--fg-dim);
-  font-size: 11.5px;
-  transition: background 0.1s;
-}
-
-.assistant-head:hover {
-  background: var(--hover);
-}
-
-/* 长 assistant 折叠组：标题 + 正文纵向堆叠。
-   .row-assistant 是 flex 行（● + 内容）；若标题与正文同为行内 item，
-   展开时正文的大 max-content 会把 CJK 最小内容仅 1~2 字的标题挤到 min-content → 逐字折行。
-   用列容器包裹二者，并 min-width:0 让正文内部换行而非外挤标题。 */
-.assistant-wrap {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-.assistant-content {
-  min-width: 0;
-  word-break: break-word;
-  color: var(--fg);
-  cursor: zoom-in;
-  border-radius: 4px;
-  transition: background 0.1s;
-}
-
-/* 长回复正文可点击放大（同 diff/计划正文）；链接/选区不触发由 JS 判断 */
-.row-assistant .assistant-content:hover {
-  background: color-mix(in srgb, var(--focus) 4%, transparent);
-}
+/* ———————— assistant 正文（2026-12-17 简化）：自然流内联全文 ————————
+   旧版长文折叠头 + 点击放大浮层已移除（「随便一点击就弹窗/意外折叠」反馈）——
+   正文就地读，复制走右上角 ⧉（消息级）或原生选词。 */
 
 .assistant-caret {
   font-size: 10px;

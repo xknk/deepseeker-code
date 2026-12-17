@@ -9,8 +9,8 @@
  */
 import { vscode, $, state, nextKey, copyText, flashCopied } from "./state.js";
 import { S } from "./strings.js";
-import { escapeHtml, mdToHtml, truncate, argHint } from "./markdown.js";
-import { EDIT_TOOL_NAMES, buildDiffHtml, openDiffOverlay } from "./diff.js";
+import { escapeHtml, mdToHtml, truncate } from "./markdown.js";
+import { EDIT_TOOL_NAMES, buildDiffHtml } from "./diff.js";
 import { planReplay } from "./replayPlan.js";
 
 // ———————— 消息流渲染 ————————
@@ -73,17 +73,14 @@ new MutationObserver(() => requestAnimationFrame(syncStuckRows)).observe(message
 const stickNow = () => !state.replaying && nearBottom();
 const stickTo = (stick) => { if (stick) scrollToBottom(true); };
 
-// 长 assistant 文本（实现方案/计划等）可折叠——实时与历史回放一致，不依赖后端标记
-const isLongAssistant = (t) => { const s = t || ""; return s.split("\n").length > 5 || s.length > 300; };
-const firstLine = (t) => truncate((String(t || "").split("\n").map((x) => x.trim()).find(Boolean)) || S.rwContentFallback, 60);
+// ★ 长文本一律自然流内联（对标终端风：内容就地读，不折叠头、不点击放大浮层）；
+//   用户气泡封顶内滚 + 「展开」pill 就地放开，assistant 全文直出。
+const isLongUser = (t) => { const s = t || ""; return s.split("\n").length > 2 || s.length > 300; };
 // ★ 用户行时间戳格式化（transcript ts 为 ISO 字符串）：本地时区 HH:MM，非法值返回空串（不渲染）
 const fmtTime = (iso) => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? "" : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
-// ★ 用户行展开判定（对标 CC Show more）：钉住态 2 行即截断——判定必须与钳高对齐（>2 行就给入口），
-//   沿用 isLongAssistant 的 5 行/300 字门槛会漏掉「被截断却不给入口」的 3~4 行消息（实测踩坑）
-const isLongUser = (t) => { const s = t || ""; return s.split("\n").length > 2 || s.length > 300; };
 
 // ★ 用户输入块构建（真行与钉卡克隆共用，见 ensurePinHolder）：时间戳 + 气泡 + 展开 pill + ↺ 徽标。
 //   附件缩略图不在此——它挂在行级（wrap），钉卡只克隆块级内容（钉住态视觉本就钳在 ~2 行）。
@@ -97,25 +94,22 @@ const buildUserBlockEl = (row) => {
   const bubble = row.text ? `<div class="user-bubble">${escapeHtml(row.text)}</div>` : "";
   block.className = `user-block${t ? " has-time" : ""}`;
   block.innerHTML = `${time}${bubble}`;
-  // ★ 超过 2 行的提问（isLongUser，与钉住态钳高对齐）点击气泡 → 全屏浮层读全文；
-  //   更短的提问不挂——点击只用于选词复制。选中文本时放过（与 assistant-content 同款守卫）。
-  //   卡片右下角附「展开」pill（对标 CC Show more）：滚动条隐藏后，截断末行+pill 是「还有更多」的可见凭证。
+  // ★ 超过 2 行的提问（isLongUser，与钉住态钳高对齐）：气泡封顶内滚 + 右下角「展开」pill
+  //   【就地】放开 max-height（展开⇄收起），不再弹全屏浮层——内容区点击不弹窗。
   const bubbleEl = block.querySelector(".user-bubble");
   if (bubbleEl && isLongUser(row.text)) {
-    bubbleEl.classList.add("expandable");
-    const openFull = () => {
-      if (window.getSelection()?.toString()) return;
-      openDiffOverlay(S.rwUserOriginal, `<div class="plan-overlay-content" style="white-space:pre-wrap">${escapeHtml(row.text)}</div>`);
-    };
-    bubbleEl.addEventListener("click", openFull);
     const more = document.createElement("span");
     more.className = "user-more";
-    more.textContent = S.rwMore;
-    more.addEventListener("click", (e) => {
-      e.stopPropagation();
-      openFull();
+    const sync = () => {
+      bubbleEl.classList.toggle("expanded", !!row.userOpen);
+      more.textContent = row.userOpen ? S.rwLess : S.rwMore;
+    };
+    more.addEventListener("click", () => {
+      row.userOpen = !row.userOpen;
+      sync();
     });
     block.appendChild(more);
+    sync();
   }
   // ★ 逐消息撤回（对标 CC 消息级 ↺）：徽标贴输入块右上角，hover 该行显形——点击回滚到此消息
   //   发送前（host 侧对话+文件 modal 照常弹），原文回填输入框可改写重发；无检查点的行不渲染。
@@ -166,35 +160,10 @@ function buildRowEl(row) {
       break;
     }
     case "assistant": {
-      const html = mdToHtml(row.text);
-      if (!row.streaming && isLongAssistant(row.text)) {
-        // 长回复（计划/方案）默认展开，点头部折叠——历史回放同样可折
-        const collapsed = !!row.collapsed;
-        // ★ 标题与正文需纵向堆叠：包进 .assistant-wrap（flex 列），
-        //   否则二者作为 .row-assistant（flex 行）的同级 item，展开时正文的大 max-content
-        //   会把 CJK 最小内容仅 1~2 字的标题挤到 min-content，导致标题逐字折行。
-        wrap.innerHTML =
-          `<div class="assistant-wrap">` +
-          `<div class="assistant-head" title="${S.rwCollapseToggle}"><span class="assistant-caret">${collapsed ? "▸" : "▾"}</span>${escapeHtml(firstLine(row.text))}</div>` +
-          `<div class="assistant-content assistant-body" style="${collapsed ? "display:none" : ""}">${html}</div>` +
-          `</div>`;
-        wrap.querySelector(".assistant-head")?.addEventListener("click", () => {
-          row.collapsed = !row.collapsed;
-          rebuildRow(row);
-        });
-        // ★ 点击正文 → 全屏放大阅读（同 diff/计划正文）；流式输出中不绑，收尾 rebuildRow 后自然生效
-        if (!row.streaming) {
-          wrap.querySelector(".assistant-content")?.addEventListener("click", (e) => {
-            if (e.target.closest("a")) return;
-            if (window.getSelection()?.toString()) return;
-            openDiffOverlay(`● ${escapeHtml(truncate(row.text, 60))}`, `<div class="plan-overlay-content">${mdToHtml(row.text)}</div>`);
-          });
-        }
-      } else {
-        wrap.innerHTML = `<div class="assistant-body">${html}${row.streaming ? '<span class="cursor">▊</span>' : ""}</div>`;
-      }
+      // ★ 正文自然流内联（对标终端风/CC）：不折叠头、不点击放大——长文就地读，
+      //   复制走右上角 ⧉（消息原文）或原生选词；选区/链接零干扰。
+      wrap.innerHTML = `<div class="assistant-body">${mdToHtml(row.text)}${row.streaming ? '<span class="cursor">▊</span>' : ""}</div>`;
       // ★ 消息级复制原文（对标 CC 消息 copy）：hover 行显形；流式中不挂，收尾 rebuildRow 后自然生效。
-      //   徽标是 wrap 直接子元素（不在 .assistant-content 子树内），点它不会触发正文点击放大。
       if (!row.streaming) {
         const copy = document.createElement("button");
         copy.type = "button";
@@ -233,43 +202,51 @@ break;
 }
 case "tool": {
       const level = toolLevel(row.toolName);
-      const statusIcon = row.status === "running" ? "" : row.ok ? "✓" : "✗";
-      const statusCls = row.status === "running" ? "run" : row.ok ? "ok" : "fail";
+      const running = row.status === "running";
+      const statusIcon = running ? "" : row.ok ? "✓" : "✗";
+      const statusCls = running ? "run" : row.ok ? "ok" : "fail";
       // 运行中徽标：codicon 自转 spinner + 已耗时（秒数由全局 1s ticker 只改 textContent，零整行重渲染）
-      const runningBadge = row.status === "running"
+      const runningBadge = running
         ? `<span class="tool-status run"><span class="codicon codicon-loading codicon-modifier-spin"></span><span class="t-elapsed" data-s="${row.startedAt || ""}"></span></span>`
         : "";
       const head = `<span class="tool-icon lvl-${level}">⏺</span><span class="tool-name lvl-${level}">${escapeHtml(row.toolName)}</span>` +
-        (row.args && argHint(row.args) ? `<span class="tool-hint">${escapeHtml(argHint(row.args))}</span>` : "") +
         (statusIcon ? `<span class="tool-status ${statusCls}">${statusIcon}</span>` : runningBadge);
+      // ★ IN/OUT 内联卡（对标终端风）：IN=调用原文（命令全文/关键参数，左缘竖线强调），
+      //   OUT=结果/进度（实底面板）。全文进 DOM、钳高纯 CSS（底缘渐隐示意「还有更多」），
+      //   点击卡面【就地】展开（不弹窗）；每卡自带复制钮只复制本卡——要复制命令就是命令本身。
       let body = "";
-      if (row.status === "running" && row.progress) {
-        const last = String(row.progress).replace(/\r/g, "").split("\n").map((s) => s.trim()).filter(Boolean).pop() || "";
-        body = `<div class="tool-progress">${escapeHtml(last)}</div>`;
-      } else if (row.status === "done") {
-        const first = truncate(row.result, 400).split("\n").find((l) => l.trim()) || "";
-        body = `<div class="tool-result ${row.ok ? "ok" : "fail"}">${escapeHtml(first)}</div>`;
-        if (row.result && String(row.result).trim()) {
-          wrap.classList.add("expandable");
-          body += `<div class="tool-detail" style="display:none"><pre>${escapeHtml(row.result)}</pre></div>`;
-          if (row.args && JSON.stringify(row.args) !== "{}") {
-            body += `<div class="tool-detail" style="display:none"><pre class="dim">${escapeHtml(JSON.stringify(row.args, null, 2))}</pre></div>`;
-          }
-        }
-        // ★ 编辑类工具：args → 左右对比 diff（纯 UI 计算，回放同样可看）；host 有修改前快照时附「打开对比」按钮
-        if (row.ok && EDIT_TOOL_NAMES.includes(row.toolName)) {
-          const diffHtml = buildDiffHtml(row.toolName, row.args);
-          if (diffHtml) body += diffHtml;
-          if (diffHtml && row.diffReady && row.toolCallId) {
-            body += `<button class="diff-open-btn" title="${S.rwOpenDiffTitle}">${S.rwOpenDiff}</button>`;
-          }
+      const inv = formatInvocation(row.toolName, row.args);
+      if (inv) body += buildIoCard("in", inv, { open: row.inOpen });
+      let outText = "";
+      if (running) {
+        outText = row.progress ? (String(row.progress).replace(/\r/g, "").split("\n").map((s) => s.trim()).filter(Boolean).pop() || "") : "";
+      } else if (row.status === "done" && row.result != null && String(row.result).trim()) {
+        outText = String(row.result);
+      }
+      if (outText) body += buildIoCard("out", outText, { open: row.outOpen, tone: running ? "run" : row.ok ? "ok" : "fail" });
+      // ★ 编辑类工具：args → 左右对比 diff（纯 UI 计算，回放同样可看）；host 有修改前快照时附「打开对比」按钮
+      if (!running && row.ok && EDIT_TOOL_NAMES.includes(row.toolName)) {
+        const diffHtml = buildDiffHtml(row.toolName, row.args);
+        if (diffHtml) body += diffHtml;
+        if (diffHtml && row.diffReady && row.toolCallId) {
+          body += `<button class="diff-open-btn" title="${S.rwOpenDiffTitle}">${S.rwOpenDiff}</button>`;
         }
       }
       wrap.innerHTML = `<div class="tool-head">${head}</div>${body}`;
-      wrap.querySelector(".tool-head")?.addEventListener("click", () => {
-        wrap.classList.toggle("open");
-        wrap.querySelectorAll(".tool-detail").forEach((d) => {
-          d.style.display = d.style.display === "none" ? "" : "none";
+      // 钳高卡点击=就地展开/收起（选中文本视为复制不触发）；open 态记在 row 上，rebuildRow 不丢
+      wrap.querySelectorAll(".tool-io.clamped").forEach((card) => {
+        card.addEventListener("click", () => {
+          if (window.getSelection()?.toString()) return;
+          if (card.classList.contains("tool-in")) row.inOpen = !row.inOpen;
+          else row.outOpen = !row.outOpen;
+          card.classList.toggle("open");
+        });
+      });
+      // 卡片复制钮：只复制本卡全文（io-body 恒为全文，钳高只是视觉）
+      wrap.querySelectorAll(".io-copy").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          flashCopied(btn, copyText(btn.closest(".tool-io")?.querySelector(".io-body")?.textContent ?? ""));
         });
       });
       wrap.querySelector(".diff-open-btn")?.addEventListener("click", (e) => {
@@ -322,6 +299,46 @@ function toolLevel(name) {
   if (/delete|rm\b|run_command|run_in_background/.test(name)) return "danger";
   if (/edit|write|create|move|git_commit|undo_restore|stop_background/.test(name)) return "mutation";
   return "safe";
+}
+
+// ★ 调用原文（IN 卡正文）：命令类=命令全文；编辑类=路径+处数（内容看下方 diff 卡，不重复）；
+//   其余=关键参数逐行 `k: v`（常用键优先，超长值截断）。复制钮取 io-body textContent——看到什么复制什么。
+const INV_KEYS = ["command", "cmd", "path", "file_path", "filePath", "pattern", "query", "url", "name"];
+const safeJson = (v) => { try { return JSON.stringify(v); } catch { return String(v); } };
+function formatInvocation(toolName, args) {
+  if (args == null || args === "") return "";
+  if (typeof args !== "object") return String(args);
+  if (EDIT_TOOL_NAMES.includes(toolName)) {
+    const p = String(args.path ?? args.file_path ?? args.filePath ?? "");
+    const n = Array.isArray(args.edits) ? args.edits.length : args.old_str ? 1 : 0;
+    return [p, n > 1 ? `edits: ${n}` : ""].filter(Boolean).join("\n");
+  }
+  const cmd = args.command ?? args.cmd;
+  if (typeof cmd === "string" && cmd) return cmd;
+  const lines = [];
+  const push = (k, v) => {
+    if (v == null || v === "") return;
+    lines.push(`${k}: ${truncate(typeof v === "string" ? v : safeJson(v), 200)}`);
+  };
+  for (const k of INV_KEYS) push(k, args[k]);
+  for (const k of Object.keys(args).sort()) if (!INV_KEYS.includes(k)) push(k, args[k]);
+  return lines.join("\n");
+}
+
+// ★ IN/OUT 卡骨架：顶行（标签 + 复制钮）+ 正文 pre。全文进 DOM，钳高纯 CSS——
+//   超行数/字数才挂 .clamped（渐隐 + 点击展开），短内容无交互负担。
+const IO_IN_CLAMP = { lines: 14, chars: 1400 };
+const IO_OUT_CLAMP = { lines: 10, chars: 900 };
+const ioClampable = (t, c) => t.split("\n").length > c.lines || t.length > c.chars;
+function buildIoCard(kind, text, { open = false, tone = "" } = {}) {
+  const clamp = ioClampable(text, kind === "in" ? IO_IN_CLAMP : IO_OUT_CLAMP);
+  const cls = `tool-io tool-${kind}${tone ? ` ${tone}` : ""}${clamp ? " clamped" : ""}${clamp && open ? " open" : ""}`;
+  const title = clamp ? ` title="${S.rwIOExpand}"` : "";
+  const copyTitle = kind === "in" ? S.rwCopyIn : S.rwCopyOut;
+  return `<div class="${cls}"${title}>` +
+    `<div class="io-top"><span class="io-label">${kind.toUpperCase()}</span>` +
+    `<button type="button" class="io-copy" title="${copyTitle}">⧉</button></div>` +
+    `<pre class="io-body">${escapeHtml(text)}</pre></div>`;
 }
 
 function rebuildRow(row) {

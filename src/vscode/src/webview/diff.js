@@ -133,7 +133,9 @@ export function buildDiffHtml(toolName, args, big = false) {
       return `<div class="drow ${r.k}"><span class="dl">${lm} ${escapeHtml(r.l)}</span><span class="dr">${rm} ${escapeHtml(r.r)}</span></div>`;
     }).join("");
     const more = rows.length > MAX_ROWS ? `<div class="drow ellip"><span class="dl"></span><span class="dr">${S.dfMore(rows.length - MAX_ROWS)}</span></div>` : "";
-    parts.push(`<div class="tool-diff">${p.label ? `<div class="diff-hunk-label">${escapeHtml(p.label)}</div>` : ""}${lines}${more}</div>`);
+    // ★ 放大走卡角显式按钮（.diff-zoom）——旧版整卡可点误触面大，「随便一点击就弹窗」反馈的收窄项
+    const zoom = `<button type="button" class="diff-zoom" title="${S.dfZoomTitle}"><span class="codicon codicon-screen-full"></span></button>`;
+    parts.push(`<div class="tool-diff">${p.label ? `<div class="diff-hunk-label">${escapeHtml(p.label)}</div>` : ""}${zoom}${lines}${more}</div>`);
   }
   return parts.join("");
 }
@@ -207,11 +209,12 @@ document.addEventListener("keydown", (e) => {
   }
 }, true);
 
-// 委托：内嵌 diff 卡片整块可点（选中文本时视为复制，不触发）
+// 委托：diff 卡右上角显式放大钮（.diff-zoom）→ overlay；卡面其余区域点击无反应（选词复制零干扰）
 document.addEventListener("click", (e) => {
-  const diffEl = e.target.closest(".tool-diff");
+  const btn = e.target.closest(".diff-zoom");
+  if (!btn) return;
+  const diffEl = btn.closest(".tool-diff");
   if (!diffEl || diffEl.closest(".diff-overlay")) return;
-  if (window.getSelection()?.toString()) return;
   const rowWrap = diffEl.closest("[data-key]");
   if (rowWrap) {
     const row = state.rowMap.get(rowWrap.dataset.key);

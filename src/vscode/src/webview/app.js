@@ -39,8 +39,8 @@ syncToolbar();
 vscode.postMessage({ type: "ready" });
 
 // ———————— 代码块复制（mdToHtml 产出 .md-copy，消息流/浮层/计划条全域委托） ————————
-// ★ capture 阶段拦截 + stopPropagation：点击只复制，不冒泡进「正文点击放大 overlay」
-//   （rows.js assistant-content / modals.js plan-text 的 bubble 监听在传播后段，此处拦得来得及）。
+// ★ capture 阶段拦截 + stopPropagation：点击只复制、不冒泡（2026-12-17 内容区弹窗清零后
+//   已无正文放大监听，拦截保留为防御——未来任何 bubble 监听都不会因点复制被误触发）。
 //   委托而非逐块绑监听：流式期间正文 innerHTML 整块重建（rows.js 流式 flush），委托对重建免疫。
 document.addEventListener(
   "click",
