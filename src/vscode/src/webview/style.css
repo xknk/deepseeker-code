@@ -1019,10 +1019,6 @@ body {
   border-top: 1px solid rgba(128, 128, 128, 0.22);
 }
 
-.tool-sec.out {
-  background: rgba(128, 128, 128, 0.08);
-}
-
 .tool-sec .sec-label {
   position: absolute;
   left: 15px;
@@ -1100,7 +1096,7 @@ body {
 }
 
 .tool-sec.out.clamped:not(.open) .sec-body {
-  max-height: 17em; /* ~10 行 */
+  max-height: 12em; /* ~7 行：用户反馈 10 行太高（2026-12-17） */
 }
 
 .tool-sec .sec-fade {
