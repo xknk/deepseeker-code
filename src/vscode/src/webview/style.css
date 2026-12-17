@@ -1006,7 +1006,7 @@ body {
   margin: 6px 0 0 6px;
   border: 1px solid rgba(128, 128, 128, 0.24);
   border-radius: 8px;
-  background: rgba(128, 128, 128, 0.05);
+  background: #0e0e0e; /* 近黑（用户三档对比拍板，2026-12-17）：比面板深一档的「凹」感 */
   overflow: hidden;
 }
 
