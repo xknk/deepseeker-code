@@ -331,17 +331,18 @@ function formatInvocation(toolName, args) {
 }
 
 // ★ 一体化终端卡骨架（方案 A）：.tool-card 内含 IN/OUT 两段（.tool-sec，hairline 分隔）。
-//   每段=左列标签 + 右上角复制钮 + 正文 pre；全文进 DOM，超行数/字数才挂 .clamped
-//   （渐隐条 + 点击就地展开），短内容无交互负担。
-const IO_IN_CLAMP = { lines: 14, chars: 1400 };
-const IO_OUT_CLAMP = { lines: 10, chars: 900 };
-const ioClampable = (t, c) => t.split("\n").length > c.lines || t.length > c.chars;
+//   每段=左列标签 + 右上角复制钮 + 正文 pre；全文进 DOM，超阈值才挂 .clamped
+//   （渐隐条 + 展开 pill + 点击就地展开），短内容无交互负担。
+//   IN/OUT 阈值统一 {3 行, 160 字符}（2026-12-17 用户拍板「两边一致」）：旧 IN 阈值 14 行/1400
+//   漏掉中等长度命令（用户截图实锤：~10 行命令整卡直出无 pill），收齐后基本全量钳 3 行。
+const IO_CLAMP = { lines: 3, chars: 160 };
+const ioClampable = (t) => t.split("\n").length > IO_CLAMP.lines || t.length > IO_CLAMP.chars;
 const fmtSecs = (ms) => {
   const s = Math.max(0, ms / 1000);
   return s >= 10 ? `${Math.round(s)}s` : `${Math.round(s * 10) / 10}s`;
 };
 function buildToolSec(kind, text, open, tone) {
-  const clamp = ioClampable(text, kind === "in" ? IO_IN_CLAMP : IO_OUT_CLAMP);
+  const clamp = ioClampable(text);
   const cls = `tool-sec ${kind}${tone ? ` ${tone}` : ""}${clamp ? " clamped" : ""}${clamp && open ? " open" : ""}`;
   const title = clamp ? ` title="${S.rwIOExpand}"` : "";
   const copyTitle = kind === "in" ? S.rwCopyIn : S.rwCopyOut;
