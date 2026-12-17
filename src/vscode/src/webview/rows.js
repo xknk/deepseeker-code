@@ -84,7 +84,7 @@ const fmtTime = (iso) => {
 
 // ★ 用户输入块构建（真行与钉卡克隆共用，见 ensurePinHolder）：时间戳 + 气泡 + 展开 pill + ↺ 徽标。
 //   附件缩略图不在此——它挂在行级（wrap），钉卡只克隆块级内容（钉住态视觉本就钳在 ~2 行）。
-const buildUserBlockEl = (row) => {
+const buildUserBlockEl = (row, clone = false) => {
   const block = document.createElement("div");
   // ★ CC 同款输入块：圆角边框盒子（撤掉 CLI `> ` 前缀——盒子本身就是「这是你说的」的视觉标识）；
   //   纯图片行不渲染空盒子。.user-block 是 ↺ 徽标的定位基准。
@@ -105,6 +105,12 @@ const buildUserBlockEl = (row) => {
       more.textContent = row.userOpen ? S.rwLess : S.rwMore;
     };
     more.addEventListener("click", () => {
+      // ★ 钉卡克隆上的 pill：气泡被 clip-path 钳高、就地放开看不见 → 平滑滚到真行读全文；
+      //   真行上的 pill：就地放开/收起 max-height。两条路都不弹窗（浮层已随重设计移除）。
+      if (clone) {
+        messagesEl().querySelector(`[data-key="${CSS.escape(String(row.key))}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
       row.userOpen = !row.userOpen;
       sync();
     });
@@ -160,22 +166,16 @@ function buildRowEl(row) {
       break;
     }
     case "assistant": {
-      // ★ 正文自然流内联（对标终端风/CC）：不折叠头、不点击放大——长文就地读，
-      //   复制走右上角 ⧉（消息原文）或原生选词；选区/链接零干扰。
-      wrap.innerHTML = `<div class="assistant-body">${mdToHtml(row.text)}${row.streaming ? '<span class="cursor">▊</span>' : ""}</div>`;
-      // ★ 消息级复制原文（对标 CC 消息 copy）：hover 行显形；流式中不挂，收尾 rebuildRow 后自然生效。
-      if (!row.streaming) {
-        const copy = document.createElement("button");
-        copy.type = "button";
-        copy.className = "msg-copy";
-        copy.title = S.rwCopyMsg;
-        copy.textContent = "⧉";
-        copy.addEventListener("click", (e) => {
-          e.stopPropagation();
-          flashCopied(copy, copyText(row.text || ""));
-        });
-        wrap.appendChild(copy);
-      }
+      // ★ 正文自然流内联（对标终端风/CC）：不折叠头、不点击放大——长文就地读，选词复制零干扰。
+      // ★ 消息级复制 ⧉ float 在正文右上（首行右侧让位）——旧版绝对定位悬在首行上会压字
+      //   （2026-12-17 反馈截图实锤）；float 占位恒定，hover 显形无位移，正文永不被盖。
+      //   流式中不挂，收尾 rebuildRow 后自然生效。
+      const copyBtn = row.streaming ? "" : `<button type="button" class="msg-copy" title="${S.rwCopyMsg}">⧉</button>`;
+      wrap.innerHTML = `<div class="assistant-body">${copyBtn}${mdToHtml(row.text)}${row.streaming ? '<span class="cursor">▊</span>' : ""}</div>`;
+      wrap.querySelector(".msg-copy")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        flashCopied(e.currentTarget, copyText(row.text || ""));
+      });
       break;
     }
     case "thinking": {
@@ -336,9 +336,9 @@ function buildIoCard(kind, text, { open = false, tone = "" } = {}) {
   const title = clamp ? ` title="${S.rwIOExpand}"` : "";
   const copyTitle = kind === "in" ? S.rwCopyIn : S.rwCopyOut;
   return `<div class="${cls}"${title}>` +
-    `<div class="io-top"><span class="io-label">${kind.toUpperCase()}</span>` +
-    `<button type="button" class="io-copy" title="${copyTitle}">⧉</button></div>` +
-    `<pre class="io-body">${escapeHtml(text)}</pre></div>`;
+    `<span class="io-label">${kind.toUpperCase()}</span>` +
+    `<pre class="io-body">${escapeHtml(text)}</pre>` +
+    `<button type="button" class="io-copy" title="${copyTitle}">⧉</button></div>`;
 }
 
 function rebuildRow(row) {
@@ -365,7 +365,7 @@ const ensurePinHolder = (row) => {
     holder.dataset.pinFor = String(row.key);
     el.before(holder);
   }
-  holder.replaceChildren(buildUserBlockEl(row));
+  holder.replaceChildren(buildUserBlockEl(row, true));
   // 归属 turn 已折叠 → 卡随行隐藏（appendRow 折叠续写与 toggleTurn 展开收起两路都经此对齐）
   holder.style.display = el.style.display === "none" ? "none" : "";
 };

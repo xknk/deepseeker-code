@@ -695,7 +695,6 @@ body {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  position: relative; /* .msg-copy 徽标定位锚 */
 }
 
 .row-assistant::before {
@@ -705,19 +704,18 @@ body {
   flex-shrink: 0;
 }
 
-/* ★ 消息级复制原文（对标 CC 消息 copy）：hover 行显形（.msg-undo 同款悬浮出模式），
-   右上角小徽标；复制的是 row.text 原始 Markdown（rows.js），非渲染后文字。 */
+/* ★ 消息级复制原文（对标 CC 消息 copy）：float 挂正文右上（首行右侧让位）——旧版绝对定位
+   悬在首行上会压字（2026-12-17 反馈截图实锤：图标盖住行尾「1.0.87;」）；float 占位恒定
+   （透明态也占位），hover 显形零位移，正文永不被图标盖住。复制的是 row.text 原始 Markdown。 */
 .msg-copy {
-  position: absolute;
-  top: -2px;
-  right: 0;
-  padding: 1px 7px;
+  float: right;
+  margin: 3px 0 5px 10px;
   border: 1px solid transparent;
   border-radius: 4px;
   background: none;
   color: var(--fg-dim);
   font-size: 13px;
-  line-height: 1.4;
+  line-height: 1;
   cursor: pointer;
   opacity: 0;
   transition: opacity 0.12s ease, color 0.12s ease, border-color 0.12s ease;
@@ -1000,40 +998,87 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* ———————— IN/OUT 内联卡（对标终端风卡片，2026-12-17 重设计） ————————
-   IN=细边框卡（调用原文，正文左缘竖线强调）；OUT=实底面板（结果/进度，失败红、运行中灰）。
-   正文全文进 DOM、钳高纯 CSS：超长 .clamped 底缘渐隐示意「还有更多」，点击卡面就地展开
-   （.open 放开 max-height，渐隐消失）——内容区零弹窗。复制钮在卡顶行右侧，只复制本卡全文。 */
+/* ———————— IN/OUT 内联卡（v2，2026-12-17：网格布局，对标终端参考稿） ————————
+   结构=网格两列：左列 IN/OUT 小标签（与正文首行对齐，不独占一行），右侧内容体——
+   IN=细边框卡（正文左缘内侧竖线强调），OUT=实底面板（运行中灰字、失败红字）。
+   复制钮绝对定位在内容体右上角（hover 显形、实底小徽章不压字）。全文进 DOM、
+   钳高纯 CSS：超长底缘渐隐示意「还有更多」，点击卡面就地展开——内容区零弹窗。 */
 .tool-io {
   position: relative;
-  margin: 4px 0 0 14px;
-  border-radius: 6px;
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  column-gap: 4px;
+  margin: 5px 0 0 4px;
   font-size: 11.5px;
   line-height: 1.5;
 }
 
-.tool-io .io-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 3px 8px 0;
-}
-
 .tool-io .io-label {
-  font-size: 10px;
-  letter-spacing: 0.1em;
-  color: var(--fg-faint);
+  grid-column: 1;
+  padding-top: 5px;
   font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  color: var(--fg-faint);
+  user-select: none;
 }
 
-/* 卡级复制钮：hover 卡显形（与消息级 ⧉ 同款反馈） */
+.tool-io .io-body {
+  grid-column: 2;
+  position: relative;
+  margin: 0;
+  padding: 5px 9px;
+  border-radius: 7px;
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: hidden;
+  color: var(--fg);
+}
+
+/* IN=细边框卡 + 内侧竖线强调（参照终端风截图的引用块线） */
+.tool-io.tool-in .io-body {
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  background: rgba(128, 128, 128, 0.04);
+  padding-left: 13px;
+}
+
+.tool-io.tool-in .io-body::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: rgba(128, 128, 128, 0.38);
+}
+
+/* OUT=实底面板（比背景略浅的灰） */
+.tool-io.tool-out .io-body {
+  background: rgba(128, 128, 128, 0.08);
+}
+
+.tool-io.tool-out.run .io-body {
+  color: var(--fg-dim);
+}
+
+.tool-io.tool-out.fail .io-body {
+  color: var(--error);
+}
+
+/* 复制钮：内容体右上角小徽章（实底+描边，hover 时压住底下文字仍可读）；hover 卡显形 */
 .tool-io .io-copy {
-  border: none;
-  background: none;
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  z-index: 1;
+  border: 1px solid var(--border-soft);
+  background: var(--vscode-sideBar-background, #252526);
   color: var(--fg-dim);
   font-size: 12px;
   line-height: 1;
-  padding: 2px 4px;
+  padding: 3px 4px;
   border-radius: 4px;
   cursor: pointer;
   opacity: 0;
@@ -1053,44 +1098,8 @@ body {
   color: var(--diff-add);
 }
 
-.tool-io .io-body {
-  font-family: var(--font-mono);
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow: hidden;
-  padding: 4px 8px 0;
-  margin: 0;
-  color: var(--fg);
-}
-
-/* IN 卡：细边框 + 正文左缘竖线（引用块强调，参照终端风截图） */
-.tool-io.tool-in {
-  border: 1px solid var(--border-soft);
-  padding-bottom: 6px;
-}
-
-.tool-io.tool-in .io-body {
-  border-left: 2px solid rgba(128, 128, 128, 0.4);
-  margin: 3px 8px 0 10px;
-  padding-left: 8px;
-}
-
-/* OUT 卡：实底面板（比背景略浅的灰）；运行中=灰字、失败=红字 */
-.tool-io.tool-out {
-  background: rgba(128, 128, 128, 0.07);
-  padding-bottom: 6px;
-}
-
-.tool-io.tool-out.run .io-body {
-  color: var(--fg-dim);
-}
-
-.tool-io.tool-out.fail .io-body {
-  color: var(--error);
-}
-
 /* 钳高 + 底缘渐隐：只有 .clamped 且未展开才钳（点击卡面切换 .open，渐隐随 open 消失）。
-   渐隐终点色=卡自身合成底色（OUT 有 7% 灰底，须混出同色才不突兀；不支持 color-mix 的宿主退纯底色） */
+   渐隐只罩内容体（left 越过标签列），终点=侧栏底色实底防透字。 */
 .tool-io.clamped {
   cursor: pointer;
 }
@@ -1106,12 +1115,12 @@ body {
 .tool-io.clamped:not(.open)::after {
   content: "";
   position: absolute;
-  left: 0;
+  left: 30px; /* 26px 标签列 + 4px 列距：渐隐只罩内容体 */
   right: 0;
   bottom: 0;
-  height: 32px;
+  height: 30px;
   pointer-events: none;
-  border-radius: 0 0 6px 6px;
+  border-radius: 0 0 7px 7px;
   background: linear-gradient(transparent, var(--vscode-sideBar-background, #1e1e1e));
 }
 
@@ -1617,11 +1626,7 @@ body {
 
 /* ———————— assistant 正文（2026-12-17 简化）：自然流内联全文 ————————
    旧版长文折叠头 + 点击放大浮层已移除（「随便一点击就弹窗/意外折叠」反馈）——
-   正文就地读，复制走右上角 ⧉（消息级）或原生选词。 */
-
-.assistant-caret {
-  font-size: 10px;
-}
+   正文就地读，复制走 ⧉（消息级 float 徽标）或原生选词。 */
 
 .modal-actions {
   display: flex;
