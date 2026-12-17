@@ -187,6 +187,8 @@ const ZH = {
   rwCopyIn: "复制调用原文",
   rwCopyOut: "复制完整输出",
   rwIOExpand: "点击展开/收起全文",
+  rwIOMore: "⋯ 展开",
+  rwIOLessPill: "⌃ 收起",
   rwHistoryMore: (n) => `⋯ 上方还有 ${n} 行更早的消息 · 滚到顶部自动加载`,
 
   // ———————— events（ev*） ————————
@@ -421,6 +423,8 @@ const EN = {
   rwCopyIn: "Copy invocation",
   rwCopyOut: "Copy full output",
   rwIOExpand: "Click to expand/collapse",
+  rwIOMore: "⋯ Expand",
+  rwIOLessPill: "⌃ Collapse",
   rwHistoryMore: (n) => `⋯ ${n} earlier message rows above · scroll to the top to load`,
 
   // ———————— events ————————

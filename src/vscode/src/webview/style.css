@@ -1110,6 +1110,36 @@ body {
   display: none;
 }
 
+/* 展开态可见化 pill：钳高段渐隐区常驻「⋯ 展开」（居中悬浮在渐隐上），展开后末尾「⌃ 收起」（随流）——
+   防误触展开后无从辨认（2026-12-17 用户反馈「越窄越高」实锤：展开态无标识，窄面板暴涨像失控） */
+.tool-sec .sec-toggle {
+  border: 1px solid rgba(128, 128, 128, 0.3);
+  border-radius: 4px;
+  background: var(--vscode-sideBar-background, #252526);
+  color: var(--fg-dim);
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.tool-sec .sec-toggle:hover {
+  color: var(--fg);
+}
+
+.tool-sec.clamped:not(.open) .sec-toggle.more {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 3px;
+  z-index: 1;
+}
+
+.tool-sec.clamped.open .sec-toggle {
+  display: inline-block;
+  margin: 4px 0 0;
+}
+
 /* ———————— 文件修改类工具的左右对比 diff（GitHub 式：左=修改前，右=修改后） ———————— */
 .tool-diff {
   position: relative;

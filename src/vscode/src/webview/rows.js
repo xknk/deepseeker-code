@@ -232,13 +232,19 @@ case "tool": {
         }
       }
       wrap.innerHTML = `<div class="tool-head">${head}</div>${body}`;
-      // 钳高段点击=就地展开/收起（选中文本视为复制不触发）；open 态记在 row 上，rebuildRow 不丢
+      // 钳高段点击=就地展开/收起（选中文本视为复制不触发）；open 态记在 row 上，rebuildRow 不丢。
+      // pill 文字/定位类随态同步（展开=⌃收起 随流，钳高=⋯展开 居中悬浮）——状态必须看得见。
       wrap.querySelectorAll(".tool-sec.clamped").forEach((sec) => {
         sec.addEventListener("click", () => {
           if (window.getSelection()?.toString()) return;
           if (sec.classList.contains("in")) row.inOpen = !row.inOpen;
           else row.outOpen = !row.outOpen;
           sec.classList.toggle("open");
+          const pill = sec.querySelector(".sec-toggle");
+          if (pill) {
+            pill.textContent = sec.classList.contains("open") ? S.rwIOLessPill : S.rwIOMore;
+            pill.classList.toggle("more", !sec.classList.contains("open"));
+          }
         });
       });
       // 段级复制钮：只复制本段全文（sec-body 恒为全文，钳高只是视觉）
@@ -339,11 +345,19 @@ function buildToolSec(kind, text, open, tone) {
   const cls = `tool-sec ${kind}${tone ? ` ${tone}` : ""}${clamp ? " clamped" : ""}${clamp && open ? " open" : ""}`;
   const title = clamp ? ` title="${S.rwIOExpand}"` : "";
   const copyTitle = kind === "in" ? S.rwCopyIn : S.rwCopyOut;
+  // 展开态可见化（2026-12-17 用户反馈「越窄越高」误触展开后无从辨认）：钳高段渐隐区常驻「⋯ 展开」钮，
+  // 展开后末尾常驻「⌃ 收起」钮——状态看得见、点按钮即切，点卡面切换仍保留（按钮只是显式入口）。
+  const togglePill = clamp
+    ? (open
+      ? `<button type="button" class="sec-toggle">${S.rwIOLessPill}</button>`
+      : `<button type="button" class="sec-toggle more">${S.rwIOMore}</button>`)
+    : "";
   return `<div class="${cls}"${title}>` +
     `<span class="sec-label">${kind.toUpperCase()}</span>` +
     `<button type="button" class="sec-copy" title="${copyTitle}">⧉</button>` +
     `<pre class="sec-body">${escapeHtml(text)}</pre>` +
     (clamp ? `<div class="sec-fade"></div>` : "") +
+    togglePill +
     `</div>`;
 }
 function buildToolCard(row, inv, outText, running) {
