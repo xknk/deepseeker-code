@@ -1096,7 +1096,7 @@ body {
 }
 
 .tool-sec.out.clamped:not(.open) .sec-body {
-  max-height: 12em; /* ~7 行：用户反馈 10 行太高（2026-12-17） */
+  max-height: 5.1em; /* ~3 行（行高 1.7）：用户反馈 7 行仍太高（2026-12-17） */
 }
 
 .tool-sec .sec-fade {
@@ -1104,7 +1104,7 @@ body {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 34px;
+  height: 24px; /* 3 行钳高下渐隐只盖末行下半，盖多了整段发虚 */
   pointer-events: none;
   background: linear-gradient(transparent, rgba(128, 128, 128, 0.14));
 }
