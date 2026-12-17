@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.86
+
+修复 Windows Terminal/PowerShell 下 Backspace 删不了字（2026-12-17 用户反馈实锤）：
+
+- **根因**：Backspace 键发 `\x7f`，Ink 5 的 parse-keypress 把 `\x7f` 硬编码为 `key.delete`（与 Delete 键 `\x1b[3~` 同名，useInput 内 `ch` 均为空串、无法区分）——输入框的向后删分支永远收不到 Backspace，光标在行尾时按键即空操作。
+- **修法**：模块加载期给 stdin 挂 `data` tap（注册早于 Ink），拦到 `\x7f` 字节直接向后删（同 chunk 连按就地复合）+ 打抑制标，`key.delete` 分支见标跳过 Ink 的向前删误派发；真 Delete 键与旧终端 `\b` 路径行为不变。
+
 ## 1.0.85
 
 模型候选两款化 + Sentry 工具入参补内容开关门控 + 工具调用渲染重写为一体化终端卡（core 引擎更新）：

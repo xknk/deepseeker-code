@@ -20,6 +20,51 @@ type Props = {
     placeholder?: string;
 };
 
+// ———— Windows Terminal Backspace 修复（2026-12-17 用户反馈「字没法删除了」） ————
+// Windows Terminal/PowerShell 的 Backspace 键发 \x7f，Ink 5 的 parse-keypress 把 \x7f 硬编码成
+// key.name='delete'（与 Delete 键 \x1b[3~ 同名，useInput 里 ch 均为空串，无法区分）——Backspace
+// 落进向前删分支，光标在行尾时即空操作=删不了字。修法：模块加载期给 stdin 挂 'data' tap
+// （import 时注册，早于 Ink useInput 渲染期注册的监听，同字节先于 Ink 处理）：拦到 \x7f 直接做
+// 向后删（可组合连删）+ 打抑制标；key.delete 分支见标跳过那次误派发。真 Delete 键（\x1b[3~）
+// 无 \x7f 字节不受影响；旧终端发 \b 的走 key.backspace 原路。
+type EditSnapshot = { value: string; cursor: number; onChange: Props["onChange"]; active: boolean };
+let latestEdit: EditSnapshot | null = null;
+let suppressForwardDeleteUntil = 0;
+
+/** 连删 n 次的复合结果（行中/跨行都按字符退一格；cursor=0 不再删）。 */
+export const backspaceComposite = (value: string, cursor: number, count: number): [string, number] => {
+    let v = value;
+    let c = cursor;
+    for (let i = 0; i < count && c > 0; i++) {
+        v = v.slice(0, c - 1) + v.slice(c);
+        c--;
+    }
+    return [v, c];
+};
+
+/** stdin chunk 处理（tap 主体）：数 \x7f 字节 → 抑制标 + 就地复合向后删。 */
+export const handleStdinChunk = (s: string): void => {
+    const count = s.split("\x7f").length - 1;
+    if (count === 0) return;
+    suppressForwardDeleteUntil = Date.now() + 150;
+    const p = latestEdit;
+    if (!p || !p.active || p.cursor <= 0) return;
+    const [value, cursor] = backspaceComposite(p.value, p.cursor, count);
+    latestEdit = { ...p, value, cursor }; // 同 chunk 连删就地复合，防 App 态未及重渲时用旧快照互相覆盖
+    p.onChange(value, cursor);
+};
+
+// 仅 TTY 挂 tap：data 监听会把 stdin 切 flowing 模式（node:test 里 stdin 永不 EOF → 事件循环排不干挂死，
+// 2026-12-17 首版实锤），真实交互终端才有键入字节，管道/测试环境天然跳过。
+if (process.stdin.isTTY) process.stdin.on("data", handleStdinChunk);
+
+/** 测试钩子：注入编辑快照驱动 stdin tap（tap 挂在真 process.stdin 上，测试经 emit('data') 驱动）。 */
+export const __setEditSnapshotForTest = (snap: EditSnapshot | null): void => { latestEdit = snap; };
+/** 测试钩子：读抑制窗剩余状态（key.delete 分支消费位）。 */
+export const __isForwardDeleteSuppressed = (): boolean => Date.now() < suppressForwardDeleteUntil;
+/** 测试钩子：清抑制窗（模块级时间窗，跨用例防串扰）。 */
+export const __resetForTest = (): void => { suppressForwardDeleteUntil = 0; };
+
 /** 字符偏移 → (行号, 列号)。 */
 const lineColOf = (value: string, offset: number): [number, number] => {
     const before = value.slice(0, offset);
@@ -36,6 +81,7 @@ const offsetOf = (value: string, lineIdx: number, col: number): number => {
 };
 
 export const MultilineInput = ({ value, cursor, onChange, onSubmit, active, suppressSubmit, placeholder }: Props): React.ReactElement => {
+    latestEdit = { value, cursor, onChange, active }; // stdin tap 用最新快照（tap 自身无 React 生命周期）
     useInput((ch, key) => {
         if (!active) return;
         // 提交（无 Shift）。suppressSubmit 时交由 App 处理（斜杠菜单执行选中命令），本组件不提交。
@@ -53,6 +99,7 @@ export const MultilineInput = ({ value, cursor, onChange, onSubmit, active, supp
             return;
         }
         if (key.delete) {
+            if (Date.now() < suppressForwardDeleteUntil) return; // \x7f（Backspace）已由 stdin tap 向后删，吞掉 Ink 的误派发
             if (cursor < value.length) onChange(value.slice(0, cursor) + value.slice(cursor + 1), cursor);
             return;
         }
