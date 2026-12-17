@@ -1110,8 +1110,8 @@ body {
   display: none;
 }
 
-/* 展开态可见化 pill：钳高段渐隐区常驻「⋯ 展开」（居中悬浮在渐隐上），展开后末尾「⌃ 收起」（随流）——
-   防误触展开后无从辨认（2026-12-17 用户反馈「越窄越高」实锤：展开态无标识，窄面板暴涨像失控） */
+/* 展开态 pill：展开后末尾「⌃ 收起」（随流），钳高态不显示展开钮（点击卡面/渐隐区即展开，
+   2026-12-17 用户拍板去掉「⋯ 展开」钮）——收起钮保留，展开态看得见、一键收回 */
 .tool-sec .sec-toggle {
   border: 1px solid rgba(128, 128, 128, 0.3);
   border-radius: 4px;
@@ -1128,11 +1128,7 @@ body {
 }
 
 .tool-sec.clamped:not(.open) .sec-toggle.more {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: 3px;
-  z-index: 1;
+  display: none;
 }
 
 .tool-sec.clamped.open .sec-toggle {
