@@ -1091,12 +1091,9 @@ body {
   cursor: pointer;
 }
 
-.tool-sec.in.clamped:not(.open) .sec-body {
-  max-height: 24em; /* ~14 行 */
-}
-
-.tool-sec.out.clamped:not(.open) .sec-body {
-  max-height: 5.1em; /* ~3 行（行高 1.7）：用户反馈 7 行仍太高（2026-12-17） */
+/* IN/OUT 钳高一致（2026-12-17 用户拍板）：都是 ~3 行（行高 1.7），超长底缘渐隐、点击段面展开 */
+.tool-sec.clamped:not(.open) .sec-body {
+  max-height: 5.1em;
 }
 
 .tool-sec .sec-fade {
