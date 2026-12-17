@@ -373,8 +373,9 @@ function renderPlan() {
   anchor.innerHTML = `
     <div class="modal plan">
       <div class="modal-title plan-toggle" title="${S.mdPlanToggle}">
-        <span class="plan-caret">${collapsed ? "▶" : "▼"}</span>${S.mdPlanTitle}${collapsed ? `<span class="plan-collapsed-hint">${S.mdPlanCollapsedHint}</span>` : ""}
-      </div>
+        <span class="plan-caret">${collapsed ? "▶" : "▼"}</span>${S.mdPlanTitle}${collapsed ? `<span class="plan-collapsed-hint">${S.mdPlanCollapsedHint}</span>` : ""}` +
+        `<button type="button" class="plan-zoom" title="${S.mdPlanZoom}"><span class="codicon codicon-screen-full"></span></button>` +
+      `</div>
       <div class="modal-detail plan-text" style="${hideText ? "display:none" : ""}">${editing ? "" : mdToHtml(plan)}</div>
       <textarea id="plan-edit" spellcheck="false" style="${editing ? "" : "display:none"}">${escapeHtml(plan)}</textarea>
       <div class="modal-actions plan-actions">${buttons}</div>
@@ -384,10 +385,9 @@ function renderPlan() {
     state.planCollapsed = !state.planCollapsed;
     renderPlan();
   });
-  // ★ 点击正文 → 全屏放大阅读（复用 diff overlay）；链接走外链逻辑、选中文本视为复制，不触发
-  anchor.querySelector(".plan-text")?.addEventListener("click", (e) => {
-    if (e.target.closest("a")) return;
-    if (window.getSelection()?.toString()) return;
+  // ★ 放大阅读走标题行显式按钮（旧版点正文任意处弹全屏浮层，「随便一点击就弹窗」反馈的收窄项）
+  anchor.querySelector(".plan-zoom")?.addEventListener("click", (e) => {
+    e.stopPropagation();
     openDiffOverlay(S.mdPlanOverlay, `<div class="plan-overlay-content">${mdToHtml(plan)}</div>`);
   });
   anchor.querySelectorAll(".plan-actions .btn").forEach((b) => {

@@ -9,6 +9,13 @@
 - **`gen_ai.tool.input` 不再无视 DISABLE_CONTENT**：Sentry Agent Tracing 的工具 span 属性此前是全模块唯一未过内容开关的内容型属性——`DEEPSEEKER_CODE_SENTRY_DISABLE_CONTENT=1` 时 `gen_ai.request.messages` / `gen_ai.response.text` 都已关断，但工具入参（write_file 的文件正文、edit_file 的 old_str/new_str、memory_save 的 body，每条 8K 截断）仍照发 Sentry，「一键关内容，只发计量与元数据」的承诺被击穿——恰在会话可能含客户专有代码的红线场景失效（2026-12-15 评估发现）。现与 messages/response 同闸：关态只剩计量与元数据属性，序列化（JSON.stringify）也一并挡在关态之外。
 - 守门测试 +1（两态直测：关态 tool.input 不在 + 开态在且超长截断守恒 + 关态循环引用入参不触发序列化）；core 全量 1383 例通过（4 例已知 IPC 偶挂单跑复绿），类型检查通过。默认关闭（不设 DSN 零加载零外发）不受影响；Conversations 回放数据源（messages/response）不受影响。
 
+**内容区终端风一体化工具卡（「随便一点击就弹窗」清零 + 复制精确到卡 + 意外折叠根治）**：
+
+- **工具调用改 IN/OUT 一体化卡**：IN=调用原文（命令全文/路径+处数/关键参数逐行），OUT=结果（失败红字、运行中灰字+进度末行）钳 ~3 行底缘渐隐；卡底近黑 #0e0e0e（三档对比 mockup 拍板）、左列 `IN`/`OUT` 小标签、中缝 hairline 分段、各段复制钮 hover 显形——复制命令就是命令本身、复制输出就是完整输出。点击段面就地展开/收起，零弹窗。
+- **内容区点击弹窗全部移除**：assistant 正文放大浮层、用户气泡原文浮层删除——正文自然流就地读，选词复制零干扰；diff 卡整卡点击收窄为卡角放大钮；计划条正文改标题行显式放大钮。
+- **意外折叠根治**：长回复折叠头移除（全文恒内联）；用户气泡「展开」pill 就地放开/收起（钉住卡上则平滑滚到真行）；消息级 ⧉ float 化不再压行尾文字。
+- **头行补耗时**：`✓ 3.2s`（回放行无时间戳只显 ✓）。
+
 ## 1.0.85
 
 **LLM 请求绕开 VSCode 全局代理注入——切代理不再挂 agent（根治）**：

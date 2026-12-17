@@ -48,7 +48,7 @@ const CWD = process.cwd();
 /** 单行渲染分发：tool/thinking/todos 走专用组件，其余走 MessageBlock。 */
 const RowView = ({ row, wrapW, streamTail, showThinking }: { row: ChatRow; wrapW: number; streamTail?: number; showThinking?: boolean }): React.ReactElement => {
     if (row.kind === "todos") return <TodosPanel todos={row.todos} wrapW={wrapW} />;
-    if (row.kind === "tool") return <ToolCard toolName={row.toolName} args={row.args} result={row.result} ok={row.ok} status={row.status} progress={row.progress} wrapW={wrapW} />;
+    if (row.kind === "tool") return <ToolCard toolName={row.toolName} args={row.args} result={row.result} ok={row.ok} status={row.status} progress={row.progress} wrapW={wrapW} durationMs={row.durationMs} />;
     if (row.kind === "diff-summary") return <DiffSummaryCard title={row.title} files={row.files} wrapW={wrapW} />;
     if (row.kind === "thinking") return <ThinkingBlock streaming={row.streaming ?? false} startedAt={row.startedAt} durationMs={row.durationMs} tokens={row.tokens} text={row.text} expanded={showThinking} wrapW={wrapW} />;
     // ★ 每轮对话（user 提问）前加淡色横线，视觉分隔各轮，便于在长对话中定位（user 提问 + assistant 回复 = 一个轮次单元）

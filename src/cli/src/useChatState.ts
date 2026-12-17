@@ -330,7 +330,7 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
                 toolRowByCallId.current.set(callId, id);
                 setRows((prev) => [...prev, {
                     id, kind: "tool", toolCallId: callId, toolName: obj.toolName as string,
-                    args: obj.args, status: "running",
+                    args: obj.args, status: "running", startedAt: Date.now(),
                 }]);
                 break;
             }
@@ -340,7 +340,7 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
                 if (id != null) {
                     setRows((prev) => prev.map((row) =>
                         row.id === id && row.kind === "tool"
-                            ? { ...row, result: obj.result as string, ok: obj.ok as boolean, status: "done" }
+                            ? { ...row, result: obj.result as string, ok: obj.ok as boolean, status: "done", durationMs: row.startedAt ? Date.now() - row.startedAt : undefined }
                             : row));
                 }
                 break;

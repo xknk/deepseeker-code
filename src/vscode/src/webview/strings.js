@@ -128,6 +128,7 @@ const ZH = {
   mdPlanHintEdit: "Ctrl+Enter 按编辑后方案执行 · Esc 退出编辑",
   mdPlanHintNav: "↑↓ 选择 · Enter 确认 · Esc 拒绝 · 点击标题折叠",
   mdPlanOverlay: "📋 实施方案",
+  mdPlanZoom: "放大阅读",
 
   // ———————— panels（pn*） ————————
   pnTitle: "历史会话",
@@ -182,6 +183,10 @@ const ZH = {
   cpSelTitle: "编辑器选中的代码将随下一条消息发给模型（× 可忽略）",
   rwCopyMsg: "复制回复原文（Markdown）",
   rwCopyCode: "复制代码",
+  rwLess: "收起",
+  rwCopyIn: "复制调用原文",
+  rwCopyOut: "复制完整输出",
+  rwIOExpand: "点击展开/收起全文",
   rwHistoryMore: (n) => `⋯ 上方还有 ${n} 行更早的消息 · 滚到顶部自动加载`,
 
   // ———————— events（ev*） ————————
@@ -235,6 +240,7 @@ const ZH = {
   dfOverlayHint: "点击空白处 / Esc 关闭",
   dfOverlayClose: "关闭 (Esc)",
   dfApprovalTitle: (name) => `审批对比 · ${name}`,
+  dfZoomTitle: "放大查看对比",
 };
 
 const EN = {
@@ -356,6 +362,7 @@ const EN = {
   mdPlanHintEdit: "Ctrl+Enter run the edited plan · Esc exit editing",
   mdPlanHintNav: "↑↓ select · Enter confirm · Esc reject · click title to collapse",
   mdPlanOverlay: "📋 Implementation plan",
+  mdPlanZoom: "Zoom in",
 
   // ———————— panels ————————
   pnTitle: "Chat history",
@@ -410,6 +417,10 @@ const EN = {
   cpSelTitle: "Selected code in the editor will be attached to your next message (× to dismiss)",
   rwCopyMsg: "Copy message as markdown",
   rwCopyCode: "Copy code",
+  rwLess: "Collapse",
+  rwCopyIn: "Copy invocation",
+  rwCopyOut: "Copy full output",
+  rwIOExpand: "Click to expand/collapse",
   rwHistoryMore: (n) => `⋯ ${n} earlier message rows above · scroll to the top to load`,
 
   // ———————— events ————————
@@ -463,6 +474,7 @@ const EN = {
   dfOverlayHint: "Click blank / Esc to close",
   dfOverlayClose: "Close (Esc)",
   dfApprovalTitle: (name) => `Approval diff · ${name}`,
+  dfZoomTitle: "Zoom in on this diff",
 };
 
 /** 按访问时 state.locale 分发的文案代理（zh 缺键回退 en→zh→键名）。 */
