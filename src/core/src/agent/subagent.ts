@@ -332,9 +332,11 @@ export const runPreparedSubagent = async (prepared: PreparedSubagent, ctx: ToolC
             cwd: ctx.cwd, // ★ 透传父级工作目录，子 agent 的 hook/工具相对路径与父级一致
             toolSchemas,
             abortSignal: ctx.abortSignal,
-            // ★ P1-4：生效模型（方案 B resolvedModel：调用参数 > manifest > env > 父模型继承）非 undefined 时
-            //   窗口按该模型解析（MODEL_WINDOWS 表 / 全局回退）；四层全未设（仅程序化直调可能）继承父窗口不变。
-            modelWindow: resolvedModel ? resolveModelWindow(resolvedModel) : ctx.modelWindow,
+            // ★ P1-4：生效模型（方案 B resolvedModel：调用参数 > manifest > env > 父模型继承）与父模型
+            //   【不同】时窗口按子模型解析（MODEL_WINDOWS 表 / 全局回退）；继承态（含显式指定与父同 id）
+            //   沿用父的 ctx.modelWindow——保留宿主单 run 窗口覆写（如 eval windowTokens），否则匿名子代理
+            //   会丢掉该覆写。四层全未设（仅程序化直调可能）同样继承父窗口不变。
+            modelWindow: resolvedModel && resolvedModel !== ctx.model ? resolveModelWindow(resolvedModel) : ctx.modelWindow,
             depth: ctx.depth + 1,
             keepRecentUnits: ctx.keepRecentUnits,
             compactRatio: ctx.compactRatio,

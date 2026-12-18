@@ -87,15 +87,17 @@ export const AUX_MODEL_NAME = process.env.DEEP_SEEK_AUX_MODEL || "deepseek-flash
  * ——有意与 AUX_MODEL_NAME 的 "deepseek-flash" 缺省不同：aux 未设也该有便宜兜底，而 plan 覆盖是
  * 「可选特性」，缺省必须等于关闭。命令层 /plan-model（CLI prefs / VSCode workspaceState）优先于本层。
  * 命名注意：与历史上的 DEEP_SEEK_PLAN_ENFORCEMENT（dsh 计划执行门禁开关）同前缀不同名，无冲突。
+ * 读取时 trim 首尾空格（env 带空格不致被当成模型 id 原样透传 API）。
  */
-export const PLAN_MODEL_NAME = process.env.DEEP_SEEK_PLAN_MODEL || "";
+export const PLAN_MODEL_NAME = process.env.DEEP_SEEK_PLAN_MODEL?.trim() || "";
 /**
  * 子代理兜底模型（CC 多模型对齐方案 C，2026-12-18）：主会话跑强模型时把批量探索类匿名子代理统一压档省钱。
  * 设 DEEP_SEEK_SUBAGENT_MODEL 覆盖；**空串=未设（不参与解析）**。仅当 spawn_agent/run_workflow 调用参数
  * 与 manifest.model 都未指定时生效——优先级位于两者之下、父模型继承之上（解析收敛见
  * subagent.ts resolveSubagentModel，对标 CC 的 CLAUDE_CODE_SUBAGENT_MODEL；不做 FORCE 强制变体，§5）。
+ * 读取时 trim 首尾空格（与 PLAN_MODEL_NAME 同防）。
  */
-export const SUBAGENT_MODEL_NAME = process.env.DEEP_SEEK_SUBAGENT_MODEL || "";
+export const SUBAGENT_MODEL_NAME = process.env.DEEP_SEEK_SUBAGENT_MODEL?.trim() || "";
 /**
  * DeepSeek V4 reasoning_effort 合法档位（low/medium 已废弃，兼容映射为 high）。
  * 用 clamp 校验环境变量，避免「原值 truthy → 未经校验 → 被强转成合法类型」的失真
