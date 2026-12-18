@@ -180,6 +180,9 @@ export class ChatHost {
   private planMode = false;
   private autoMode = false;
   private model = "";
+  /** 计划期模型覆盖（/plan-model，CC 多模型对齐方案 A，2026-12-18）。""=未设（跟随会话模型）。
+   *  仅 planMode=true 的 run 经 runOnce 透传 opts.planModel 生效，优先级 命令层 > env 层。 */
+  private planModel = "";
   private thinkingLevel: ThinkingLevel =
     !MODEL_THINKING_ENABLED ? "off" : MODEL_REASONING_EFFORT === "max" ? "max" : "high";
   private locale: "zh" | "en" = "zh";
@@ -363,6 +366,7 @@ export class ChatHost {
       planMode,
       permissionMode: !autoApprove && this.autoMode ? "auto" : undefined,
       model: this.model || undefined,
+      planModel: this.planModel || undefined, // ★ 计划期模型覆盖（方案 A）：""=未设不传，core 双层解析
       thinkingLevel: this.thinkingLevel,
       locale: this.locale,
       outputStyle: this.outputStyle,
@@ -806,6 +810,13 @@ export class ChatHost {
   /** 当前模型覆盖（""=未覆盖，走 env DEEP_SEEK_MODEL 默认）；模型组选择器/状态快照用。 */
   get currentModel(): string {
     return this.model;
+  }
+  /** 计划期模型覆盖（/plan-model，方案 A）：undefined/空串=清除（回落 env 层，未设则跟随会话模型）。 */
+  setPlanModel(m: string | undefined): void {
+    this.planModel = m?.trim() ?? "";
+  }
+  get currentPlanModel(): string {
+    return this.planModel;
   }
   setPlanMode(on: boolean): void {
     this.planMode = on;

@@ -157,4 +157,9 @@ export type UIEvent =
      *  usedTokens 为估算口径（estimateTokens×calibRatio+toolsTokens，与 ensureFitsWindow/nudge 同公式，非 API 真实值）；
      *  compactCount=本 run 内已发生压缩次数（前端另有会话级累计，见 events.js compact.done 消费处）。
      *  前端据 fillRate 渲染水位环（绿<70% / 橙 70~90% / 红>90%）；数据不依赖 busy 态，生成中照常更新。 */
-    | { type: 'context.usage'; usedTokens: number; windowTokens: number; fillRate: number; compactCount: number };
+    | { type: 'context.usage'; usedTokens: number; windowTokens: number; fillRate: number; compactCount: number }
+    /** 计划期模型覆盖提示（CC 多模型对齐方案 A §2.6，2026-12-18）：仅当覆盖真实生效才发——
+     *  planMode=true 且计划期模型已解析出（命令层/env 层）且与生效会话模型不同，三个条件缺一不发。
+     *  sessionModel 与 runAgent effectiveModel 兜底同式（opts.model 未设回退 MODEL_NAME），比较与展示同口径。
+     *  ★ 解析单一事实源在 core（chatProcessing），客户端只渲染本事件、不得复刻命令层/env 层回退判断。 */
+    | { type: 'model.plan_override'; model: string; sessionModel: string };

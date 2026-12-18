@@ -19,6 +19,8 @@ export type WorkflowStep = {
     task: string;
     name?: string;
     role?: string;
+    /** 调用级模型覆盖（CC 多模型对齐方案 B，2026-12-18）：优先级同 spawn_agent——本参数 > manifest.model > env > 继承父模型。 */
+    model?: string;
     key?: string;
 };
 

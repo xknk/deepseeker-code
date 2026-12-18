@@ -157,12 +157,19 @@ describe("内核审查报告第二批守门", () => {
 
         it("三处主链路接入（结构扫描）：chatProcessing 主链 / compactSessionNow 手动压缩 / 子 agent manifest.model", () => {
             // T2（2026-11-13）：主链模型解析保留 opts?.modelWindow 单点覆盖（eval 单任务旋钮），
-            //   缺省 undefined → resolveModelWindow(opts?.model) 既有判定不变——P1-4 不变式仍成立
-            assert.match(readRepo("src/serve/chatProcessing.ts"), /modelWindow: opts\?\.modelWindow \?\? resolveModelWindow\(opts\?\.model\)/);
+            //   缺省 undefined → resolveModelWindow(生效模型) 既有判定不变——P1-4 不变式仍成立。
+            //   ★ CC 多模型对齐方案 A（2026-12-18）：resolveModelWindow 消费点改用双层解析后的
+            //   effectiveModel（命令层 planModel > env PLAN_MODEL_NAME > 跟随会话模型，仅 planMode 生效）；
+            //   planModel/env 都未设时 effectiveModel === opts?.model，逐字节不变（回归红线由
+            //   plan-model-override.test.ts 全未设用例钉死）。
+            assert.match(readRepo("src/serve/chatProcessing.ts"), /modelWindow: opts\?\.modelWindow \?\? resolveModelWindow\(effectiveModel\)/);
             const tr = readRepo("src/agent/truncate.ts");
             assert.match(tr, /getCalibration\(opts\.sessionId, MODEL_NAME\)/);
             assert.match(tr, /modelWindow: resolveModelWindow\(MODEL_NAME\)/);
-            assert.match(readRepo("src/agent/subagent.ts"), /resolveModelWindow\(manifest\.model\)/);
+            // ★ CC 多模型对齐方案 B（2026-12-18）：子 agent 模型解析收敛为 resolveSubagentModel 四层
+            //   （调用参数 > manifest.model > env > 父模型继承），窗口消费点改用解析产物 resolvedModel；
+            //   继承态（resolvedModel === ctx.model）沿用父窗口，保留宿主单 run 窗口覆写。
+            assert.match(readRepo("src/agent/subagent.ts"), /modelWindow: resolvedModel && resolvedModel !== ctx\.model \? resolveModelWindow\(resolvedModel\) : ctx\.modelWindow/);
         });
     });
 

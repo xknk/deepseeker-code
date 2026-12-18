@@ -215,17 +215,37 @@ function renderQuestion() {
 }
 
 // ———————— 模型选择器（面板内：与提问条同一套 modal + ↑↓/Enter/Esc + 点击交互） ————————
+// ★ /plan-model 选择器（方案 A）复用同一模态与键盘导航：planModelPicker=true 时渲染计划期候选
+//  （首项「跟随会话模型」=清除覆盖），items/current/标题/选中行为经 activePicker() 差异化。
+function activePicker() {
+  if (state.planModelPicker) {
+    const items = state.planPickerItems;
+    return { items, current: state.planModel || S.mdPlanModelFollow, isPlan: true };
+  }
+  return { items: state.models, current: state.model, isPlan: false };
+}
 function openModelPicker() {
   if (!state.models.length) {
     addInfo(S.mdModelsEmpty);
     return;
   }
+  state.planModelPicker = false;
   state.modelPicker = true;
   state.modelPickerSel = Math.max(0, state.models.indexOf(state.model)); // 当前模型不在候选里则落在首项
   renderModelPicker();
 }
+/** /plan-model 无参 → host pickPlanModel 回环带候选 → 此处渲染（首项「跟随会话模型」由本地化文案补入）。 */
+function openPlanModelPicker() {
+  state.planPickerItems = [S.mdPlanModelFollow, ...(state.models || [])];
+  state.planModelPicker = true;
+  state.modelPicker = true;
+  const cur = state.planModel || S.mdPlanModelFollow;
+  state.modelPickerSel = Math.max(0, state.planPickerItems.indexOf(cur));
+  renderModelPicker();
+}
 function closeModelPicker() {
   state.modelPicker = false;
+  state.planModelPicker = false;
   renderModelPicker();
 }
 /** 模型胶囊点击入口：已开则就地关闭（toggle 语义，修「再点一次关不掉」）；未开走 host 回环取最新候选（与 /switch 同通道）。 */
@@ -237,12 +257,21 @@ export function toggleModelPicker() {
   vscode.postMessage({ type: "pickModel" });
 }
 function pickModelLocal(i) {
-  const m = state.models[i];
+  const p = activePicker();
+  const m = p.items[i];
   if (!m) return;
-  state.model = m;
-  // setModel 分支统一 host.setModel + workspaceState 持久化（/model 直输与选择器两条路同收口）
-  vscode.postMessage({ type: "setModel", model: m });
-  addInfo(S.mdModelSwitched(m));
+  if (p.isPlan) {
+    // setPlanModel 分支统一 host.setPlanModel + workspaceState 持久化（/plan-model 直输与选择器两条路同收口）
+    const cleared = m === S.mdPlanModelFollow;
+    state.planModel = cleared ? "" : m;
+    vscode.postMessage({ type: "setPlanModel", model: cleared ? "" : m });
+    addInfo(cleared ? S.mdPlanModelCleared : S.mdPlanModelSwitched(m));
+  } else {
+    state.model = m;
+    // setModel 分支统一 host.setModel + workspaceState 持久化（/model 直输与选择器两条路同收口）
+    vscode.postMessage({ type: "setModel", model: m });
+    addInfo(S.mdModelSwitched(m));
+  }
   syncToolbar();
   closeModelPicker();
 }
@@ -258,16 +287,19 @@ function renderModelPicker() {
     anchor.innerHTML = "";
     return;
   }
-  const cur = state.model;
-  const sel = Math.min(state.modelPickerSel ?? 0, state.models.length - 1);
+  const p = activePicker();
+  const cur = p.current;
+  const sel = Math.min(state.modelPickerSel ?? 0, p.items.length - 1);
+  const title = p.isPlan ? S.mdPlanModelPickTitle(escapeHtml(cur)) : S.mdModelPickTitle(cur ? escapeHtml(cur) : "");
+  const hint = p.isPlan ? S.mdPlanModelHint : S.mdModelHint;
   anchor.innerHTML = `
     <div class="modal model-picker">
-      <div class="modal-title">${S.mdModelPickTitle(cur ? escapeHtml(cur) : "")}</div>
+      <div class="modal-title">${title}</div>
       <div class="modal-options"></div>
-      <div class="modal-hint">${escapeHtml(S.mdModelHint)}</div>
+      <div class="modal-hint">${escapeHtml(hint)}</div>
     </div>`;
   const optBox = anchor.querySelector(".modal-options");
-  state.models.forEach((m, i) => {
+  p.items.forEach((m, i) => {
     const isCur = m === cur;
     const btn = document.createElement("button");
     btn.className = ["btn", "opt", i === sel && "selected"].filter(Boolean).join(" ");
@@ -284,7 +316,7 @@ function bindModelPickerKeydown() {
   modelPickerKeydownBound = true;
   document.addEventListener("keydown", (e) => {
     if (!state.modelPicker) return;
-    const n = state.models.length;
+    const n = activePicker().items.length;
     if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       e.preventDefault();
       state.modelPickerSel = e.key === "ArrowUp"
@@ -420,5 +452,5 @@ function closeAllModals() {
 }
 
 export {
-  renderApproval, renderQuestion, openModelPicker, closeModelPicker, renderPlan, closeAllModals,
+  renderApproval, renderQuestion, openModelPicker, openPlanModelPicker, closeModelPicker, renderPlan, closeAllModals,
 };

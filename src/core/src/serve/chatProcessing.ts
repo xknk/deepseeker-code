@@ -22,6 +22,7 @@ import { withAgentTraceScope } from "@/observability/sentryTrace.ts";
 import { RunAgentOptions, ThinkingLevel, PermissionMode, AuxUsageReporter } from "@/agent/type.ts";
 import type { Locale } from "@/common/index.ts";
 import { runWithLocale } from "@/common/locale.ts";
+import { PLAN_MODEL_NAME, MODEL_NAME } from "@/llm/providers/deepseek/client.ts";
 import { serveT } from "./strings.ts";
 import { createWebRequestApproval } from "@/host/webHost.ts";
 import { RequestApprovalFn, RequestQuestionFn, RequestIdeActionFn } from "@/host/type.ts";
@@ -57,6 +58,10 @@ export interface HostOptions {
     permissionMode?: PermissionMode;
     /** per-agent 模型覆盖（CLI /model 用）。缺省回退全局 MODEL_NAME。 */
     model?: string;
+    /** 计划期模型覆盖（CLI/VSCode /plan-model 用，CC 多模型对齐方案 A，2026-12-18）：仅 planMode=true
+     *  的 run 生效，优先级 命令层（本值）> env 层（PLAN_MODEL_NAME）> 跟随会话模型。未设=undefined，
+     *  行为逐字节不变。batch 不传（无交互入口，要用计划期模型走 env 层）。 */
+    planModel?: string;
     /** 思考等级（CLI /thinking 用）：off=关闭 / high=常规 / max=深度。缺省回退全局 env。 */
     thinkingLevel?: ThinkingLevel;
     /** 回复语言兜底（CLI /lang 用）：runAgent 优先按本轮 user 消息语言自动推断，无信号时回退本值注入引导。 */
@@ -80,6 +85,14 @@ export interface HostOptions {
      *  缺省 undefined → 行为不变；eval 用它把 aux 花费计入 costYuan（旧口径 aux 全隐形）。 */
     onAuxUsage?: AuxUsageReporter;
 }
+
+/**
+ * 计划期模型解析（CC 多模型对齐方案 A，2026-12-18）：命令层（sessionPlanModel，/plan-model 写入）
+ * > env 层（PLAN_MODEL_NAME，DEEP_SEEK_PLAN_MODEL）。单一事实源——主链（handleUnifiedChatRun 头部
+ * 双层解析）与 CLI /status 展示共用本 helper，客户端不得复刻回退逻辑。返回空串=两层都未设（跟随会话模型）。
+ */
+export const resolvePlanModel = (sessionPlanModel?: string): string =>
+    sessionPlanModel?.trim() || PLAN_MODEL_NAME;
 
 /**
  * 处理一次统一对话请求：构建上下文 → 发起 runAgent → 分流事件（trace / SSE / outbound）。
@@ -128,6 +141,14 @@ const handleUnifiedChatRun = async (
     opts?: HostOptions,
     transferBusy?: (resolved: string) => void,
 ) => {
+    // ★ 计划期模型双层解析（CC 多模型对齐方案 A，2026-12-18）：命令层（opts.planModel，/plan-model 写入）
+    //   > env 层（PLAN_MODEL_NAME，DEEP_SEEK_PLAN_MODEL）> 跟随会话模型（opts.model）。仅 planMode=true
+    //   的 run 覆盖——三个计划入口（手动 --plan、enter_plan_mode 自主重跑、方案被拒后的后续轮）全覆盖。
+    //   下游 4 处 opts?.model 消费点（vision ingest ×2、modelWindow、runAgent model）统一改用覆盖后的值：
+    //   窗口解析、vision 闸门、runLedger 计价、trace 落盘自动按生效模型工作；runAgent/streamInference/truncate
+    //   一行不改。回归红线：两者都未设时 planModel 为空串 → effectiveModel === opts?.model，逐字节不变。
+    const planModel = resolvePlanModel(opts?.planModel); // ★ 命令层 > env 层（与 CLI /status 共用的单一事实源）
+    const effectiveModel = opts?.planMode && planModel ? planModel : opts?.model;
     // ★ 始终经 getOrCreateSessionId：复用已持久化会话；新会话（含 createServer 生成的 uuid）据此"创建即落盘"
     //   身份记录。旧实现 `inbound.sessionId || ...` 因 createServer 总回填 sessionId 而恒 truthy 短路，
     //   新会话从不落 createAt 等元信息，listSessions 只能回退目录 mtime 排序。
@@ -218,7 +239,7 @@ const handleUnifiedChatRun = async (
     //   供回放还原缩略图 / 日后开启 vision 复见）。context 视图的 vision 门控兜底仍是 content.ts enforceVisionGate。
     // ★ 零配置多模态：vision 判定（toIngestContents 入站降级）前先关掉能力缓存启动竞态窗口。
     await ensureVisionCacheLoaded();
-    const { wire: userContent, archive: archiveContent } = toIngestContents(inbound.content, inbound.attachments, opts?.model);
+    const { wire: userContent, archive: archiveContent } = toIngestContents(inbound.content, inbound.attachments, effectiveModel);
     try {
         // ★ R-1：setup（buildContextMessages / appendMessage 等）原在 runWithSessionContext 的 try 之外，
         //   磁盘 EACCES/EIO 等会逃逸到 createServer 外层 catch（发 eventType:'error' 而非 type:'final'），
@@ -227,7 +248,7 @@ const handleUnifiedChatRun = async (
             sessionId,
             { role: "user", content: userContent },
             sysPrompt,
-            opts?.model, // ★ vision 自动判定与实际请求模型（opts.model ?? MODEL_NAME）同源
+            effectiveModel, // ★ vision 自动判定与实际请求模型（opts.model ?? MODEL_NAME）同源；计划期模型覆盖后（方案 A）
         );
         await emitTrace({
             sessionId,
@@ -249,12 +270,22 @@ const handleUnifiedChatRun = async (
         const onUIEvent = opts?.onUIEvent ?? ((evt: UIEvent) => sseWrite?.(evt));
         const requestApproval = opts?.requestApproval
             ?? createWebRequestApproval((evt: UIEvent) => sseWrite?.(evt), abortSignal);
+        // ★ 计划期模型可见性（CC 多模型对齐方案 A §2.6，2026-12-18）：覆盖【真实生效】才发——planMode=true
+        //   且计划期模型已解析出（命令层/env 层）且与生效会话模型不同，三个条件缺一不发（非计划轮 /
+        //   未解析出 / 与会话模型相同 → 零输出）。sessionModel 与 runAgent effectiveModel 兜底同式
+        //   （opts.model 未设回退 MODEL_NAME），比较与展示同口径；trim 后才是 runAgent 实际生效值（env 原样读入）。
+        //   解析单一事实源在 core，客户端只渲染本事件、不复刻命令层/env 层回退判断。
+        const sessionModel = opts?.model?.trim() || MODEL_NAME;
+        const planModelEffective = planModel.trim();
+        if (opts?.planMode && planModelEffective && planModelEffective !== sessionModel) {
+            onUIEvent({ type: 'model.plan_override', model: planModelEffective, sessionModel });
+        }
         const options: RunAgentOptions = {
             sessionId,
             cwd: process.cwd(),
             toolSchemas: opts?.toolSchemas ?? agentTools, // 宿主可按需裁剪（挂机批处理）；缺省全量，行为不变
             abortSignal,                        // ← 透传中止信号
-            modelWindow: opts?.modelWindow ?? resolveModelWindow(opts?.model), // ★ P1-4：窗口按本轮模型解析（MODEL_WINDOWS 表 / 全局回退）；T2：eval 单任务旋钮单点覆盖（缺省 undefined 时行为逐字节不变）
+            modelWindow: opts?.modelWindow ?? resolveModelWindow(effectiveModel), // ★ P1-4：窗口按本轮模型解析（MODEL_WINDOWS 表 / 全局回退）；T2：eval 单任务旋钮单点覆盖（缺省 undefined 时行为逐字节不变）；计划期模型覆盖后（方案 A）
             keepRecentUnits: appConfig.KEEP_RECENT_UNITS,
             compactRatio: appConfig.COMPACT_RATIO,
             parentSystemPrompt: sysPrompt,
@@ -269,7 +300,7 @@ const handleUnifiedChatRun = async (
             // ★ CLI 宿主注入项：计划模式两阶段 / 模型覆盖 / 思考等级。serve 不传 → 均为 undefined，行为不变。
             planMode: opts?.planMode,
             permissionMode: opts?.permissionMode,
-            model: opts?.model,
+            model: effectiveModel, // ★ 计划期模型覆盖后（方案 A）：都未设时 === opts?.model，逐字节不变
             thinkingLevel: opts?.thinkingLevel,
             locale: opts?.locale,
             outputStyle: opts?.outputStyle,

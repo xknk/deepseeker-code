@@ -1,6 +1,21 @@
-## 1.0.87
+## 1.0.88
 
-**IN/OUT 钳高统一 ~3 行（用户反馈 IN 太高）**：IN 与 OUT 同为 ~3 行封顶（超长底缘渐隐、点击段面就地展开），替代 IN 独享的 ~14 行钳高；钳高阈值同步收齐为 {3 行, 160 字符}——旧 IN 阈值（14 行/1400 字符）漏掉中等长度命令（用户截图实锤：~10 行命令整卡直出无 pill）。上架的 1.0.86 为不含此修复的构建（号链分叉，本地重编为 1.0.87）。
+**子代理调用级 `model` 参数 + 继承修正 + `DEEP_SEEK_SUBAGENT_MODEL` 兜底 env（CC 多模型对齐方案 B+C）**：
+
+- **`spawn_agent` / `run_workflow` 步骤新增 `model` 可选参数**（任意模型 id 自由字符串，typo 由 API 400 在子 run 内浮现）。优先级：调用参数 > `.agent.md` frontmatter `model` > env `DEEP_SEEK_SUBAGENT_MODEL` > 继承父会话模型——解析收敛在 core 单点纯函数 `resolveSubagentModel`，嵌套子代理天然逐层传递。
+- **⚠️ 行为变更（继承修正）**：匿名子代理缺省模型从「env 常量 `MODEL_NAME`」改为「**继承父会话模型**」（对标 CC「缺省继承父会话模型」语义）。影响面：仅「/model 切换过且派匿名子代理」的场景发生变化，变化方向即用户预期（强模型会话里子代理不再悄悄降档）；`DEEP_SEEK_MODEL` 未设时二者同为 flash，无感。解析纯函数四层全未设时仍回退 `MODEL_NAME`，程序化直调行为不变。
+- **modelWindow 边界收稳**：继承态（子代理生效模型 === 父模型，含显式指定同 id）沿用父 run 的窗口——宿主单 run 窗口覆写（如 eval 的 windowTokens）不再被匿名子代理丢掉；仅显式换模型才按子模型解析窗口。
+- env `DEEP_SEEK_PLAN_MODEL` / `DEEP_SEEK_SUBAGENT_MODEL` 读取时 trim 首尾空格（防带空格值被当模型 id 原样透传 API）。
+- 守门测试 +2 文件 11 例（四层优先级矩阵 + env 层 + 继承回归「父 v4-pro → 子收到 v4-pro」+ handleUnifiedChat 全链继承 + 透传链结构扫描）。
+
+**计划期模型覆盖 `/plan-model`（对标 Claude Code opusplan，CC 多模型对齐方案 A）**：
+
+- **`/plan-model <id>` 直输 · `off` 清除 · 无参弹选择器**（复用模型选择器模态，首项「跟随会话模型」=清除覆盖）。仅 planMode=true 的 run 生效：计划轮跑指定模型、批准后实现轮自动回到 `/model` 管的会话模型，两端相互独立——配对自选（贵模型规划或省钱方向均可），无写死默认。优先级：命令 > env `DEEP_SEEK_PLAN_MODEL`（机器级兜底，改后重启生效）> 跟随会话模型；都未设时行为逐字节不变。CLI 存 prefs.json `planModel` 键、VSCode 存 workspaceState `deepseekerCode.planModel`，跨重启记住。
+- **覆盖在 core 单点解析**（handleUnifiedChatRun 头部）：vision 闸门、上下文窗口解析、runLedger 计价、trace 落盘自动按生效模型工作——阶段边界切模型后 DS 前缀缓存按模型隔离（实现轮首响应会有一次 re-prefill，属预期）；结算单两阶段成本天然可区分。
+- **计划轮可见性（§2.6）**：覆盖真实生效时（planMode + 已解析出 + ≠会话模型，缺一不提示）经 `model.plan_override` 事件在消息流提示一行「⚙ 计划期模型 X · 会话模型 Y」；解析（含 env 回退）单点在 core（`resolvePlanModel` 导出 helper，主链与 /status 共用），端上只渲染不复刻判断；双端 `/status` 补「计划期模型」当前值（命令层 > env 层，未设不显示该行）。
+- 守门测试 +2 文件 18 例（命令层矩阵 + env 层矩阵 + 覆盖事件两态 + resolvePlanModel helper，录制型 provider 捕获 streamChat 实际收到的模型串）。
+
+## 1.0.87
 
 **展开态可见化（用户反馈「越窄越高」实锤的误触困境）**：排查确认钳高本身正常（真实 bundle 无头实测 518px 窄面板 IN/OUT 均钳 59px）——高卡实为「展开态」：点一下卡面即整卡展开，窄面板下展开内容随换行暴涨，且展开态零视觉标识、无从收起。现钳高渐隐区点击即展开（不设展开钮，用户拍板「点击就会展开」）、展开后末尾常驻「⌃ 收起」钮——状态看得见、一键可切。
 

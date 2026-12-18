@@ -335,6 +335,8 @@ const postState = (tab: ChatTab): void => {
       // ★ 下发「生效模型」而非裸覆盖值：currentModel 为 ""（未覆盖、走 core 默认）时兜底全局默认，
       //   webview 才能显示「当前：…」与 ● 标记、预选光标落在真实生效模型上（否则空串匹配不到任何候选）。
       model: tab.host.currentModel || modelName,
+      // ★ 计划期模型覆盖随快照下发（方案 A）：裸覆盖值（""=未设），选择器「当前」定位与清除态判定用
+      planModel: tab.host.currentPlanModel,
       // ★ 候选清单随快照下发：webview /switch 面板内选择器无需往返即可渲染
       models: modelCandidates(),
       initError: initError ?? "",
@@ -507,6 +509,9 @@ const adoptPanel = (
   tab.host.setLocale(defaultLocale);
   const savedModel = workspaceState?.get<string>("deepseekerCode.model");
   if (savedModel) tab.host.setModel(savedModel);
+  // ★ /plan-model 跨重载恢复（方案 A，与 /model 同款）：键缺失/空串=未设
+  const savedPlanModel = workspaceState?.get<string>("deepseekerCode.planModel");
+  if (savedPlanModel) tab.host.setPlanModel(savedPlanModel);
   return tab;
 };
 
@@ -994,6 +999,19 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
       break;
     case "pickModel":
       pickModel(tab); // /switch → 面板内模型选择器（openModelPicker 消息，webview 渲染）
+      break;
+    case "setPlanModel": {
+      // ★ /plan-model 收口（CC 多模型对齐方案 A，2026-12-18）：webview 直输/选择器/清除三条路统一走这里
+      //   （与 setModel 同款收口）。空串/undefined=清除；存 workspaceState 跨重载记住（与 /model 恒持久化同哲学）。
+      const pm = typeof msg.model === "string" ? msg.model.trim() : "";
+      h.setPlanModel(pm || undefined);
+      void workspaceState?.update("deepseekerCode.planModel", pm);
+      postState(tab);
+      break;
+    }
+    case "pickPlanModel":
+      // /plan-model 无参 → 面板内计划期模型选择器（首项「跟随会话模型」由 webview 以本地化文案补入）
+      deliverTo(tab, { type: "openPlanModelPicker", models: modelCandidates() });
       break;
     case "setPlanMode":
       h.setPlanMode(!!msg.on);

@@ -51,8 +51,16 @@ export type PendingPlan = { plan: string; resolve: (r: PlanResolution) => void }
 export type PendingSessions = { sessions: SessionSummary[]; resolve: (id: string | null) => void };
 /** 待选择的分叉锚点（/fork 选择器）。resolve(null)=取消。 */
 export type PendingFork = { anchors: ForkAnchor[]; resolve: (anchor: ForkAnchor | null) => void };
-/** 待选择的模型（/model 选择器，内置候选清单）。resolve(null)=取消。 */
-export type PendingModel = { models: string[]; resolve: (model: string | null) => void };
+/** 待选择的模型（/model 选择器，内置候选清单）。resolve(null)=取消。
+ *  current/title/prompt：/plan-model 选择器复用同一模态时的差异化位——current=当前生效项
+ *  （计划期模型或「跟随会话模型」）、title/prompt=模态标题与提示（缺省回落 /model 文案）。 */
+export type PendingModel = {
+    models: string[];
+    resolve: (model: string | null) => void;
+    current?: string;
+    title?: string;
+    prompt?: string;
+};
 /** 待选择的回退记录（★ I-3 第四批 /rewind 选择器）。resolve(null)=取消。 */
 export type PendingRewind = { records: UndoRecord[]; resolve: (undoId: string | null) => void };
 
@@ -121,6 +129,9 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
     /** 模型自主请求进入计划模式时的原因（plan.enterRequested 事件存入；submit 据此转入计划阶段）。 */
     const enterPlanReasonRef = useRef<string | null>(null);
     const modelRef = useRef<string>("");
+    /** 计划期模型覆盖（/plan-model 设置；CC 多模型对齐方案 A，2026-12-18）。""=未设（跟随会话模型）。
+     *  仅 planMode=true 的 run 经 runOnce 透传 opts.planModel 生效，优先级 命令层 > env 层。 */
+    const planModelRef = useRef<string>("");
     const planModeRef = useRef<boolean>(initialPlanMode ?? false);
     const autoModeRef = useRef<boolean>(initialAutoMode ?? false);
     /** 思考等级（off/high/max），初始据全局 env 推导；/thinking 运行时覆盖，runOnce 透传给 model。 */
@@ -476,6 +487,13 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
                 enterPlanReasonRef.current = (obj.reason as string) ?? "";
                 break;
             }
+            case "model.plan_override": {
+                // 计划期模型覆盖提示（方案 A §2.6）：core 已完成命令层/env 层解析（单点），端上只渲染
+                // 词表行、不复刻回退判断。触发条件（planMode + 已解析 + ≠会话模型）core 侧把关，缺一不来。
+                flush();
+                pushInfo(S.planOverrideLine(String(obj.model ?? ""), String(obj.sessionModel ?? "")));
+                break;
+            }
             case "plan.proposed": {
                 // ★ 方案作为 Static 消息行渲染（写一次、不参与动态区擦写）→ 治审批切换闪屏。
                 //   assistant kind 享 RichText（代码块/列表）；不带 streaming → 进 Static。proposedPlanRef 仍供编辑预填。
@@ -615,6 +633,7 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
             planMode,
             permissionMode: (!autoApprove && autoModeRef.current) ? 'auto' : undefined,
             model: modelRef.current || undefined,
+            planModel: planModelRef.current || undefined, // ★ 计划期模型覆盖（方案 A）：""=未设不传，core 双层解析
             thinkingLevel: thinkingLevelRef.current,
             locale: getLocale(),
             outputStyle: outputStyleRef.current,
@@ -881,6 +900,13 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
         modelRef.current = m;
         void writePrefs({ model: m });
     }, []);
+    /** /plan-model 设置/清除计划期模型覆盖（CC 多模型对齐方案 A，2026-12-18）：持久化到 prefs.json
+     *  planModel 键（与 /model 恒持久化同哲学）。undefined=清除（off / 「跟随会话模型」首项同此）——
+     *  patch 里 undefined 键经 JSON.stringify 落盘时被剔除，即移除该键。清除后 core 回落 env 层（未设则跟随会话模型）。 */
+    const setPlanModelOverride = useCallback((m: string | undefined) => {
+        planModelRef.current = m ?? "";
+        void writePrefs(m !== undefined ? { planModel: m } : { planModel: undefined });
+    }, []);
     /** 关闭模型选择器并回传结果（null=取消）。 */
     const resolveModel = useCallback((model: string | null) => {
         setPendingModel((prev) => { prev?.resolve(model); return null; });
@@ -896,6 +922,23 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
         }
         return picked;
     }, [pushInfo, setModelOverride]);
+    /** 唤出 /plan-model 选择器（CC 多模型对齐方案 A，2026-12-18）：复用 /model 的 picker 模态
+     *  （current/title/prompt 差异化），候选 = 首项「跟随会话模型」（=清除，回落 env 层）+ SELECTABLE_MODELS。
+     *  结果文案就地 pushInfo；计划期模型不进状态栏（/model 语义零污染），无需回传展示态。 */
+    const openPlanModelPicker = useCallback(async (): Promise<void> => {
+        const followLabel = S.planModelFollowOption;
+        const models = [followLabel, ...SELECTABLE_MODELS];
+        const picked = await new Promise<string | null>((resolve) =>
+            setPendingModel({ models, resolve, current: planModelRef.current || followLabel, title: S.planModelPickerTitle(planModelRef.current || followLabel), prompt: S.planModelPickerPrompt }));
+        if (picked == null) return; // Esc 取消，不动现状
+        if (picked === followLabel) {
+            setPlanModelOverride(undefined);
+            pushInfo(S.planModelCleared);
+            return;
+        }
+        setPlanModelOverride(picked);
+        pushInfo(S.planModelSet(picked));
+    }, [pushInfo, setPlanModelOverride]);
 
     // —— 回退选择器（★ I-3 第四批 /rewind，对标 VSCode 检查点回滚面板与 CC 形态） ——
     /** 关闭回退选择器并回传结果（null=取消）。 */
@@ -938,6 +981,8 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
     /** /plan 切换计划模式（影响下一次 submit 是否走两阶段）。 */
     const setPlanMode = useCallback((on: boolean) => { planModeRef.current = on; }, []);
     const getPlanMode = useCallback(() => planModeRef.current, []);
+    /** 计划期模型命令层当前值（/status 经 core resolvePlanModel 解析展示用；""=命令层未设）。 */
+    const getPlanModel = useCallback(() => planModelRef.current, []);
     /** /auto 切换自动权限模式（引擎层分类器：工作区内文件编辑自动放行，高危/异常转人工）。 */
     const setAutoMode = useCallback((on: boolean) => { autoModeRef.current = on; }, []);
     const getAutoMode = useCallback(() => autoModeRef.current, []);
@@ -965,11 +1010,11 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
         // 动作
         submit, queueInput, abortCurrent, pushUser, pushInfo, pushEvent, runBangCommand,
         askApproval, resolveApproval, resolveQuestion, setPlan, resolvePlan,
-        toggleShowThinking, clearRows, setModelOverride, setPlanMode, getPlanMode, setAutoMode, getAutoMode,
+        toggleShowThinking, clearRows, setModelOverride, setPlanModelOverride, setPlanMode, getPlanMode, getPlanModel, setAutoMode, getAutoMode,
         setThinkingLevel, getThinkingLevel, setOutputStyle, getOutputStyle, getArchivedSummary,
         getLastRunCostYuan, getSessionCostYuan, setBudgetYuan, getBudgetYuan, getLastRunCacheHitRate, getLastContextUsage,
         openSessionPicker, resolveSession, loadSession, openForkPicker, resolveFork, newSession,
-        openModelPicker, resolveModel, openRewindPicker, resolveRewind, openDiff,
+        openModelPicker, openPlanModelPicker, resolveModel, openRewindPicker, resolveRewind, openDiff,
     };
 };
 

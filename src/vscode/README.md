@@ -103,6 +103,8 @@ code --install-extension deepseeker-code-<version>.vsix
 | `DEEP_SEEK_API_URL` | API 基址（兼容 OpenAI 协议的代理可用此项改） | `https://api.deepseek.com` |
 | `DEEP_SEEK_MODEL` | 主模型 | `deepseek-flash` |
 | `DEEP_SEEK_AUX_MODEL` | 辅助模型（摘要 / 风险分类） | `deepseek-flash` |
+| `DEEP_SEEK_PLAN_MODEL` | 计划期模型兜底：计划模式 run 用它覆盖会话模型（`/plan-model` 命令 > 本 env > 跟随会话模型） | 未设（跟随会话模型） |
+| `DEEP_SEEK_SUBAGENT_MODEL` | 子代理兜底模型：调用参数与声明式 agent 均未指定 model 时生效（压过继承父会话模型） | 未设（继承父模型） |
 | `DEEP_SEEK_REASONING_EFFORT` | 推理强度，仅 `high` / `max`（`low`/`medium` 已废弃） | `high` |
 | `DEEP_SEEK_THINKING` | 深度思考开关，设 `0` 关闭 | 开 |
 | `DEEP_SEEK_STREAM_IDLE_TIMEOUT_MS` | 流式 idle 超时（ms） | `120000` |

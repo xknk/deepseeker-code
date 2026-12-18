@@ -20,7 +20,7 @@ import type { ThinkingLevel } from "@/agent/type.ts";
 import { useChatState, type ChatRow } from "./useChatState.ts";
 import { THEME } from "./theme.ts";
 import { S, LOCAL_COMMAND_NAMES, getLocale, setLocale } from "./strings.ts";
-import { writeLocale, readModelPref } from "./prefs.ts";
+import { writeLocale, readModelPref, readPlanModelPref } from "./prefs.ts";
 import type { Locale } from "@/common/index.ts";
 import { dimRule, truncateMiddle } from "./util.ts";
 import { MessageBlock } from "./components/MessageBlock.tsx";
@@ -42,6 +42,7 @@ import { StatusStrip } from "./components/StatusStrip.tsx";
 import { TopPanel } from "./components/TopPanel.tsx";
 import { inspectUsage, inspectContext, inspectPermissions, inspectMcp, inspectHooks, inspectDebug } from "@/observability/inspect.ts";
 import { restoreLast } from "@/tool/undo/restore.ts";
+import { resolvePlanModel } from "@/serve/chatProcessing.ts";
 
 const CWD = process.cwd();
 
@@ -182,10 +183,13 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
         })();
     }, []);
     // 启动恢复上次 /model 选择（prefs.json.model）：runOnce 每次 submit 才读 modelRef，首刷前完成即可，无竞态
+    // ★ 同恢复 /plan-model（prefs.json.planModel，方案 A）：仅进 planModelRef，无状态栏展示态
     useEffect(() => {
         void (async () => {
             const saved = await readModelPref();
             if (saved) { state.setModelOverride(saved); setModelDisplay(saved); }
+            const savedPlan = await readPlanModelPref();
+            if (savedPlan) state.setPlanModelOverride(savedPlan);
         })();
         // 仅挂载时执行一次
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -231,6 +235,7 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
                 case "auto": return S.cmdAuto;
                 case "model": return S.cmdModel;
                 case "switch": return S.cmdSwitch;
+                case "plan-model": return S.cmdPlanModel;
                 case "thinking": return S.cmdThinking;
                 case "lang": return S.cmdLang;
                 case "output-style": return S.cmdOutputStyle;
@@ -298,10 +303,11 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
     useEffect(() => { setSelectIdx(0); setPlanEditing(false); setApprovalFull(false); }, [state.pendingApproval, state.pendingQuestion, state.pendingPlan, state.pendingSessions, state.pendingFork, state.pendingModel, state.pendingRewind, slashVisible, filteredCommands.length]);
     // ★ 提问模态打开/切换时重置光标、已勾选与 Other 编辑态
     useEffect(() => { setQCursor(0); setQChecked(new Set()); setQEditing(false); setQDraft(""); setQDraftCursor(0); }, [state.pendingQuestion]);
-    // ★ 模型选择器打开时初始定位到当前模型所在行（不在清单则落 0）
+    // ★ 模型选择器打开时初始定位到当前模型所在行（不在清单则落 0）；/plan-model 选择器以 current 差异化
     useEffect(() => {
         if (state.pendingModel) {
-            const idx = state.pendingModel.models.indexOf(modelDisplay);
+            const cur = state.pendingModel.current ?? modelDisplay;
+            const idx = state.pendingModel.models.indexOf(cur);
             setSelectIdx(idx >= 0 ? idx : 0);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -353,7 +359,9 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
                 state.pushInfo(S.helpText(modelDisplay, state.getThinkingLevel(), getLocale()));
                 return true;
             case "/status":
-                state.pushInfo(S.statusText(modelDisplay, state.getThinkingLevel(), state.getPlanMode(), getLocale(), CWD));
+                // ★ 计划期模型行（方案 A §2.6，与 VSCode cpStatus 对称）：生效值经 core resolvePlanModel
+                //   解析（命令层 > env 层，单一事实源）——两层都未设（空串）不显示该行，客户端不复刻回退。
+                state.pushInfo(S.statusText(modelDisplay, state.getThinkingLevel(), state.getPlanMode(), getLocale(), CWD, resolvePlanModel(state.getPlanModel()) || undefined));
                 return true;
             case "/usage":
                 state.pushInfo(await inspectUsage(state.sessionIdRef.current ?? "", getLocale()));
@@ -435,6 +443,17 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
                 // 选中后同步 modelDisplay：/model 直输路径两态同更（上方 case），picker 路径此前漏了展示态
                 void state.openModelPicker().then((picked) => { if (picked) setModelDisplay(picked); });
                 return true;
+            case "/plan-model": {
+                // 计划期模型覆盖（CC 多模型对齐方案 A，2026-12-18）：/plan-model <id> 直输 · off 清除 · 无参弹选择器。
+                // 仅 planMode=true 的 run 生效（core 双层解析：命令层 > env DEEP_SEEK_PLAN_MODEL > 跟随会话模型）；
+                // 与 /model 相互独立，实现期模型永远走 /model 链路。
+                const a = arg.trim();
+                if (!a) { void state.openPlanModelPicker(); return true; }
+                if (a.toLowerCase() === "off") { state.setPlanModelOverride(undefined); state.pushInfo(S.planModelCleared); return true; }
+                state.setPlanModelOverride(a);
+                state.pushInfo(S.planModelSet(a));
+                return true;
+            }
             case "/thinking": {
                 const lvl = arg.toLowerCase();
                 if (arg && lvl !== "off" && lvl !== "high" && lvl !== "max") {
@@ -750,7 +769,7 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
                         <ForkPicker anchors={state.pendingFork.anchors} selectedIndex={selectIdx} wrapW={wrapW} />
                     ) : null}
                     {state.pendingModel ? (
-                        <ModelPicker models={state.pendingModel.models} currentModel={modelDisplay} selectedIndex={selectIdx} wrapW={wrapW} />
+                        <ModelPicker models={state.pendingModel.models} currentModel={state.pendingModel.current ?? modelDisplay} selectedIndex={selectIdx} wrapW={wrapW} title={state.pendingModel.title} prompt={state.pendingModel.prompt} />
                     ) : null}
                     {state.pendingRewind ? (
                         <RewindPicker records={state.pendingRewind.records} selectedIndex={selectIdx} wrapW={wrapW} />
