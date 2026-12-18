@@ -137,7 +137,7 @@ case "help":
 addInfo(S.cpHelp);
 return true;
 case "status":
-addInfo(S.cpStatus({ planMode: state.planMode, autoMode: state.autoMode, thinkingLevel: state.thinkingLevel, locale: state.locale, model: state.model, projectRoot: state.projectRoot }));
+addInfo(S.cpStatus({ planMode: state.planMode, autoMode: state.autoMode, thinkingLevel: state.thinkingLevel, locale: state.locale, model: state.model, planModel: state.planModel, projectRoot: state.projectRoot }));
 return true;
 default:
 return false; // 非本地命令 → 交给 agent（自定义 slash 命令）

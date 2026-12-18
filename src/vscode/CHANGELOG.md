@@ -4,7 +4,8 @@
 
 - **`/plan-model <id>` 直输 · `off` 清除 · 无参弹选择器**（复用模型选择器模态，首项「跟随会话模型」=清除覆盖）。仅 planMode=true 的 run 生效：计划轮跑指定模型、批准后实现轮自动回到 `/model` 管的会话模型，两端相互独立——配对自选（贵模型规划或省钱方向均可），无写死默认。优先级：命令 > env `DEEP_SEEK_PLAN_MODEL`（机器级兜底，改后重启生效）> 跟随会话模型；都未设时行为逐字节不变。CLI 存 prefs.json `planModel` 键、VSCode 存 workspaceState `deepseekerCode.planModel`，跨重启记住。
 - **覆盖在 core 单点解析**（handleUnifiedChatRun 头部）：vision 闸门、上下文窗口解析、runLedger 计价、trace 落盘自动按生效模型工作——阶段边界切模型后 DS 前缀缓存按模型隔离（实现轮首响应会有一次 re-prefill，属预期）；结算单两阶段成本天然可区分。
-- 守门测试 +2 文件 12 例（命令层矩阵 + env 层矩阵，录制型 provider 捕获 streamChat 实际收到的模型串）。
+- **计划轮可见性（§2.6）**：覆盖真实生效时（planMode + 已解析出 + ≠会话模型，缺一不提示）经 `model.plan_override` 事件在消息流提示一行「⚙ 计划期模型 X · 会话模型 Y」；解析（含 env 回退）单点在 core，端上只渲染不复刻判断；VSCode `/status` 补「计划期模型」当前值。
+- 守门测试 +2 文件 16 例（命令层矩阵 + env 层矩阵 + 覆盖事件两态，录制型 provider 捕获 streamChat 实际收到的模型串）。
 
 ## 1.0.87
 

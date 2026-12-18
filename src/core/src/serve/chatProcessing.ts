@@ -22,7 +22,7 @@ import { withAgentTraceScope } from "@/observability/sentryTrace.ts";
 import { RunAgentOptions, ThinkingLevel, PermissionMode, AuxUsageReporter } from "@/agent/type.ts";
 import type { Locale } from "@/common/index.ts";
 import { runWithLocale } from "@/common/locale.ts";
-import { PLAN_MODEL_NAME } from "@/llm/providers/deepseek/client.ts";
+import { PLAN_MODEL_NAME, MODEL_NAME } from "@/llm/providers/deepseek/client.ts";
 import { serveT } from "./strings.ts";
 import { createWebRequestApproval } from "@/host/webHost.ts";
 import { RequestApprovalFn, RequestQuestionFn, RequestIdeActionFn } from "@/host/type.ts";
@@ -262,6 +262,16 @@ const handleUnifiedChatRun = async (
         const onUIEvent = opts?.onUIEvent ?? ((evt: UIEvent) => sseWrite?.(evt));
         const requestApproval = opts?.requestApproval
             ?? createWebRequestApproval((evt: UIEvent) => sseWrite?.(evt), abortSignal);
+        // ★ 计划期模型可见性（CC 多模型对齐方案 A §2.6，2026-12-18）：覆盖【真实生效】才发——planMode=true
+        //   且计划期模型已解析出（命令层/env 层）且与生效会话模型不同，三个条件缺一不发（非计划轮 /
+        //   未解析出 / 与会话模型相同 → 零输出）。sessionModel 与 runAgent effectiveModel 兜底同式
+        //   （opts.model 未设回退 MODEL_NAME），比较与展示同口径；trim 后才是 runAgent 实际生效值（env 原样读入）。
+        //   解析单一事实源在 core，客户端只渲染本事件、不复刻命令层/env 层回退判断。
+        const sessionModel = opts?.model?.trim() || MODEL_NAME;
+        const planModelEffective = planModel.trim();
+        if (opts?.planMode && planModelEffective && planModelEffective !== sessionModel) {
+            onUIEvent({ type: 'model.plan_override', model: planModelEffective, sessionModel });
+        }
         const options: RunAgentOptions = {
             sessionId,
             cwd: process.cwd(),

@@ -137,6 +137,8 @@ interface StringDict {
     planModelPickerPrompt: string;
     planModelSet: (m: string) => string;
     planModelCleared: string;
+    /** 计划期模型覆盖提示行（core model.plan_override 事件渲染，方案 A §2.6；解析在 core，端上只拼词） */
+    planOverrideLine: (model: string, sessionModel: string) => string;
     modelUsage: (current: string) => string;
     modelPickerTitle: (current: string) => string;
     modelPickerPrompt: string;
@@ -269,6 +271,7 @@ const STRINGS: Record<Locale, StringDict> = {
         planModelPickerPrompt: "↑↓ 选择 · Enter 切换 · Esc 取消（其它模型：/plan-model <模型id> 直输）",
         planModelSet: (m) => `计划期模型已设置：${m}（仅计划模式 run 生效，重启后保持；实现期仍走 /model 会话模型，两者相互独立）`,
         planModelCleared: "计划期模型已清除（回落 env DEEP_SEEK_PLAN_MODEL；未设则跟随会话模型）。",
+        planOverrideLine: (m, s) => `⚙ 计划期模型 ${m} · 会话模型 ${s}`,
         cmdThinking: "切换思考等级：/thinking <off|high|max>",
         cmdLang: "切换界面语言：/lang <zh|en>",
         cmdOutputStyle: "切换输出风格：/output-style <name|off>",
@@ -466,6 +469,7 @@ const STRINGS: Record<Locale, StringDict> = {
         planModelPickerPrompt: "↑↓ pick · Enter switch · Esc cancel (any other model: /plan-model <model-id>)",
         planModelSet: (m) => `Plan-stage model set: ${m} (plan-mode runs only, persists across restarts; implementation still uses the /model session model — independent of each other)`,
         planModelCleared: "Plan-stage model cleared (falls back to env DEEP_SEEK_PLAN_MODEL; if unset, follows the session model).",
+        planOverrideLine: (m, s) => `⚙ Plan-stage model ${m} · session model ${s}`,
         cmdThinking: "Switch thinking level: /thinking <off|high|max>",
         cmdLang: "Switch interface language: /lang <zh|en>",
         cmdOutputStyle: "Switch output style: /output-style <name|off>",

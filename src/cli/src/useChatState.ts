@@ -487,6 +487,13 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
                 enterPlanReasonRef.current = (obj.reason as string) ?? "";
                 break;
             }
+            case "model.plan_override": {
+                // 计划期模型覆盖提示（方案 A §2.6）：core 已完成命令层/env 层解析（单点），端上只渲染
+                // 词表行、不复刻回退判断。触发条件（planMode + 已解析 + ≠会话模型）core 侧把关，缺一不来。
+                flush();
+                pushInfo(S.planOverrideLine(String(obj.model ?? ""), String(obj.sessionModel ?? "")));
+                break;
+            }
             case "plan.proposed": {
                 // ★ 方案作为 Static 消息行渲染（写一次、不参与动态区擦写）→ 治审批切换闪屏。
                 //   assistant kind 享 RichText（代码块/列表）；不带 streaming → 进 Static。proposedPlanRef 仍供编辑预填。

@@ -217,6 +217,13 @@ switch (evt.type) {
         addInfo(S.evVisionDown(String(evt.model ?? "")));
         break;
       }
+      case "model.plan_override": {
+        // ★ 计划期模型覆盖提示（方案 A §2.6）：core 已完成命令层/env 层解析（单点），前端只渲染
+        //   词表行、不复刻回退判断。触发条件（planMode + 已解析 + ≠会话模型）core 侧把关，缺一不来。
+        flush();
+        addInfo(S.evPlanOverride(String(evt.model ?? ""), String(evt.sessionModel ?? "")));
+        break;
+      }
       case "subagent.count": {
         // ★ 子 agent 运行计数（对标 CC「● N agent」胶囊）：镜像 core 在飞 Set size，经 syncToolbar 刷生成中条内胶囊
         state.runningAgents = Math.max(0, Number(evt.running) || 0);

@@ -68,17 +68,18 @@ const createRecordingProvider = () => {
     return { provider, calls };
 };
 
-/** 跑一轮 handleUnifiedChat（非 SSE 通道），返回 streamChat 首次调用收到的 model 与最终回复。 */
+/** 跑一轮 handleUnifiedChat（非 SSE 通道），返回 streamChat 首次调用收到的 model、最终回复与 UI 事件。 */
 const runTurn = async (sid: string, opts: { planMode?: boolean; model?: string; planModel?: string }) => {
     const h = createRecordingProvider();
     setActiveProvider(h.provider as any);
     let outbound = "";
+    const uiEvents: any[] = [];
     await handleUnifiedChat(
         { sessionId: sid, content: "计划期模型守门：请直接回答即可。" },
         async (o) => { outbound = String((o as any)?.content ?? ""); },
-        undefined, undefined, opts as any,
+        undefined, undefined, { ...opts, onUIEvent: (e: any) => uiEvents.push(e) } as any,
     );
-    return { calls: h.calls, outbound };
+    return { calls: h.calls, outbound, uiEvents };
 };
 
 describe("计划期模型覆盖（方案 A）· env 未设 · 命令层矩阵", () => {
@@ -117,5 +118,30 @@ describe("计划期模型覆盖（方案 A）· env 未设 · 命令层矩阵", 
     it("④ 纯空白 planModel 视为未设（trim 防御）", async () => {
         const { calls } = await runTurn("pm-blank", { planMode: true, planModel: "   ", model: "deepseek-session-x" });
         assert.equal(calls[0]!.model, "deepseek-session-x");
+    });
+
+    it("§2.6 覆盖生效时发 model.plan_override 事件且字段正确（命令层）", async () => {
+        const { uiEvents } = await runTurn("pm-ev-on", { planMode: true, planModel: "deepseek-plan-a", model: "deepseek-session-x" });
+        const ev = uiEvents.find((e) => e?.type === "model.plan_override");
+        assert.ok(ev, "事件已发出");
+        assert.equal(ev.model, "deepseek-plan-a", "model=计划期模型");
+        assert.equal(ev.sessionModel, "deepseek-session-x", "sessionModel=会话模型");
+    });
+
+    it("§2.6 不生效 → 无事件（非计划轮 / 未解析出 / 与会话模型相同，缺一不提示）", async () => {
+        const plain = await runTurn("pm-ev-plain", { planMode: false, planModel: "deepseek-plan-a", model: "deepseek-session-x" });
+        assert.ok(!plain.uiEvents.some((e) => e?.type === "model.plan_override"), "非计划轮不发");
+        const none = await runTurn("pm-ev-none", { planMode: true });
+        assert.ok(!none.uiEvents.some((e) => e?.type === "model.plan_override"), "计划期模型未解析出不发");
+        const same = await runTurn("pm-ev-same", { planMode: true, planModel: "deepseek-session-x", model: "deepseek-session-x" });
+        assert.ok(!same.uiEvents.some((e) => e?.type === "model.plan_override"), "与会话模型相同不发");
+    });
+
+    it("§2.6 会话模型未设时 sessionModel 回退 env 默认（与 runAgent effectiveModel 同口径）", async () => {
+        const { MODEL_NAME } = await import("@/llm/providers/deepseek/client.ts");
+        const { uiEvents } = await runTurn("pm-ev-fallback", { planMode: true, planModel: "deepseek-plan-a" });
+        const ev = uiEvents.find((e) => e?.type === "model.plan_override");
+        assert.ok(ev, "事件已发出");
+        assert.equal(ev.sessionModel, MODEL_NAME, "sessionModel=MODEL_NAME（未 /model 覆盖时的 env 默认）");
     });
 });

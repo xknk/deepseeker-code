@@ -65,12 +65,13 @@ const createRecordingProvider = () => {
 const runTurn = async (sid: string, opts: { planMode?: boolean; model?: string; planModel?: string }) => {
     const h = createRecordingProvider();
     setActiveProvider(h.provider as any);
+    const uiEvents: any[] = [];
     await handleUnifiedChat(
         { sessionId: sid, content: "计划期模型守门：请直接回答即可。" },
         async () => { },
-        undefined, undefined, opts as any,
+        undefined, undefined, { ...opts, onUIEvent: (e: any) => uiEvents.push(e) } as any,
     );
-    return { calls: h.calls };
+    return { calls: h.calls, uiEvents };
 };
 
 describe("计划期模型覆盖（方案 A）· env 层（DEEP_SEEK_PLAN_MODEL 已设）", () => {
@@ -97,5 +98,13 @@ describe("计划期模型覆盖（方案 A）· env 层（DEEP_SEEK_PLAN_MODEL �
     it("① planMode=true + env 层 + 会话模型未设：env 层独立生效", async () => {
         const { calls } = await runTurn("pme-env-nosession", { planMode: true });
         assert.equal(calls[0]!.model, "deepseek-plan-env-model");
+    });
+
+    it("§2.6 off 清除后 env 层兜底生效 → 事件 model=env 值（端上不复刻 env 回退，靠 core 事件）", async () => {
+        const { uiEvents } = await runTurn("pme-ev-env", { planMode: true, model: "deepseek-session-x" });
+        const ev = uiEvents.find((e) => e?.type === "model.plan_override");
+        assert.ok(ev, "env 层覆盖真实生效也应发事件");
+        assert.equal(ev.model, "deepseek-plan-env-model", "model=env 层计划期模型");
+        assert.equal(ev.sessionModel, "deepseek-session-x", "sessionModel=会话模型");
     });
 });
