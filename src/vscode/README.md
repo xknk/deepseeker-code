@@ -159,6 +159,7 @@ code --install-extension deepseeker-code-<version>.vsix
 | `/plan` | 切换计划模式（只读调研 → 方案 → 实现） |
 | `/auto` | 切换自动模式（按权限规则自动执行，少打断） |
 | `/model <名称>` | 切换模型 |
+| `/plan-model <id>` | 计划期模型（仅计划模式 run 生效）：`off` 清除、无参弹选择器（首项「跟随会话模型」=清除）；与 `/model` 相互独立，跨重载窗口记住 |
 | `/thinking <off\|high\|max>` | 切换思考强度 |
 | `/lang <zh\|en>` | 切换语言 |
 | `/output-style <名称>` | 切换输出风格（人格），`off` 恢复默认 |
@@ -186,7 +187,7 @@ code --install-extension deepseeker-code-<version>.vsix
 | **状态栏** | `settings.json` 的 `statusLine` 段 | 自定义底部状态栏命令（CLI 专用，插件不消费） |
 | **MCP** | `mcp.json`（独立文件，**非** settings.json） | 接入外部 MCP server 工具 |
 | **Skills** | `skills/<name>/SKILL.md` | 可被 agent 按需加载的技能包 |
-| **子 Agent** | `agents/<name>.agent.md` | 声明式子 agent 角色 |
+| **子 Agent** | `agents/<name>.agent.md` | 声明式子 agent 角色（frontmatter 可声明 `model`；spawn_agent/run_workflow 也可传 `model` 参数——优先级 调用参数 > frontmatter > env `DEEP_SEEK_SUBAGENT_MODEL` > 继承父会话模型） |
 | **斜杠命令** | `commands/<name>.md` | 自定义 `/命令` |
 | **输出风格** | `output-styles/<name>.md` | 自定义回复人格 |
 
