@@ -1,0 +1,41 @@
+{
+  "id": "P9",
+  "title": "鉴权/模型不存在/限流错误体",
+  "entries": [
+    {
+      "tag": "非法 key",
+      "model": "glm-4.7-flash",
+      "status": 401,
+      "body": {
+        "error": {
+          "code": "401",
+          "message": "令牌已过期或验证不正确"
+        }
+      }
+    },
+    {
+      "tag": "非法 model id",
+      "model": "glm-nonexistent-xyz",
+      "status": 400,
+      "body": {
+        "error": {
+          "code": "1211",
+          "message": "模型不存在，请检查模型代码。"
+        }
+      }
+    },
+    {
+      "tag": "限流(并发快打)",
+      "model": "glm-4.7-flash",
+      "status": 429,
+      "body": {
+        "error": {
+          "code": "1305",
+          "message": "该模型当前访问量过大，请您稍后再试"
+        }
+      },
+      "note": "响应头 Retry-After 详见 P9.json"
+    }
+  ],
+  "verdict": "非法 key → 401/401「令牌已过期或验证不正确」（注意：实测 code 与文档码表 1000/1001 不同，以实测为准）\n   非法 id → 400/1211「模型不存在，请检查模型代码。」\n   限流 → 429/1305「该模型当前访问量过大，请您稍后再试」——isTransientError 按 status===429 判即可"
+}

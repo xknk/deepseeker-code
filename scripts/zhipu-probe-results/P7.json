@@ -1,0 +1,47 @@
+{
+  "id": "P7",
+  "title": "工具调用流式分片形状",
+  "entries": [
+    {
+      "tag": "带 tool_stream:true",
+      "model": "glm-5.3-flash",
+      "req": {
+        "tool_stream": true,
+        "max_tokens": 1024
+      },
+      "status": 200,
+      "body": {
+        "toolCallFrameCount": 6,
+        "firstToolFrames": [
+          "{\"id\":\"2026121817172793f22a87be7241f7\",\"created\":1797585447,\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call_f06535c77282487eb43e7890\",\"index\":0,\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"\"}}]}}]}",
+          "{\"id\":\"2026121817172793f22a87be7241f7\",\"created\":1797585447,\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"type\":\"function\",\"function\":{\"arguments\":\"location\"}}]}}]}",
+          "{\"id\":\"2026121817172793f22a87be7241f7\",\"created\":1797585447,\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"type\":\"function\",\"function\":{\"arguments\":\"\\\":\\\"\"}}]}}]}"
+        ],
+        "lastFrames": [
+          "{\"id\":\"2026121817172793f22a87be7241f7\",\"created\":1797585447,\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"finish_reason\":\"tool_calls\",\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}],\"usage\":{\"prompt_tokens\":171,\"completion_tokens\":34,\"total_tokens\":205,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":22}}}",
+          "[DONE]"
+        ]
+      }
+    },
+    {
+      "tag": "不带 tool_stream(默认)",
+      "model": "glm-5.3-flash",
+      "req": {
+        "max_tokens": 1024
+      },
+      "status": 200,
+      "body": {
+        "toolCallFrameCount": 2,
+        "firstToolFrames": [
+          "{\"id\":\"20261218171728378ced3dd9f047ca\",\"created\":1797585448,\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call_9b94740e92e84747af83372e\",\"index\":0,\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"location\\\":\\\"北京\\\"}\"}}]}}]}",
+          "{\"id\":\"20261218171728378ced3dd9f047ca\",\"created\":1797585448,\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"finish_reason\":\"tool_calls\",\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}],\"usage\":{\"prompt_tokens\":171,\"completion_tokens\":34,\"total_tokens\":205,\"prompt_tokens_details\":{\"cached_tokens\":128},\"completion_tokens_details\":{\"reasoning_tokens\":22}}}"
+        ],
+        "lastFrames": [
+          "{\"id\":\"20261218171728378ced3dd9f047ca\",\"created\":1797585448,\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"finish_reason\":\"tool_calls\",\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}],\"usage\":{\"prompt_tokens\":171,\"completion_tokens\":34,\"total_tokens\":205,\"prompt_tokens_details\":{\"cached_tokens\":128},\"completion_tokens_details\":{\"reasoning_tokens\":22}}}",
+          "[DONE]"
+        ]
+      }
+    }
+  ],
+  "verdict": "两发均 200——分片形状对照见 P7.json（index/id/function.name/function.arguments 增量 vs 一次性）；chunk 标准化映射按实测形状定。"
+}

@@ -1,0 +1,41 @@
+{
+  "id": "P2",
+  "title": "assistant content:null 是否拒收",
+  "entries": [
+    {
+      "tag": "assistant-null-no-tool",
+      "model": "glm-5.3-flash",
+      "status": 200,
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "length",
+            "index": 0,
+            "message": {
+              "content": "",
+              "reasoning_content": "The user asked \"What did I just ask?\" in Chinese. Looking at the conversation history, they first asked \"What is 2+2?\" and I apparently responded (though the response isn't shown in the visible conversation, there's an H: turn and an implied A: turn... wait, actually looking at the format, the first H turn was \"What is 2+2?\" and then there's an A turn with \"2+2 equals 4.\" wait no...\n\nLet me re-read. The conversation shows:\n- H: What is 2+2?\n- A: 2+2 equals 4",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": 1797585070,
+        "id": "202612181711086fdcfa2c71ab4147",
+        "model": "glm-5.3-flash",
+        "object": "chat.completion",
+        "request_id": "202612181711086fdcfa2c71ab4147",
+        "usage": {
+          "completion_tokens": 128,
+          "completion_tokens_details": {
+            "reasoning_tokens": 127
+          },
+          "prompt_tokens": 35,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 163
+        }
+      }
+    }
+  ],
+  "verdict": "content:null 且无 tool_calls 的 assistant 消息被接受——stripHistoricalReasoning 的空消息自愈分支可保留（剥离后无需 content 兜底改写）。"
+}

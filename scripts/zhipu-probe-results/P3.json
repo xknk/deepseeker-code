@@ -1,0 +1,145 @@
+{
+  "id": "P3",
+  "title": "历史 reasoning_content 回传三形状",
+  "entries": [
+    {
+      "tag": "seed",
+      "model": "glm-4.7-flash",
+      "status": 200,
+      "body": {
+        "reasoningField": "reasoning_content",
+        "reasoningChars": 863,
+        "reasoningHead": "1. **分析用户的请求：**\n    *   **角色：** 计算助手。\n    *   **任务：** 解释什么是递归。\n    *   **限制：** “",
+        "contentChars": 26
+      },
+      "note": "思考字段名实测 = delta/message 上的 reasoning_content（若非此名会触发方案 §9 待拍板 3 的字段名分叉）"
+    },
+    {
+      "tag": "A 文本轮全剥",
+      "model": "glm-4.7-flash",
+      "status": 200,
+      "body": {
+        "usage": {
+          "completion_tokens": 256,
+          "completion_tokens_details": {
+            "reasoning_tokens": 254
+          },
+          "prompt_tokens": 42,
+          "prompt_tokens_details": {
+            "cached_tokens": 2
+          },
+          "total_tokens": 298
+        }
+      }
+    },
+    {
+      "tag": "B 文本轮全带",
+      "model": "glm-4.7-flash",
+      "status": 200,
+      "body": {
+        "usage": {
+          "completion_tokens": 256,
+          "completion_tokens_details": {
+            "reasoning_tokens": 252
+          },
+          "prompt_tokens": 42,
+          "prompt_tokens_details": {
+            "cached_tokens": 2
+          },
+          "total_tokens": 298
+        }
+      }
+    },
+    {
+      "tag": "C assistant 结尾(草稿续写,全带)",
+      "model": "glm-4.7-flash",
+      "status": 200,
+      "body": {
+        "usage": {
+          "completion_tokens": 256,
+          "completion_tokens_details": {
+            "reasoning_tokens": 255
+          },
+          "prompt_tokens": 531,
+          "prompt_tokens_details": {
+            "cached_tokens": 2
+          },
+          "total_tokens": 787
+        }
+      }
+    },
+    {
+      "tag": "D 工具轮全剥(content:null)",
+      "model": "glm-4.7-flash",
+      "status": 200,
+      "body": {
+        "usage": {
+          "completion_tokens": 64,
+          "completion_tokens_details": {
+            "reasoning_tokens": 42
+          },
+          "prompt_tokens": 38,
+          "prompt_tokens_details": {
+            "cached_tokens": 2
+          },
+          "total_tokens": 102
+        }
+      }
+    },
+    {
+      "tag": "E 工具轮全带(content:null+reasoning)",
+      "model": "glm-4.7-flash",
+      "status": 200,
+      "body": {
+        "usage": {
+          "completion_tokens": 203,
+          "completion_tokens_details": {
+            "reasoning_tokens": 195
+          },
+          "prompt_tokens": 38,
+          "prompt_tokens_details": {
+            "cached_tokens": 2
+          },
+          "total_tokens": 241
+        }
+      }
+    },
+    {
+      "tag": "F glm-5.4 工具轮全剥",
+      "model": "glm-5.4",
+      "status": 200,
+      "body": {
+        "usage": {
+          "completion_tokens": 91,
+          "completion_tokens_details": {
+            "reasoning_tokens": 59
+          },
+          "prompt_tokens": 46,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 137
+        }
+      }
+    },
+    {
+      "tag": "G glm-5.4 文本轮全带",
+      "model": "glm-5.4",
+      "status": 200,
+      "body": {
+        "usage": {
+          "completion_tokens": 128,
+          "completion_tokens_details": {
+            "reasoning_tokens": 127
+          },
+          "prompt_tokens": 545,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 673
+        }
+      }
+    }
+  ],
+  "verdict": "字段名：reasoning_content（seed 实测，seedModel=glm-4.7-flash）\n   文本轮：全剥=200 / 全带=200 / 草稿续写(assistant 结尾)=200\n   工具轮：全剥=200 / 全带=200 —— 两种都收，v1 可直接复用 DS stripHistoricalReasoning（剥历史省 token，对齐 deepseek 行为）\n   glm-5.4（保留式思考默认开）：工具轮全剥=200 / 文本轮全带=200"
+}

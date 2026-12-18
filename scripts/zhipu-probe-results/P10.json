@@ -1,0 +1,25 @@
+{
+  "id": "P10",
+  "title": "stream_options 是否被接受",
+  "entries": [
+    {
+      "tag": "stream_options:{include_usage:true}",
+      "model": "glm-5.3-flash",
+      "req": {
+        "stream_options": {
+          "include_usage": true
+        },
+        "max_tokens": 64
+      },
+      "status": 200,
+      "body": {
+        "frameCount": 66,
+        "lastFrames": [
+          "{\"id\":\"202612181718253acf2f595ef8416e\",\"created\":1797585505,\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"finish_reason\":\"length\",\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}],\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":64,\"total_tokens\":83,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":63}}}",
+          "[DONE]"
+        ]
+      }
+    }
+  ],
+  "verdict": "stream_options:{include_usage:true} 被接受——流式请求体可带该字段（末帧 usage 原文见 P10.json）。"
+}
