@@ -185,7 +185,8 @@ interface StringDict {
     visionDowngraded: (model: string) => string;
     planEnterSwitched: (reason: string) => string;
     helpText: (model: string, thinking: string, locale: string) => string;
-    statusText: (model: string, thinking: string, planOn: boolean, locale: string, cwd: string) => string;
+    /** planModel：/status 的计划期模型行（core resolvePlanModel 解析结果；undefined=命令层/env 层都未设，不显示该行） */
+    statusText: (model: string, thinking: string, planOn: boolean, locale: string, cwd: string, planModel?: string) => string;
 }
 
 const STRINGS: Record<Locale, StringDict> = {
@@ -380,10 +381,11 @@ const STRINGS: Record<Locale, StringDict> = {
             "/trust  — 管理已信任目录（项目级 hooks/skills 等仅在信任目录加载；CI 用 --trust 显式信任）",
             "Ctrl+C 退出 · Esc 中止/清输入 · Ctrl+G 中止 · Ctrl+T 展开/收起思考",
         ].join("\n"),
-        statusText: (model, thinking, planOn, locale, cwd) => [
+        statusText: (model, thinking, planOn, locale, cwd, planModel) => [
             `模型：${model}`,
             `思考等级：${thinking}`,
             `计划模式：${planOn ? "开" : "关"}`,
+            ...(planModel ? [`计划期模型：${planModel}`] : []),
             `界面语言：${locale}`,
             `工作目录：${cwd}`,
         ].join("\n"),
@@ -578,10 +580,11 @@ const STRINGS: Record<Locale, StringDict> = {
             "/trust  — Manage trusted dirs (project hooks/skills load only when trusted; CI uses --trust)",
             "Ctrl+C exit · Esc abort/clear input · Ctrl+G abort · Ctrl+T toggle thinking",
         ].join("\n"),
-        statusText: (model, thinking, planOn, locale, cwd) => [
+        statusText: (model, thinking, planOn, locale, cwd, planModel) => [
             `Model: ${model}`,
             `Thinking: ${thinking}`,
             `Plan mode: ${planOn ? "on" : "off"}`,
+            ...(planModel ? [`Plan-stage model: ${planModel}`] : []),
             `Language: ${locale}`,
             `Working dir: ${cwd}`,
         ].join("\n"),

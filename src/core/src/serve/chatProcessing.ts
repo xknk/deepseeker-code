@@ -87,6 +87,14 @@ export interface HostOptions {
 }
 
 /**
+ * 计划期模型解析（CC 多模型对齐方案 A，2026-12-18）：命令层（sessionPlanModel，/plan-model 写入）
+ * > env 层（PLAN_MODEL_NAME，DEEP_SEEK_PLAN_MODEL）。单一事实源——主链（handleUnifiedChatRun 头部
+ * 双层解析）与 CLI /status 展示共用本 helper，客户端不得复刻回退逻辑。返回空串=两层都未设（跟随会话模型）。
+ */
+export const resolvePlanModel = (sessionPlanModel?: string): string =>
+    sessionPlanModel?.trim() || PLAN_MODEL_NAME;
+
+/**
  * 处理一次统一对话请求：构建上下文 → 发起 runAgent → 分流事件（trace / SSE / outbound）。
  * @param inbound       入站统一消息（用户输入 + 可选 sessionId）
  * @param sendOutbound  非 SSE 渠道的最终回复回送函数（SSE 模式下不调用）
@@ -139,7 +147,7 @@ const handleUnifiedChatRun = async (
     //   下游 4 处 opts?.model 消费点（vision ingest ×2、modelWindow、runAgent model）统一改用覆盖后的值：
     //   窗口解析、vision 闸门、runLedger 计价、trace 落盘自动按生效模型工作；runAgent/streamInference/truncate
     //   一行不改。回归红线：两者都未设时 planModel 为空串 → effectiveModel === opts?.model，逐字节不变。
-    const planModel = opts?.planModel?.trim() || PLAN_MODEL_NAME;
+    const planModel = resolvePlanModel(opts?.planModel); // ★ 命令层 > env 层（与 CLI /status 共用的单一事实源）
     const effectiveModel = opts?.planMode && planModel ? planModel : opts?.model;
     // ★ 始终经 getOrCreateSessionId：复用已持久化会话；新会话（含 createServer 生成的 uuid）据此"创建即落盘"
     //   身份记录。旧实现 `inbound.sessionId || ...` 因 createServer 总回填 sessionId 而恒 truthy 短路，

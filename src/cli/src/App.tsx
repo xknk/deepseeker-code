@@ -42,6 +42,7 @@ import { StatusStrip } from "./components/StatusStrip.tsx";
 import { TopPanel } from "./components/TopPanel.tsx";
 import { inspectUsage, inspectContext, inspectPermissions, inspectMcp, inspectHooks, inspectDebug } from "@/observability/inspect.ts";
 import { restoreLast } from "@/tool/undo/restore.ts";
+import { resolvePlanModel } from "@/serve/chatProcessing.ts";
 
 const CWD = process.cwd();
 
@@ -358,7 +359,9 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
                 state.pushInfo(S.helpText(modelDisplay, state.getThinkingLevel(), getLocale()));
                 return true;
             case "/status":
-                state.pushInfo(S.statusText(modelDisplay, state.getThinkingLevel(), state.getPlanMode(), getLocale(), CWD));
+                // ★ 计划期模型行（方案 A §2.6，与 VSCode cpStatus 对称）：生效值经 core resolvePlanModel
+                //   解析（命令层 > env 层，单一事实源）——两层都未设（空串）不显示该行，客户端不复刻回退。
+                state.pushInfo(S.statusText(modelDisplay, state.getThinkingLevel(), state.getPlanMode(), getLocale(), CWD, resolvePlanModel(state.getPlanModel()) || undefined));
                 return true;
             case "/usage":
                 state.pushInfo(await inspectUsage(state.sessionIdRef.current ?? "", getLocale()));

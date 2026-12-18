@@ -981,6 +981,8 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
     /** /plan 切换计划模式（影响下一次 submit 是否走两阶段）。 */
     const setPlanMode = useCallback((on: boolean) => { planModeRef.current = on; }, []);
     const getPlanMode = useCallback(() => planModeRef.current, []);
+    /** 计划期模型命令层当前值（/status 经 core resolvePlanModel 解析展示用；""=命令层未设）。 */
+    const getPlanModel = useCallback(() => planModelRef.current, []);
     /** /auto 切换自动权限模式（引擎层分类器：工作区内文件编辑自动放行，高危/异常转人工）。 */
     const setAutoMode = useCallback((on: boolean) => { autoModeRef.current = on; }, []);
     const getAutoMode = useCallback(() => autoModeRef.current, []);
@@ -1008,7 +1010,7 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
         // 动作
         submit, queueInput, abortCurrent, pushUser, pushInfo, pushEvent, runBangCommand,
         askApproval, resolveApproval, resolveQuestion, setPlan, resolvePlan,
-        toggleShowThinking, clearRows, setModelOverride, setPlanModelOverride, setPlanMode, getPlanMode, setAutoMode, getAutoMode,
+        toggleShowThinking, clearRows, setModelOverride, setPlanModelOverride, setPlanMode, getPlanMode, getPlanModel, setAutoMode, getAutoMode,
         setThinkingLevel, getThinkingLevel, setOutputStyle, getOutputStyle, getArchivedSummary,
         getLastRunCostYuan, getSessionCostYuan, setBudgetYuan, getBudgetYuan, getLastRunCacheHitRate, getLastContextUsage,
         openSessionPicker, resolveSession, loadSession, openForkPicker, resolveFork, newSession,

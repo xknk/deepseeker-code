@@ -107,4 +107,10 @@ describe("计划期模型覆盖（方案 A）· env 层（DEEP_SEEK_PLAN_MODEL �
         assert.equal(ev.model, "deepseek-plan-env-model", "model=env 层计划期模型");
         assert.equal(ev.sessionModel, "deepseek-session-x", "sessionModel=会话模型");
     });
+
+    it("resolvePlanModel helper（/status 与主链共用的单一事实源）· env 已设：env 兜底、命令层覆盖", async () => {
+        const { resolvePlanModel } = await import("@/serve/chatProcessing.ts");
+        assert.equal(resolvePlanModel(), "deepseek-plan-env-model", "命令层未设 → env 层兜底（/status 显示 env 值）");
+        assert.equal(resolvePlanModel("  deepseek-plan-a  "), "deepseek-plan-a", "命令层胜出并 trim");
+    });
 });

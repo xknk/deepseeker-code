@@ -144,4 +144,11 @@ describe("计划期模型覆盖（方案 A）· env 未设 · 命令层矩阵", 
         assert.ok(ev, "事件已发出");
         assert.equal(ev.sessionModel, MODEL_NAME, "sessionModel=MODEL_NAME（未 /model 覆盖时的 env 默认）");
     });
+
+    it("resolvePlanModel helper（/status 与主链共用的单一事实源）· env 未设：命令层 trim 生效、未设空串", async () => {
+        const { resolvePlanModel } = await import("@/serve/chatProcessing.ts");
+        assert.equal(resolvePlanModel("  deepseek-plan-a  "), "deepseek-plan-a", "命令层 trim 后生效");
+        assert.equal(resolvePlanModel(), "", "env 未设 → 空串（/status 不显示该行）");
+        assert.equal(resolvePlanModel(""), "", "空串同未设");
+    });
 });
