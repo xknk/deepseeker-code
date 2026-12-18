@@ -78,6 +78,7 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
                                 task: { type: "string", description: "子 agent 任务描述（parallel 须自包含；pipeline 只写本阶段职责）" },
                                 name: { type: "string", description: "声明式子 Agent 名（可选，套用其系统词/工具白名单/model）" },
                                 role: { type: "string", description: "角色补充（可选）" },
+                                model: { type: "string", description: "本步骤子 agent 的模型覆盖（可选）。优先级：本参数 > 声明式 agent 的 manifest.model > env DEEP_SEEK_SUBAGENT_MODEL > 继承父会话模型" },
                                 key: { type: "string", description: "结果标签（可选，默认取任务首句）" },
                             },
                             required: ["task"],
@@ -127,6 +128,7 @@ export const createWorkflowTools = (getGlobalTools: () => CustomTool[]): CustomT
                     task: String(s.task),
                     name: s.name ? String(s.name) : undefined,
                     role: s.role ? String(s.role) : undefined,
+                    model: s.model ? String(s.model) : undefined, // ★ 方案 B：步骤级模型覆盖透传 SubagentSpec（resolveSubagentModel 解析）
                     key: s.key ? String(s.key) : undefined,
                 }));
 

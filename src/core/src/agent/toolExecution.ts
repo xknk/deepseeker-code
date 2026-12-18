@@ -141,6 +141,9 @@ export type ToolCallContext = {
      *  审批拒绝/校验失败…），只有包装层能无遗漏拿到最终结果；aborted:true 的 outcome 也回传
      *  （ok:false 天然不武装，不必特判）。回调自身异常由消费侧 catch，不影响工具结果。 */
     onToolOutcome: ((name: string, args: any, ok: boolean) => void) | undefined;
+    /** ★ 父 run 实际生效模型（方案 B 继承修正，2026-12-18）：runAgent 注入 effectiveModel，
+     *  经 processToolCallInner 转成 toolCtx.model 供 spawn_agent/run_workflow 的子代理继承链消费。 */
+    model: string | undefined;
 };
 
 /**
@@ -785,8 +788,8 @@ const processToolCallInner = async (toolCall: any, ctx: ToolCallContext): Promis
     //   worktree 子 agent 下，审批网关 isProtectedWrite(path, toolCtx.cwd) 与工具实际操作的根会指向不同目录。
     //   统一到 getActiveWorkspaceRoot() 消除错位（ToolCallContext.cwd 字段仍保留，供 subagent/runAgent 透传）。
     const { sessionId, depth, signal, events, permissionMode, onUIEvent, requestApproval: hostRequestApproval, requestQuestion: hostRequestQuestion, ideAction,
-        keepRecentUnits, compactRatio, modelWindow, parentSystemPrompt, readTracker, reportCost, toolCostSink, onAuxUsage, budgetCheck } = ctx;
-    const toolCtx: ToolContext = { sessionId, cwd: getActiveWorkspaceRoot(), abortSignal: signal, depth, keepRecentUnits, compactRatio, modelWindow, parentSystemPrompt, events, onUIEvent, requestApproval: hostRequestApproval, requestQuestion: hostRequestQuestion, ideAction, emitProgress: (m: string) => onUIEvent?.({ type: 'tool.progress', toolsId: toolCall.id, toolName: state.calledName, message: m }), permissionMode, readTracker, reportCost, toolCostSink, onAuxUsage, budgetCheck };
+        keepRecentUnits, compactRatio, modelWindow, parentSystemPrompt, readTracker, reportCost, toolCostSink, onAuxUsage, budgetCheck, model } = ctx;
+    const toolCtx: ToolContext = { sessionId, cwd: getActiveWorkspaceRoot(), abortSignal: signal, depth, keepRecentUnits, compactRatio, modelWindow, parentSystemPrompt, events, onUIEvent, requestApproval: hostRequestApproval, requestQuestion: hostRequestQuestion, ideAction, emitProgress: (m: string) => onUIEvent?.({ type: 'tool.progress', toolsId: toolCall.id, toolName: state.calledName, message: m }), permissionMode, readTracker, reportCost, toolCostSink, onAuxUsage, budgetCheck, model };
     if (state.parseFailed) {
         // ★ 同上（畸形 arguments 原文里同样可能带 emoji：裸 slice 劈半即回灌孤立代理给模型）
         failResult(state, agentT().argsJsonParseFail(sliceHeadNoSplit(JSON.stringify(toolCall), 300)), 'syntax');

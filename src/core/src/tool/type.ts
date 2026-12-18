@@ -120,6 +120,11 @@ export interface ToolContext {
     ideAction?: RequestIdeActionFn;
     /** 权限模式透传（spawn_agent 子 agent 继承父级 auto mode）：auto=分类器智能放行；缺省 default。 */
     permissionMode?: PermissionMode;
+    /** ★ 父 run 实际生效模型（runAgent 构造 toolCtx 时注入 effectiveModel，方案 B 继承修正 2026-12-18）：
+     *  spawn_agent/run_workflow 未声明模型时缺省继承父模型——替代旧「回退 env 常量 MODEL_NAME」行为
+     *  （对标 CC「缺省继承父会话模型」），消除「强模型会话里匿名子代理悄悄降档到 env 默认」的可感知不一致。
+     *  优先级末层消费（resolveSubagentModel：调用参数 > manifest.model > env > 本值）。 */
+    model?: string;
     /** 允许工具在异步执行期间，实时向终端用户刷新进度文字（如 "正在下载依赖包 45%..."）。
      *  已注入默认实现：runAgent 构造 toolCtx 时将其转发为 tool.progress UIEvent 推前端（onUIEvent）。 */
     emitProgress?: (message: string) => void;

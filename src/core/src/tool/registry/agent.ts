@@ -39,6 +39,7 @@ export const createAgentTools = (getGlobalTools: () => CustomTool[]): CustomTool
                     task: { type: "string", description: "子 agent 的具体任务（如 '编写 Button 组件的单元测试'）；续跑时为新指令" },
                     name: { type: "string", description: "声明式子 Agent 名（须与【可用子 Agent 目录】一致）；缺省通用子 agent" },
                     role: { type: "string", description: "角色/专长补充（可选）；声明式 agent 自带 role 时作补充" },
+                    model: { type: "string", description: "本子 agent 的模型覆盖（可选，任意模型 id）。优先级：本参数 > 声明式 agent 的 manifest.model > env DEEP_SEEK_SUBAGENT_MODEL > 继承父会话模型；都不指定=继承父模型" },
                     resume_session_id: { type: "string", description: "续跑既有子 Agent：传此前返回的 agent_id（恢复其磁盘历史与记忆）。注意子 Agent 状态不随主会话 fork 回滚。缺省新建" },
                 },
                 required: ["task"],
@@ -48,13 +49,13 @@ export const createAgentTools = (getGlobalTools: () => CustomTool[]): CustomTool
             //   花钱（子代理 aux/主模型用量）且子代理可能执行写操作，与计划期「只读调研」相悖。
             planAllowed: false,
             isSync: false,
-            async *execute(args: { task: string; name?: string; role?: string; resume_session_id?: string }, ctx?: ToolContext) {
+            async *execute(args: { task: string; name?: string; role?: string; model?: string; resume_session_id?: string }, ctx?: ToolContext) {
                 if (!ctx) { yield toolFailure("[派生失败]：spawn_agent 缺少必须的智能体运行上下文。"); return; }
 
                 // ★ 前置阶段（校验 + 计算，首个 yield 之前）：深度 / manifest / 子系统词 / 工具收权 / 续跑校验。
                 //   校验失败当场同步返回（模型立即看到，无子代理在飞，不产生唤醒）。
                 const prep = await prepareSubagent(
-                    { task: args.task, name: args.name, role: args.role, resumeSessionId: args.resume_session_id },
+                    { task: args.task, name: args.name, role: args.role, model: args.model, resumeSessionId: args.resume_session_id },
                     ctx,
                     getGlobalTools,
                 );

@@ -13,6 +13,7 @@
  */
 import { runAgent } from "@/agent/runAgent.ts";
 import { agentT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
+import { SUBAGENT_MODEL_NAME } from "@/llm/providers/deepseek/client.ts";
 import { resolveModelWindow } from "@/config/index.ts";
 import { buildContextMessages } from "@/session/content.ts";
 import { appendMessage, readTranscriptLines } from "@/session/transcript.ts";
@@ -55,6 +56,34 @@ export const filterToolsForSubagent = (allTools: CustomTool[], manifest?: { tool
         t.function.subagentAllowed !== false && !SUBAGENT_DENYLIST.has(t.function.name));
 };
 
+/**
+ * 子代理模型解析（CC 多模型对齐方案 B+C，2026-12-18；纯函数，供单测）——对标 CC 优先级
+ * 「调用参数 > 定义 model > env > 继承父会话模型」：
+ *
+ * | 层 | 来源 | 说明 |
+ * |---|---|---|
+ * | 1 | spec.model（spawn_agent/run_workflow 调用参数） | 自由字符串，typo 由 API 400 在子 run 内浮现 |
+ * | 2 | manifest.model（.agent.md frontmatter） | 已有（loader 全链路落地） |
+ * | 3 | SUBAGENT_MODEL_NAME（env DEEP_SEEK_SUBAGENT_MODEL，方案 C） | 空串=未设不参与解析 |
+ * | 4 | ctx.model（父 run effectiveModel） | ★ 继承修正项：替代旧「undefined → runAgent 回退 env 常量 MODEL_NAME」 |
+ *
+ * 返回 undefined = 四层全未设（仅程序化直接调 runSubagent 且 ctx 无 model 时可能）——
+ * RunAgentOptions.model=undefined → runAgent 仍回退 MODEL_NAME，旧兜底行为保留。
+ * 命名与第一笔 resolvePlanModel 同范式（单一事实源纯函数）。
+ */
+export const resolveSubagentModel = (
+    callModel: string | undefined,
+    manifestModel: string | undefined,
+    parentModel: string | undefined,
+): string | undefined => {
+    const byCall = callModel?.trim();
+    if (byCall) return byCall;
+    const byManifest = manifestModel?.trim();
+    if (byManifest) return byManifest;
+    if (SUBAGENT_MODEL_NAME) return SUBAGENT_MODEL_NAME;
+    return parentModel?.trim() || undefined;
+};
+
 /** 单个子 agent 的派生规格（spawn_agent 与 run_workflow 的每个步骤均产出一个）。 */
 export interface SubagentSpec {
     /** 交给子 agent 的具体微观任务描述。 */
@@ -63,6 +92,12 @@ export interface SubagentSpec {
     name?: string;
     /** 角色/专长补充（可选，声明式 agent 自带 role 时作补充，不覆盖 manifest.body）。 */
     role?: string;
+    /**
+     * 调用级模型覆盖（CC 多模型对齐方案 B，2026-12-18，优先级第 1 层）：本子 agent 用指定模型跑。
+     * 任意模型 id 自由字符串（同 /model 哲学，不做白名单；typo 由 API 400 在子 run 内浮现）。
+     * 完整优先级见 resolveSubagentModel：本参数 > manifest.model > env > 继承父会话模型。
+     */
+    model?: string;
     /**
      * 续跑目标：此前 spawn_agent 返回的 agent_id。给出则复用该子会话的磁盘历史（完整上下文恢复，
      * 不随主会话 fork 回滚——fork 只分叉对话，子 Agent 进展以磁盘现状为准）；缺省新建。
@@ -151,6 +186,10 @@ export interface PreparedSubagent {
     subTaskPrompt: string;
     /** 收权后的子 agent 工具表。 */
     toolSchemas: CustomTool[];
+    /** ★ 解析后的子 agent 生效模型（方案 B，2026-12-18，resolveSubagentModel 四层优先级产物）：
+     *  undefined=四层全未设（RunAgentOptions.model=undefined → runAgent 仍回退 MODEL_NAME）。
+     *  runPreparedSubagent 三处消费点（vision 闸门 / modelWindow / RunAgentOptions.model）统一用它。 */
+    resolvedModel?: string;
     /** SubagentStart/Stop hook 上下文。 */
     startCtx: { sessionId: string; parentSessionId: string; task: string; depth: number; name?: string; cwd?: string };
     /** 任务摘要（完成汇报的括注，取 task 前 60 字符）。 */
@@ -251,11 +290,16 @@ export const prepareSubagent = async (
     const allTools = getGlobalTools();
     const toolSchemas = filterToolsForSubagent(allTools, manifest);
 
+    // ★ 模型解析（方案 B+C，2026-12-18）：调用参数 > manifest.model > env DEEP_SEEK_SUBAGENT_MODEL >
+    //   父模型继承（ctx.model，修正项——替代旧「undefined 回退 env 常量 MODEL_NAME」）。收敛于纯函数
+    //   resolveSubagentModel 单点，runPreparedSubagent 三处消费点（vision 闸门/窗口/RunAgentOptions）统一用 resolvedModel。
+    const resolvedModel = resolveSubagentModel(spec.model, manifest?.model, ctx.model);
+
     console.log(agentT().subSpawnConsole(resuming, ctx.depth + 1, MAX_AGENT_DEPTH, subSessionId, manifest?.name ?? "", task.slice(0, 50) + "..."));
 
     // ★ P1-8 SubagentStart/Stop hook 上下文（prepare 期组装——纯数据；dispatch 在 run 期）
     const startCtx = { sessionId: subSessionId, parentSessionId: ctx.sessionId, task, depth: ctx.depth + 1, name: manifest?.name, cwd: ctx.cwd };
-    return { ok: true, prepared: { subSessionId, resuming, manifest, subSystem, subTaskPrompt, toolSchemas, startCtx, taskBrief: task.slice(0, 60) } };
+    return { ok: true, prepared: { subSessionId, resuming, manifest, subSystem, subTaskPrompt, toolSchemas, resolvedModel, startCtx, taskBrief: task.slice(0, 60) } };
 };
 
 /**
@@ -267,7 +311,7 @@ export const prepareSubagent = async (
  *   finally 统一释放（正常/中止/崩溃均走此），与 prepare 校验的 check-then-act 窗口同原实现。
  */
 export const runPreparedSubagent = async (prepared: PreparedSubagent, ctx: ToolContext, opts?: { notifyDone?: boolean }): Promise<SubagentResult> => {
-    const { subSessionId, manifest, subTaskPrompt, subSystem, toolSchemas, startCtx } = prepared;
+    const { subSessionId, manifest, subTaskPrompt, subSystem, toolSchemas, resolvedModel, startCtx } = prepared;
     const manifestName = manifest?.name;
 
     activeSubagents.add(subSessionId); // 同 ID 并发护栏（新建 UUID 天然不撞，续跑同会话在此拦住）
@@ -277,7 +321,7 @@ export const runPreparedSubagent = async (prepared: PreparedSubagent, ctx: ToolC
     ctx.onUIEvent?.({ type: 'subagent.count', running: activeSubagents.size, phase: 'start', name: manifest?.name, depth: startCtx.depth });
     try {
         // 构建并初始化子智能体的独立消息队列
-        const subMessages = await buildContextMessages(subSessionId, { role: "user", content: subTaskPrompt }, subSystem, manifest?.model); // ★ manifest.model 同源传入，子 agent vision 闸门按其生效模型判定
+        const subMessages = await buildContextMessages(subSessionId, { role: "user", content: subTaskPrompt }, subSystem, resolvedModel); // ★ 生效模型同源传入（方案 B resolvedModel，含继承修正），子 agent vision 闸门按其判定
         await appendMessage({ sessionId: subSessionId, role: 'user', content: subTaskPrompt });
 
         let subResult = "";
@@ -288,9 +332,9 @@ export const runPreparedSubagent = async (prepared: PreparedSubagent, ctx: ToolC
             cwd: ctx.cwd, // ★ 透传父级工作目录，子 agent 的 hook/工具相对路径与父级一致
             toolSchemas,
             abortSignal: ctx.abortSignal,
-            // ★ P1-4：manifest.model 覆盖时窗口按该模型解析（MODEL_WINDOWS 表 / 全局回退）；
-            //   未覆盖（与父同模型）直接继承父窗口，行为不变。
-            modelWindow: manifest?.model ? resolveModelWindow(manifest.model) : ctx.modelWindow,
+            // ★ P1-4：生效模型（方案 B resolvedModel：调用参数 > manifest > env > 父模型继承）非 undefined 时
+            //   窗口按该模型解析（MODEL_WINDOWS 表 / 全局回退）；四层全未设（仅程序化直调可能）继承父窗口不变。
+            modelWindow: resolvedModel ? resolveModelWindow(resolvedModel) : ctx.modelWindow,
             depth: ctx.depth + 1,
             keepRecentUnits: ctx.keepRecentUnits,
             compactRatio: ctx.compactRatio,
@@ -301,7 +345,7 @@ export const runPreparedSubagent = async (prepared: PreparedSubagent, ctx: ToolC
             ideAction: ctx.ideAction, // ★ IDE 桥透传：ide_diagnostics 等 SAFE 只读动作子 agent 也可用（缺省 undefined → 工具自隐藏）
             permissionMode: ctx.permissionMode, // ★ P1-6 透传：子 agent 工作区文件编辑也走 auto 分类器
             noEarlyFinal: true, // ★ 子 agent final 是交付父级的汇报，EARLY_FINAL 误推一轮纯浪费；父可经续跑纠错
-            model: manifest?.model, // ★ per-agent 模型覆盖；undefined 时 model.ts 回退全局 MODEL_NAME
+            model: resolvedModel, // ★ per-agent 生效模型（方案 B：调用参数 > manifest > env > 父模型继承）；undefined 时 runAgent 仍回退全局 MODEL_NAME
             costSink: ctx.reportCost, // ★ 子 run 成本回灌父累计器（成本信任链第二环 E1）：父预算自动继承约束
             budgetCheck: ctx.budgetCheck, // ★ P1-5 预算熔断链式透传：子 runAgent 轮边界探测父预算，超支即收尾（不等烧完）
         };

@@ -1,5 +1,11 @@
 ## 1.0.88
 
+**子代理调用级 `model` 参数 + 继承修正 + `DEEP_SEEK_SUBAGENT_MODEL` 兜底 env（CC 多模型对齐方案 B+C）**：
+
+- **`spawn_agent` / `run_workflow` 步骤新增 `model` 可选参数**（任意模型 id 自由字符串，typo 由 API 400 在子 run 内浮现）。优先级：调用参数 > `.agent.md` frontmatter `model` > env `DEEP_SEEK_SUBAGENT_MODEL` > 继承父会话模型——解析收敛在 core 单点纯函数 `resolveSubagentModel`，嵌套子代理天然逐层传递。
+- **⚠️ 行为变更（继承修正）**：匿名子代理缺省模型从「env 常量 `MODEL_NAME`」改为「**继承父会话模型**」（对标 CC「缺省继承父会话模型」语义）。影响面：仅「/model 切换过且派匿名子代理」的场景发生变化，变化方向即用户预期（强模型会话里子代理不再悄悄降档）；`DEEP_SEEK_MODEL` 未设时二者同为 flash，无感。解析纯函数四层全未设时仍回退 `MODEL_NAME`，程序化直调行为不变。
+- 守门测试 +2 文件 12 例（四层优先级矩阵 + env 层 + 继承回归「父 v4-pro → 子收到 v4-pro」）。
+
 **计划期模型覆盖 `/plan-model`（对标 Claude Code opusplan，CC 多模型对齐方案 A）**：
 
 - **`/plan-model <id>` 直输 · `off` 清除 · 无参弹选择器**（复用模型选择器模态，首项「跟随会话模型」=清除覆盖）。仅 planMode=true 的 run 生效：计划轮跑指定模型、批准后实现轮自动回到 `/model` 管的会话模型，两端相互独立——配对自选（贵模型规划或省钱方向均可），无写死默认。优先级：命令 > env `DEEP_SEEK_PLAN_MODEL`（机器级兜底，改后重启生效）> 跟随会话模型；都未设时行为逐字节不变。CLI 存 prefs.json `planModel` 键、VSCode 存 workspaceState `deepseekerCode.planModel`，跨重启记住。

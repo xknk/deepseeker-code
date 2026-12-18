@@ -573,6 +573,9 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 planWriteRejections: (delta: number) => { planWriteRej += delta; nudges.notePlanWriteRejected(planWriteRej); },
                 // ★ P1-5 子任务预算熔断：runSubagent 经 toolCtx.budgetCheck 拿到探测闭包，子 runAgent 每轮边界自检
                 budgetCheck: inheritedBudgetCheck,
+                // ★ 父 run 实际生效模型（方案 B 继承修正，2026-12-18）：spawn_agent/run_workflow 未声明模型时
+                //   子代理缺省继承本值（resolveSubagentModel 优先级末层），不再悄悄回退 env 常量 MODEL_NAME。
+                model: effectiveModel,
                 // ★ A 批批级预算：主循环不设（undefined）；仅并行批 ≥2 时由调度层浅拷贝下发（R4/R5：
                 //   required 字段，构造处显式对齐，漏写即 tsc 打红）
                 batchBudgetChars: undefined,

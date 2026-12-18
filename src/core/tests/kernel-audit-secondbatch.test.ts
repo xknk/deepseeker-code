@@ -166,7 +166,9 @@ describe("内核审查报告第二批守门", () => {
             const tr = readRepo("src/agent/truncate.ts");
             assert.match(tr, /getCalibration\(opts\.sessionId, MODEL_NAME\)/);
             assert.match(tr, /modelWindow: resolveModelWindow\(MODEL_NAME\)/);
-            assert.match(readRepo("src/agent/subagent.ts"), /resolveModelWindow\(manifest\.model\)/);
+            // ★ CC 多模型对齐方案 B（2026-12-18）：子 agent 模型解析收敛为 resolveSubagentModel 四层
+            //   （调用参数 > manifest.model > env > 父模型继承），窗口消费点改用解析产物 resolvedModel。
+            assert.match(readRepo("src/agent/subagent.ts"), /modelWindow: resolvedModel \? resolveModelWindow\(resolvedModel\) : ctx\.modelWindow/);
         });
     });
 
