@@ -130,6 +130,13 @@ interface StringDict {
     approvalFullHint: string;
     /** /model 直输切换；/switch 选择器 */
     cmdSwitch: string;
+    /** /plan-model 计划期模型覆盖（CC 多模型对齐方案 A，2026-12-18） */
+    cmdPlanModel: string;
+    planModelFollowOption: string;
+    planModelPickerTitle: (current: string) => string;
+    planModelPickerPrompt: string;
+    planModelSet: (m: string) => string;
+    planModelCleared: string;
     modelUsage: (current: string) => string;
     modelPickerTitle: (current: string) => string;
     modelPickerPrompt: string;
@@ -225,7 +232,7 @@ const STRINGS: Record<Locale, StringDict> = {
         inboxQueued: "📮 已排队，将在回合边界送达模型（Esc 仍可中止）。",
         inboxClaimed: (n: number) => `📬 已送达模型（${n} 条补充输入）`,
         inboxCarryover: (n: number) => `📬 本轮结束时 ${n} 条补充输入未在回合边界送达，已写入会话历史，下轮对话自动带入。`,
-        cmdHint: "/help 帮助 · /plan 计划模式 · /auto 自动模式 · /model 切换模型 · /thinking 思考等级 · /lang 语言 · /sessions 历史 · /clear 清屏 · /exit 退出",
+        cmdHint: "/help 帮助 · /plan 计划模式 · /auto 自动模式 · /model 切换模型 · /plan-model 计划期模型 · /thinking 思考等级 · /lang 语言 · /sessions 历史 · /clear 清屏 · /exit 退出",
         statusStreaming: "生成中",
         statusIdle: "就绪",
         statusAborting: "中止中…",
@@ -256,6 +263,12 @@ const STRINGS: Record<Locale, StringDict> = {
         cmdAuto: "切换自动模式（文件编辑分类器自动放行，高危转人工）",
         cmdModel: "切换模型（直输）：/model <模型id>，无参查看当前模型",
         cmdSwitch: "弹出候选模型选择器（↑↓ 选择）",
+        cmdPlanModel: "计划期模型：/plan-model <模型id> 直输 · off 清除 · 无参弹选择器（仅计划模式 run 生效）",
+        planModelFollowOption: "跟随会话模型（清除覆盖）",
+        planModelPickerTitle: (current) => `🧠 选择计划期模型（当前：${current}）`,
+        planModelPickerPrompt: "↑↓ 选择 · Enter 切换 · Esc 取消（其它模型：/plan-model <模型id> 直输）",
+        planModelSet: (m) => `计划期模型已设置：${m}（仅计划模式 run 生效，重启后保持；实现期仍走 /model 会话模型，两者相互独立）`,
+        planModelCleared: "计划期模型已清除（回落 env DEEP_SEEK_PLAN_MODEL；未设则跟随会话模型）。",
         cmdThinking: "切换思考等级：/thinking <off|high|max>",
         cmdLang: "切换界面语言：/lang <zh|en>",
         cmdOutputStyle: "切换输出风格：/output-style <name|off>",
@@ -351,6 +364,7 @@ const STRINGS: Record<Locale, StringDict> = {
             "/plan  — 切换计划模式（只读调研 → 方案审批 → 实现）",
             `/model <模型id> — 切换模型（直输，当前 ${model}）`,
             "/switch — 弹出候选模型选择器",
+            "/plan-model <模型id> — 计划期模型覆盖（仅计划模式 run 生效；off 清除，无参弹选择器）",
             "/archive — 查看最近一次压缩的归档摘要",
             `/thinking [off|high|max] — 切换思考等级（当前 ${thinking}）`,
             `/lang [zh|en] — 切换界面语言（当前 ${locale}）`,
@@ -416,7 +430,7 @@ const STRINGS: Record<Locale, StringDict> = {
         inboxQueued: "📮 Queued—will reach the model at the next round boundary (Esc still aborts).",
         inboxClaimed: (n: number) => `📬 Delivered to the model (${n} supplemental input${n > 1 ? "s" : ""})`,
         inboxCarryover: (n: number) => `📬 ${n} supplemental input${n > 1 ? "s" : ""} not claimed at a round boundary before this run ended; saved to session history and carried into the next turn.`,
-        cmdHint: "/help help · /plan plan mode · /auto auto mode · /model switch model · /thinking thinking level · /lang language · /sessions history · /clear clear · /exit quit",
+        cmdHint: "/help help · /plan plan mode · /auto auto mode · /model switch model · /plan-model plan-stage model · /thinking thinking level · /lang language · /sessions history · /clear clear · /exit quit",
         statusStreaming: "streaming",
         statusIdle: "ready",
         statusAborting: "aborting…",
@@ -446,6 +460,12 @@ const STRINGS: Record<Locale, StringDict> = {
         cmdAuto: "Toggle auto mode (classifier auto-approves file edits, escalates risky)",
         cmdModel: "Switch model (direct): /model <model-id>; no arg shows current",
         cmdSwitch: "Open the model picker (↑↓ to pick)",
+        cmdPlanModel: "Plan-stage model: /plan-model <model-id> · off clears · no arg opens the picker (plan-mode runs only)",
+        planModelFollowOption: "Follow session model (clear override)",
+        planModelPickerTitle: (current) => `🧠 Pick a plan-stage model (current: ${current})`,
+        planModelPickerPrompt: "↑↓ pick · Enter switch · Esc cancel (any other model: /plan-model <model-id>)",
+        planModelSet: (m) => `Plan-stage model set: ${m} (plan-mode runs only, persists across restarts; implementation still uses the /model session model — independent of each other)`,
+        planModelCleared: "Plan-stage model cleared (falls back to env DEEP_SEEK_PLAN_MODEL; if unset, follows the session model).",
         cmdThinking: "Switch thinking level: /thinking <off|high|max>",
         cmdLang: "Switch interface language: /lang <zh|en>",
         cmdOutputStyle: "Switch output style: /output-style <name|off>",
@@ -541,6 +561,7 @@ const STRINGS: Record<Locale, StringDict> = {
             "/plan  — Toggle plan mode (read-only research → review → implement)",
             `/model <model-id> — Switch model (direct input; current ${model})`,
             "/switch — Open the model picker",
+            "/plan-model <model-id> — Plan-stage model override (plan-mode runs only; off clears, no arg opens the picker)",
             "/archive — Show the latest compaction summary",
             `/thinking [off|high|max] — Switch thinking level (current ${thinking})`,
             `/lang [zh|en] — Switch interface language (current ${locale})`,
@@ -583,4 +604,4 @@ export const S: StringDict = new Proxy({} as StringDict, {
 /** 本地斜杠命令名（name 是命令键不翻译；描述在渲染时用 S.cmdXxx 现取）。 */
 // ★ I-3 第四批：rewind/diff 注册在 usage 之后（undo 族紧邻观测命令；第三方守门按「fork,undo,usage」
 //   前缀断言，插入点选其后不破既有闸门）。
-export const LOCAL_COMMAND_NAMES = ["help", "status", "plan", "auto", "model", "switch", "thinking", "lang", "output-style", "new", "sessions", "fork", "undo", "usage", "rewind", "diff", "budget", "context", "permissions", "mcp", "hooks", "trust", "debug", "clear", "exit"] as const;
+export const LOCAL_COMMAND_NAMES = ["help", "status", "plan", "auto", "model", "switch", "plan-model", "thinking", "lang", "output-style", "new", "sessions", "fork", "undo", "usage", "rewind", "diff", "budget", "context", "permissions", "mcp", "hooks", "trust", "debug", "clear", "exit"] as const;

@@ -45,6 +45,21 @@ syncToolbar();
 addInfo(S.cpModelView(state.model));
 }
 return true;
+case "plan-model":
+// ★ 计划期模型覆盖（方案 A）：<id> 直输 · off/清除 · 无参弹选择器（host 回环带最新候选）。
+//   仅 planMode=true 的 run 生效（core 双层解析：命令层 > env > 跟随会话模型），与 /model 相互独立。
+if (arg && arg.toLowerCase() !== "off") {
+state.planModel = arg;
+vscode.postMessage({ type: "setPlanModel", model: arg });
+addInfo(S.cpPlanModelSet(arg));
+} else if (arg) {
+state.planModel = "";
+vscode.postMessage({ type: "setPlanModel", model: "" });
+addInfo(S.cpPlanModelCleared);
+} else {
+vscode.postMessage({ type: "pickPlanModel" });
+}
+return true;
 case "switch":
 // ★ 一律走 host 回环（pickModel → openModelPicker 带最新候选）：设置项 deepseekerCode.models
 //   改动即时生效。此前快照命中时本地直开，但 state.models 只在 state 消息时刷新——
@@ -251,6 +266,7 @@ const SLASH = [
 { cmd: "/plan", hintKey: "slPlan", arg: false },
 { cmd: "/auto", hintKey: "slAuto", arg: false },
 { cmd: "/model", hintKey: "slModel", arg: true },
+{ cmd: "/plan-model", hintKey: "slPlanModel", arg: true },
 { cmd: "/switch", hintKey: "slSwitch", arg: false },
 { cmd: "/thinking", hintKey: "slThinking", arg: true },
 { cmd: "/lang", hintKey: "slLang", arg: true },

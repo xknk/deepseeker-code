@@ -81,6 +81,15 @@ export const MODEL_NAME = process.env.DEEP_SEEK_MODEL || "deepseek-flash";
  */
 export const AUX_MODEL_NAME = process.env.DEEP_SEEK_AUX_MODEL || "deepseek-flash";
 /**
+ * 计划期模型（CC 多模型对齐方案 A，2026-12-18）：planMode=true 的 run 用它覆盖会话模型
+ * （对标 CC opusplan：计划期跑更强/更便宜的模型，实现期仍走 /model 管的会话模型）。
+ * 设 DEEP_SEEK_PLAN_MODEL 覆盖；**空串=未设（不参与解析，planMode 跟随会话模型，行为逐字节不变）**
+ * ——有意与 AUX_MODEL_NAME 的 "deepseek-flash" 缺省不同：aux 未设也该有便宜兜底，而 plan 覆盖是
+ * 「可选特性」，缺省必须等于关闭。命令层 /plan-model（CLI prefs / VSCode workspaceState）优先于本层。
+ * 命名注意：与历史上的 DEEP_SEEK_PLAN_ENFORCEMENT（dsh 计划执行门禁开关）同前缀不同名，无冲突。
+ */
+export const PLAN_MODEL_NAME = process.env.DEEP_SEEK_PLAN_MODEL || "";
+/**
  * DeepSeek V4 reasoning_effort 合法档位（low/medium 已废弃，兼容映射为 high）。
  * 用 clamp 校验环境变量，避免「原值 truthy → 未经校验 → 被强转成合法类型」的失真
  * （如 DEEP_SEEK_REASONING_EFFORT=low 会被原样当成合法值发给 API）。非法/未设一律回落 "high"。

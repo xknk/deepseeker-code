@@ -28,6 +28,8 @@ model: "",
 models: [], // 模型候选清单（host 经 state 快照下发；/switch 面板内选择器渲染用）
 modelPicker: false, // 面板内模型选择器开关（↑↓/Enter/Esc，交互与提问条一致）
 modelPickerSel: 0,
+planModel: "", // 计划期模型覆盖（/plan-model，host 经 state 快照下发；""=未设=跟随会话模型）
+planPickerItems: [], // /plan-model 选择器候选（首项=本地化「跟随会话模型」标签 + state.models，打开时组装）
 pendingApproval: null,
 approvalSel: 0,
 pendingQuestion: null,

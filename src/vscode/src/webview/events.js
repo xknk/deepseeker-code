@@ -16,7 +16,7 @@ import {
   finishReplay,
 } from "./rows.js";
 import { syncToolbar, syncContextRing, flashCompactRing } from "./toolbar.js";
-import { renderApproval, renderQuestion, renderPlan, openModelPicker } from "./modals.js";
+import { renderApproval, renderQuestion, renderPlan, openModelPicker, openPlanModelPicker } from "./modals.js";
 import { renderSessionsPanel, patchSessionCounts, openSessionsPanel, renderForkPanel, renderCheckpointsPanel } from "./panels.js";
 import { updateSlashMenu, updateAtMenu } from "./composer.js";
 
@@ -369,6 +369,8 @@ function onMessage(msg) {
       }
       // ★ 模型快照（扩展端 host 为准）：修掉 webview 初始为空、/model 提示恒显硬编码默认值的问题
       state.model = String(msg.state?.model ?? state.model);
+      // ★ 计划期模型覆盖快照（方案 A）：裸覆盖值（""=未设），选择器「当前」定位与清除态判定用
+      if (typeof msg.state?.planModel === "string") state.planModel = msg.state.planModel;
       // ★ 候选清单随快照下发：/switch 面板内选择器无需往返即可渲染
       if (Array.isArray(msg.state?.models)) state.models = msg.state.models.map(String);
       state.projectRoot = String(msg.state?.projectRoot ?? "");
@@ -420,6 +422,11 @@ function onMessage(msg) {
       // 命令面板「切换模型」入口：host 已 reveal 面板，这里渲染面板内选择器（与 /switch 同一路）
       if (Array.isArray(msg.models)) state.models = msg.models.map(String);
       openModelPicker();
+      break;
+    case "openPlanModelPicker":
+      // /plan-model 无参回环：host 已带最新候选（webview 补首项「跟随会话模型」本地化标签后渲染）
+      if (Array.isArray(msg.models)) state.models = msg.models.map(String);
+      openPlanModelPicker();
       break;
     case "forkAnchors":
       state.forkAnchors = Array.isArray(msg.anchors) ? msg.anchors : [];
