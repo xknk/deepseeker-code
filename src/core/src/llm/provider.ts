@@ -56,6 +56,15 @@ export interface LLMProvider {
     /** 模型族标签（注入 system prompt 身份段），如 "DeepSeek"——拼成「基于 X 大模型」「由 X 模型驱动」。 */
     readonly modelLabel: string;
 
+    /** 厂商默认主模型（会话模型缺省兜底）：opts.model / /model 覆盖未设时生效。
+     *  智谱接入方案 §3.1（2026-12-18）。回放模式必须填非空（MODEL_NAME 缺省 deepseek-flash）——
+     *  回放路径下 trace / usageLog / 校准 / vision 键位须与既有产物逐字节一致。 */
+    readonly fallbackModel: string;
+    /** 辅助模型 id：summarize / classifyRisk 实际使用的模型——runLedger 辅助计价用（第二笔接线）。 */
+    readonly auxModel: string;
+    /** /switch 候选清单（当前 provider 在售档）；回放模式为空数组（选择器无候选可接受）。 */
+    readonly selectableModels: string[];
+
     /** 流式对话：yield 标准化 ProviderStreamChunk。调用方（streamInference）消费。
      *  厂商 idle stall 超时、思考模式参数（thinking/reasoning_effort）映射均在实现内。 */
     streamChat: (messages: Msg[], tools: toolMsg[] | undefined, opts: ProviderStreamOpts) => AsyncGenerator<ProviderStreamChunk>;

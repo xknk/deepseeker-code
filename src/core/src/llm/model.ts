@@ -6,8 +6,10 @@
  * @Description: LLM 门面层（薄）—— 单一职责：暴露 activeProvider + 向后兼容 re-export。
  *
  *  厂商实现（流式对话 streamChat / 摘要 summarize / 风险分类 classifyRisk / 错误分类 / assistant 消息构造
- *  buildAssistantMessage）已全部迁入 llm/providers/deepseek/，通用 agent 层只依赖 activeProvider 中性接口
+ *  buildAssistantMessage）已全部迁入 llm/providers/<厂商>/，通用 agent 层只依赖 activeProvider 中性接口
  *  （见 llm/provider.ts）。本文件仅保留 re-export，使 truncate.ts / autoPermission.ts / tests 等既有导入零改动。
+ *  ★ 智谱接入（方案 §3.4，2026-12-18）：resolveInitialProvider 显式白名单 deepseek / replay / zhipu，
+ *    非法值启动期 fail-fast（宁启动失败，不静默走错厂商）。
  *
  *  ★ Provider 选择（第二梯队 #4 ReplayProvider，2026-08-18）：
  *    - env `DEEP_SEEK_PROVIDER=replay` + `DEEP_SEEK_REPLAY_SCRIPT=<script.json>` → 启动期换装回放
@@ -22,25 +24,33 @@
 import { readFileSync } from "fs";
 import { LLMProvider } from "./provider.ts";
 import { deepseekProvider } from "./providers/deepseek/index.ts";
+import { zhipuProvider } from "./providers/zhipu/index.ts";
 import { createReplayProvider, ReplayScript } from "./providers/replay/index.ts";
 
 /**
- * 启动期按 env 解析初始 provider（缺省 DeepSeek）。
+ * 启动期按 env 解析初始 provider（缺省 DeepSeek；智谱接入方案 §3.4，2026-12-18）。
+ * ★ 显式白名单 deepseek / replay / zhipu，非法值 fail-fast（对齐 replay 的哲学：宁启动失败，
+ *   不静默走错厂商）——此前 `!== "replay"` 一律 DeepSeek 是隐式宽容，接入第二家后必须收紧。
  * replay 路径：读 DEEP_SEEK_REPLAY_SCRIPT 指向的剧本 JSON（裸 turns 数组或 { turns, riskVerdict?, summarizeText? }）。
  */
 const resolveInitialProvider = (): LLMProvider => {
-    if (process.env.DEEP_SEEK_PROVIDER !== "replay") return deepseekProvider;
-    const scriptPath = process.env.DEEP_SEEK_REPLAY_SCRIPT;
-    if (!scriptPath) {
-        throw new Error("DEEP_SEEK_PROVIDER=replay 需同时设置 DEEP_SEEK_REPLAY_SCRIPT=<script.json>（回放剧本路径）");
+    const p = (process.env.DEEP_SEEK_PROVIDER || "").trim() || "deepseek";
+    if (p === "zhipu") return zhipuProvider;
+    if (p === "replay") {
+        const scriptPath = process.env.DEEP_SEEK_REPLAY_SCRIPT;
+        if (!scriptPath) {
+            throw new Error("DEEP_SEEK_PROVIDER=replay 需同时设置 DEEP_SEEK_REPLAY_SCRIPT=<script.json>（回放剧本路径）");
+        }
+        let raw: any;
+        try {
+            raw = JSON.parse(readFileSync(scriptPath, "utf-8"));
+        } catch (e: any) {
+            throw new Error(`回放剧本加载失败（${scriptPath}）: ${e?.message ?? e}`);
+        }
+        return createReplayProvider((Array.isArray(raw) ? { turns: raw } : raw) as ReplayScript);
     }
-    let raw: any;
-    try {
-        raw = JSON.parse(readFileSync(scriptPath, "utf-8"));
-    } catch (e: any) {
-        throw new Error(`回放剧本加载失败（${scriptPath}）: ${e?.message ?? e}`);
-    }
-    return createReplayProvider((Array.isArray(raw) ? { turns: raw } : raw) as ReplayScript);
+    if (p === "deepseek") return deepseekProvider;
+    throw new Error(`未知 DEEP_SEEK_PROVIDER=${p}（合法值：deepseek / replay / zhipu）`);
 };
 
 /**

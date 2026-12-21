@@ -1,0 +1,37 @@
+/**
+ * @file tests/provider-parse.test.ts
+ * @description resolveInitialProvider 启动期解析守门（智谱接入方案 §3.4，2026-12-18）——非法值 fail-fast。
+ *
+ *  ★ 本文件独立进程（node --test 文件隔离）：DEEP_SEEK_PROVIDER 在 model.ts 模块加载期读取，
+ *    非法值场景必须与合法值场景分文件（模块缓存 + 进程 env 固化）。单独进程设非法值后 import
+ *    model.ts，断言加载期抛出（fail-fast：宁启动失败，不静默走错厂商——对齐 replay 哲学）。
+ *    此前 `!== "replay"` 一律 DeepSeek 的隐式宽容行为已随白名单收紧而移除（行为变更，方案 §3.4 有意为之，
+ *    已核对现有测试均为 delete process.env.DEEP_SEEK_PROVIDER，无冲突）。
+ */
+import { describe, it, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+const SANDBOX = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-provider-parse-"));
+process.env.DEEPSEEKER_CODE_DATA_DIR = SANDBOX;
+process.env.DEEP_SEEK_API_KEY ??= "test-key";
+process.env.DEEP_SEEK_API_URL = "http://127.0.0.1:9";
+process.env.DEEP_SEEK_PROVIDER = "bogus-vendor";
+
+after(() => {
+    delete process.env.DEEPSEEKER_CODE_DATA_DIR;
+    delete process.env.DEEP_SEEK_PROVIDER;
+    delete process.env.DEEP_SEEK_API_URL;
+    delete process.env.DEEP_SEEK_API_KEY;
+});
+
+describe("resolveInitialProvider 启动期白名单", () => {
+    it("非法 DEEP_SEEK_PROVIDER 值 → 模块加载期 fail-fast（含合法值清单文案）", async () => {
+        await assert.rejects(
+            () => import("@/llm/model.ts"),
+            (e: any) => /未知 DEEP_SEEK_PROVIDER=bogus-vendor（合法值：deepseek \/ replay \/ zhipu）/.test(String(e?.message ?? e)),
+        );
+    });
+});
