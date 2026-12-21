@@ -1,5 +1,7 @@
 ## 1.0.89
 
+**智谱 GLM provider 接入（方案两笔 + 收口，2026-12-18 立项 12-21 落地）**：`DEEP_SEEK_PROVIDER=zhipu` + `ZHIPU_API_KEY` 切换智谱后端（模型 `ZHIPU_MODEL` 默认 glm-5.4 / 辅助 `ZHIPU_AUX_MODEL` 默认 glm-5.3-flash）；**端点分轨**——GLM Coding Plan 套餐 key 必须设 `ZHIPU_API_URL=https://open.bigmodel.cn/api/coding/paas/v4`（套餐 key 打标准端点恒 429/1113）。shared 抽取（http/errors 工厂参数化）+ zhipu 三件套（client/stream/index）+ Proxy 惰性 activeProvider（修 TDZ）+ 启动白名单 fail-fast；泄漏五条收口、glm 计价/窗口（1M→250K 甜点口径）+ 候选源接线；飞书直答/gatekeeper provider 化收口。VSCode 设置项在 zhipu 下不生效（走 env，§9 待拍板 3 定案）。守门 zhipu-provider/integration/prices-env 三件全绿。
+
 **压缩丢任务→只读空转治理（任务锚 ⟦DSC:TASK⟧ + 只读空转熔断，2026-12-21 当日两次事故的根治）**：压缩按对话单元滚动归档与工具结果同优先级，用户指令几轮后即出局（实测压缩后窗口仅剩 14 条消息、全新会话 5 分钟即发生）；摘要检查点是 800 字模型重写区，把「先记录、以后再改」改写成「修复+已修」——模型每轮重新考古「我该干什么」，读满窗口再压缩、任务再丢，两次实锤 152/167 轮零正文（~33M prompt token），周期自评轻推 11 次无一奏效。
 
 - **任务锚 ⟦DSC:TASK⟧（truncate.ts）**：最近 2 条实质用户指令原文（剔除「继续/好的」类续跑词与系统注入消息）由代码逐字保进摘要槽槽首——压缩不改写、随槽进摘要请求（「目标/下一步」须与它一致）、无新指令沿用旧锚；base64 绝不进锚（text 视图），原文中的槽标记字符同长替换防冒充，超长防劈代理对截断。只在压缩时刷新（槽本就重写，前缀缓存零额外击穿）；与实体索引/约束保护位同为代码侧回写位，无锚无新指令时槽逐字节不变（旧会话零增量）。
