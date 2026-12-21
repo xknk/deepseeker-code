@@ -22,7 +22,7 @@ DeepSeeker-Code 在你的终端里跑一个自主 agent：流式逐字输出、�
 ## 前置要求
 
 - **Node.js ≥ 20**（esbuild target node20）
-- **DeepSeek API Key**：通过 `~/.deepseeker-code/config.json` 的 `apiKey` 字段**或**环境变量 `DEEP_SEEK_API_KEY` 提供（**无交互式输入、无 `--model` 参数**）；两者都缺会直接退出并提示。
+- **DeepSeek API Key**：通过 `~/.deepseeker-code/config.json` 的 `apiKey` 字段**或**环境变量 `DEEP_SEEK_API_KEY` 提供（**无交互式输入、无 `--model` 参数**）；两者都缺会直接退出并提示。切智谱（`DEEP_SEEK_PROVIDER=zhipu`）时改认环境变量 `ZHIPU_API_KEY`（config.json 不参与，见「环境变量」）。
 - **真实终端（TTY）**：UI 基于 React Ink，依赖 TTY；不要在 `npm run` / 管道 / 非交互 shell 里跑。
 
 ---
@@ -130,6 +130,7 @@ DeepSeeker-Code 支持三种配置来源，优先级 **环境变量 > config.jso
 > - **VSCode 插件不读 config.json**——在设置界面（`deepseekerCode.*`）配置，字段语义与上表一致。
 > - 文件缺失或字段留空都安全（回退环境变量/默认）；JSON 解析失败会打 stderr 警告并忽略整个文件，不阻断启动。
 > - `DEEPSEEKER_CODE_DATA_DIR` 仍只能用环境变量设（它决定 config.json 的位置，鸡生蛋）。
+> - 智谱 provider（`DEEP_SEEK_PROVIDER=zhipu`）不走 config.json：key/模型/基址只能设 `ZHIPU_*` 环境变量。
 > - config.json 明文存放 `apiKey`（与环境变量同等明文），建议加文件权限（`chmod 600`）。
 
 ### 环境变量
@@ -149,6 +150,18 @@ DeepSeeker-Code 支持三种配置来源，优先级 **环境变量 > config.jso
 | `DEEP_SEEK_STREAM_IDLE_TIMEOUT_MS` | 流式 idle 超时（ms） | `120000` |
 | `DEEP_SEEK_VISION` | 视觉多模态逃生门：贴图默认乐观直发（端点报不支持时自动降级为文本并按模型记住）；`=1`/`true` 强开、`=0`/`false` 强关 | 自动 |
 | `DEEP_SEEK_IMAGE_TOKENS` | 单张图片折算 token 数（下限 100） | `1500` |
+
+#### 模型 / API（`ZHIPU_*` — 指向智谱厂商，需 `DEEP_SEEK_PROVIDER=zhipu`）
+
+| 变量 | 作用 | 默认 |
+| --- | --- | --- |
+| `DEEP_SEEK_PROVIDER` | LLM 后端：`deepseek` / `zhipu`（启动期定后端，运行期不可切；非法值启动即报错退出） | `deepseek` |
+| `ZHIPU_API_KEY` | 智谱开放平台 API Key（`DEEP_SEEK_PROVIDER=zhipu` 时**必填**） | — |
+| `ZHIPU_API_URL` | API 基址。**端点分轨**：标准按量 key 留空用默认；GLM Coding Plan 套餐 key 必须设 `https://open.bigmodel.cn/api/coding/paas/v4`（套餐 key 打标准端点付费模型恒 429/1113「余额不足」） | `https://open.bigmodel.cn/api/paas/v4` |
+| `ZHIPU_MODEL` | 主模型 | `glm-5.4` |
+| `ZHIPU_AUX_MODEL` | 辅助模型（摘要 / 风险分类） | `glm-5.3-flash` |
+
+> `DEEP_SEEK_PROVIDER=zhipu` 时模型/凭据/基址只能走上面这批环境变量：`config.json` 的 `apiKey`/`apiUrl`/`model` 字段以及 `DEEP_SEEK_MODEL`/`DEEP_SEEK_AUX_MODEL`/`DEEP_SEEK_API_URL` 均不生效（`DEEP_SEEK_THINKING`/`DEEP_SEEK_REASONING_EFFORT`/`DEEP_SEEK_STREAM_IDLE_TIMEOUT_MS` 等运行时开关两家共用）。
 
 #### 产品行为
 

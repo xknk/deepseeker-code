@@ -25,6 +25,7 @@ import { isReadOnlyCommand, isInterpreterRepoScript } from "@/tool/autoPermissio
 import { readUsageRecords } from "@/observability/usageLog.ts";
 import { generateBatchId } from "../ticket.ts";
 import { reportSummary } from "./notify.ts";
+import { activeProvider } from "@/llm/model.ts";
 import type { SyncLocale } from "../sync/config.ts";
 
 // ============ 路由分类：规则层先行，flash 兜底 ============
@@ -120,8 +121,11 @@ export interface DirectAnswerResult {
     error?: string;
 }
 
-/** 直答模型档：flash（成本定位 ¥0.001~0.003/次；env 可换档）。 */
-const DA_MODEL = process.env.DEEP_SEEK_DA_MODEL || "deepseek-flash";
+/** 直答模型档：flash（成本定位 ¥0.001~0.003/次；env 可换档）。
+ *  ★ 智谱接入（2026-12-21）：未设 DEEP_SEEK_DA_MODEL 时按 provider 给默认——deepseek 保持
+ *    "deepseek-flash" 不变，zhipu 用辅助模型（ZHIPU_AUX_MODEL，glm-5.3-flash 轻量档）——
+ *    此前硬编码 deepseek 模型 id 在 zhipu 模式会 400/1211。惰性求值：不触发模块加载期 provider 解析。 */
+const daModel = (): string => process.env.DEEP_SEEK_DA_MODEL || (activeProvider.id === "zhipu" ? activeProvider.auxModel : "deepseek-flash");
 /** 直答预算硬帽（元）：预算信任链 E2 在 120% 处轮边界截断，失控也烧不穿。 */
 const DA_BUDGET_YUAN = 0.02;
 /** 直答超时：问答 60 秒验收腿的内部硬上限（含工具往返），超时即中止报失败，绝不挂长。 */
@@ -223,7 +227,7 @@ ${args.question}`;
                     requestUpgrade(`${meta.toolName} 超出问答只读边界（${String(detail).slice(0, 80)}）`);
                     return "deny";
                 },
-                model: DA_MODEL,
+                model: daModel(),
                 budgetYuan: DA_BUDGET_YUAN,
                 toolSchemas: daTools,
             },

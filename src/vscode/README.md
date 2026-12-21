@@ -91,6 +91,8 @@ code --install-extension deepseeker-code-<version>.vsix
 | `deepseekerCode.locale` | 界面/回复语言：`zh` / `en`，留空表示首次询问。 |
 
 > 优先级：**设置项 > 环境变量 > 内置默认**。留空(0/未选)的设置项不覆盖环境变量。VSCode 插件**不读取** CLI 的 `~/.deepseeker-code/config.json`——所有配置都在设置界面完成（如需跨 CLI/VSCode 共享某项，用环境变量）。
+>
+> 智谱 provider（`DEEP_SEEK_PROVIDER=zhipu`）：`apiKey`/`model`/`auxModel`/`apiUrl` 四个设置项**不生效**（改认 `ZHIPU_*` 环境变量，见下）；`thinking`/`reasoningEffort`/`streamIdleTimeoutMs` 仍生效（经共享 `DEEP_SEEK_*` 环境变量下发）。
 
 ### 环境变量
 
@@ -111,6 +113,18 @@ code --install-extension deepseeker-code-<version>.vsix
 | `DEEP_SEEK_STREAM_IDLE_TIMEOUT_MS` | 流式 idle 超时（ms） | `120000` |
 | `DEEP_SEEK_VISION` | 视觉多模态逃生门：贴图默认乐观直发（端点报不支持时自动降级为文本并按模型记住）；`=1`/`true` 强开、`=0`/`false` 强关 | 自动 |
 | `DEEP_SEEK_IMAGE_TOKENS` | 单张图片折算 token 数（下限 100） | `1500` |
+
+#### 模型 / API（`ZHIPU_*` — 指向智谱厂商，需 `DEEP_SEEK_PROVIDER=zhipu`）
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `DEEP_SEEK_PROVIDER` | LLM 后端：`deepseek` / `zhipu`（启动期定后端，运行期不可切；非法值启动即报错） | `deepseek` |
+| `ZHIPU_API_KEY` | 智谱开放平台 API Key（`DEEP_SEEK_PROVIDER=zhipu` 时**必填**，与 `deepseekerCode.apiKey` 无关） | — |
+| `ZHIPU_API_URL` | API 基址。**端点分轨**：标准按量 key 留空用默认；GLM Coding Plan 套餐 key 必须设 `https://open.bigmodel.cn/api/coding/paas/v4`（套餐 key 打标准端点付费模型恒 429/1113「余额不足」） | `https://open.bigmodel.cn/api/paas/v4` |
+| `ZHIPU_MODEL` | 主模型 | `glm-5.4` |
+| `ZHIPU_AUX_MODEL` | 辅助模型（摘要 / 风险分类） | `glm-5.3-flash` |
+
+> `DEEP_SEEK_PROVIDER=zhipu` 时设置项的 `deepseekerCode.apiKey`/`model`/`auxModel`/`apiUrl` 不生效，只能经上面这批环境变量配置（`thinking`/`reasoningEffort`/`streamIdleTimeoutMs` 设置项仍生效）。
 
 #### 产品行为（`DEEPSEEKER_CODE_*` / `DEEP_SEEK_*`）
 
