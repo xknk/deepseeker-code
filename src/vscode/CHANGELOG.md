@@ -1,3 +1,12 @@
+## 1.0.89
+
+**web_search 搜索后端 `searchProvider` 配置面（VSCode 设置项 + CLI config.json）**：
+
+- **新设置项 `deepseekerCode.searchProvider`**（下拉：deepseek / tavily / bing / ddg）：联网搜索后端强制指定。**留空=自动**（有 DEEP_SEEK_API_KEY 走 DeepSeek 自家搜索，其次 Tavily，再否则 Bing）；**设置后覆盖 `SEARCH_PROVIDER` 环境变量**（设置项 > env，与兄弟字段同优先级）。第三方 OpenAI 兼容端点场景下搜索走向不再被 env 绑死。
+- **CLI config.json 新增 `searchProvider` 字段**（env 优先，与 apiKey/apiUrl 等同口径）——`~/.deepseeker-code/config.json` 一处即可配齐连接与搜索后端。
+- core 零改动：`pickSearchProvider` 消费端仍直读 env，注入发生在 core 加载前（VSCode 激活期 setEnvIfSet / CLI preload-config），时序天然正确；`SEARCH_PROVIDER` env 作为逃生通道保持有效。
+- 守门：`applyConfigToEnv` 测试扩展（searchProvider 映射断言，8/8 绿）；双端 README 设置/配置表补行 + env 表旧口径修正（值清单补 `deepseek`）。
+
 ## 1.0.88
 
 **子代理调用级 `model` 参数 + 继承修正 + `DEEP_SEEK_SUBAGENT_MODEL` 兜底 env（CC 多模型对齐方案 B+C）**：
