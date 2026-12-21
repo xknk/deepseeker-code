@@ -151,7 +151,7 @@ describe("zhipu streamChat chunk 标准化映射", () => {
             const toolChunks = chunks.filter((c) => c.kind === "tool_call_delta");
             assert.equal(toolChunks.length, 1, "整块=单分片（index 累积映射天然兼容）");
             assert.deepEqual(toolChunks[0], { kind: "tool_call_delta", index: 0, id: "call_2", type: "function", nameDelta: "calc", argumentsDelta: '{"expr":"2+2"}' });
-            assert.deepEqual(chunks.at(-1), { kind: "usage", usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, cached_tokens: 0 } });
+            assert.deepEqual(chunks[chunks.length - 1], { kind: "usage", usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, cached_tokens: 0 } });
         } finally {
             sseBody = null;
         }

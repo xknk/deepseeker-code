@@ -97,7 +97,7 @@ const detectEndpoint = async (): Promise<string> => {
 };
 
 /** 流式：手工解 SSE data 帧，返回全部帧原文（探针要看的是分片形状，不是 SDK 拼好的结果）。带限流退避重试。 */
-const streamOnce = async (body: Record<string, unknown>): Promise<{ status: number; frames: string[]; text: string }> => {
+const streamOnce = async (body: Record<string, unknown>): Promise<HttpResult & { frames: string[] }> => {
     const res = await fetch(`${BASE_URL}/chat/completions`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
@@ -105,7 +105,8 @@ const streamOnce = async (body: Record<string, unknown>): Promise<{ status: numb
         signal: AbortSignal.timeout(180_000),
     });
     if (!res.ok || !res.body) {
-        return { status: res.status, frames: [], text: await res.text() };
+        const text = await res.text();
+        return { status: res.status, json: parseBody(text), frames: [], text };
     }
     const frames: string[] = [];
     const decoder = new TextDecoder();
@@ -123,9 +124,9 @@ const streamOnce = async (body: Record<string, unknown>): Promise<{ status: numb
         }
     }
     if (buf.trim().startsWith("data:")) frames.push(buf.trim().slice(5).trim());
-    return { status: res.status, frames, text: "" };
+    return { status: res.status, json: null, frames, text: "" };
 };
-const streamChat = async (body: Record<string, unknown>): Promise<{ status: number; frames: string[]; text: string }> => {
+const streamChat = async (body: Record<string, unknown>): Promise<HttpResult & { frames: string[] }> => {
     let r = await streamOnce(body);
     for (const ms of [3000, 6000, 10000]) {
         const code = r.status === 429 ? String(parseBody(r.text)?.error?.code ?? "") : "";
@@ -226,7 +227,7 @@ const p1 = async (): Promise<ProbeResult> => {
     const ok = codes.filter((c) => c.status < 300).map((c) => c.model);
     const dead = codes.filter((c) => c.status === 400).map((c) => `${c.model}(${c.status}/${c.code})`);
     const throttled = codes.filter((c) => c.status === 429).map((c) => `${c.model}(${c.code})`);
-    const bad = entries.at(-1)!;
+    const bad = entries[entries.length - 1]!;
     verdict = [
         ok.length ? `200 在售可用：${ok.join(", ")}` : null,
         throttled.length ? `429（id 已过模型校验=有效；码义：1113 端点无额度/1311 套餐未开放/1305 平台过载）：${throttled.join(", ")}` : null,
@@ -294,7 +295,7 @@ const p3 = async (): Promise<ProbeResult> => {
         body: { reasoningField: "reasoning_content", reasoningChars: reasoning.length, reasoningHead: reasoning.slice(0, 80), contentChars: content.length },
         note: "思考字段名实测 = delta/message 上的 reasoning_content（若非此名会触发方案 §9 待拍板 3 的字段名分叉）",
     });
-    log(entries.at(-1)!);
+    log(entries[entries.length - 1]!);
 
     const a = { role: "assistant", content, reasoning_content: reasoning }; // 全带
     const aStripped = { role: "assistant", content }; // 全剥
@@ -334,7 +335,7 @@ const p3 = async (): Promise<ProbeResult> => {
     for (const s of shots) {
         const r = await chat({ model: s.model, messages: s.messages, ...base, max_tokens: s.model === "glm-5.4" ? 128 : 256 });
         entries.push({ tag: s.tag, model: s.model, status: r.status, body: r.status < 300 ? { usage: r.json?.usage } : errBody(r) });
-        log(entries.at(-1)!);
+        log(entries[entries.length - 1]!);
         await sleep(200);
     }
     const by = (frag: string) => entries.find((e) => e.tag.includes(frag))!;
@@ -422,7 +423,7 @@ const p5 = async (): Promise<ProbeResult> => {
             ? { reasoningContent: hasReasoning(r), finish: r.json?.choices?.[0]?.finish_reason, usage: r.json?.usage }
             : errBody(r);
         entries.push({ tag: s.tag, model: s.model, req: { thinking: (s.body.thinking as any), reasoning_effort: s.body.reasoning_effort }, status: r.status, body });
-        log(entries.at(-1)!);
+        log(entries[entries.length - 1]!);
         await sleep(200);
     }
     const by = (n: string) => entries.find((e) => e.tag.startsWith(n))!;
@@ -512,7 +513,7 @@ const p8 = async (): Promise<ProbeResult> => {
         entries.push({ tag: "超长加倍(~500K tok)", model: FREE_MODEL, req: { 请求体摘要: `user 内容 ${bigger.length} 字`, max_tokens: 16 }, status: r2.status, body: errBody(r2) });
         log(entries[1]);
     }
-    const last = entries.at(-1)!;
+    const last = entries[entries.length - 1]!;
     const verdict = Number(last.status) < 300
         ? "⚠️ 全部 200——窗口比预期大或网关未拦，需换更大构造（见 P8.json 实际用量）。"
         : Number(last.status) === 400
@@ -541,7 +542,7 @@ const p9 = async (): Promise<ProbeResult> => {
     }
     if (limited) {
         entries.push({ tag: "限流(并发快打)", model: FREE_MODEL, status: limited.status, body: errBody(limited), note: "响应头 Retry-After 详见 P9.json" });
-        log(entries.at(-1)!);
+        log(entries[entries.length - 1]!);
     } else {
         entries.push({ tag: "限流(并发快打)", model: FREE_MODEL, status: "未取得", body: "24 发并发快打未触发 429——账户并发上限高于此强度。后续获取途径：控制台「速率限制」页查账户并发上限后定向压测；文档侧已定 1302=429 速率限制、1305=429 平台过载（错误码表）。" });
         console.log(`⚪ [限流] 未取得（best-effort 打不出，不硬烧）`);
