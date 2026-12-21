@@ -56,18 +56,31 @@ const resolveInitialProvider = (): LLMProvider => {
 /**
  * 当前激活的 LLM Provider（缺省 DeepSeek；env 可选 replay）。
  * 通用 agent 层（streamInference / chatProcessing）依赖此中性接口——不直接感知厂商字段，
- * 厂商差异全部收敛在 provider 实现内。let + setter：测试热切换 / env 初始化唯一赋值点。
+ * 厂商差异全部收敛在 provider 实现内。setter：测试热切换 / env 初始化唯一赋值点。
+ *
+ * ★ 惰性初始化（智谱接入第二笔 TDZ 修复，2026-12-21）：activeProvider 曾是顶层立即执行
+ *   resolveInitialProvider() 的 let——但 model.ts 与 deepseek/index.ts 构成模块环
+ *   （deepseek/index.ts → session/content.ts → truncate.ts → model.ts；zhipu/index.ts →
+ *   deepseek/stream.ts 侧新增后，ESM 求值序使 model.ts 顶层先于 deepseekProvider 定义行执行），
+ *   顶层解引用即 TDZ「Cannot access 'deepseekProvider' before initialization」（connection-error-retry
+ *   等 4 文件实证）。改为 Proxy 转发 + 首次属性读取时初始化：消费点用法零改动（.xxx 读取经 get trap
+ *   落到真实 provider；setActiveProvider/resetActiveProvider 赋值实时可见——ESM live binding 语义保真）。
+ *   注意 activeProvider 不再是 provider 本体（身份比较 === 语义上无此用法，仓库内零实例）。
  */
-export let activeProvider: LLMProvider = resolveInitialProvider();
+let _active: LLMProvider | undefined;
+const ensureActive = (): LLMProvider => (_active ??= resolveInitialProvider());
+export const activeProvider: LLMProvider = new Proxy({} as LLMProvider, {
+    get: (_t, key) => Reflect.get(ensureActive(), key),
+});
 
 /** 运行期热切换 provider（测试注入回放 provider 等）。 */
 export const setActiveProvider = (p: LLMProvider): void => {
-    activeProvider = p;
+    _active = p;
 };
 
 /** 复位回默认厂商 provider（DeepSeek；测试 teardown 用）。 */
 export const resetActiveProvider = (): void => {
-    activeProvider = deepseekProvider;
+    _active = deepseekProvider;
 };
 
 /** 非流式摘要（向后兼容 re-export）：truncate.ts 上下文压缩继续从此导入，签名不变。

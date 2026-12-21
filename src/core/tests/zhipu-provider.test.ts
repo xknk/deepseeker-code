@@ -23,6 +23,15 @@ const SANDBOX = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-zhipu-provider-"));
 process.env.DEEPSEEKER_CODE_DATA_DIR = SANDBOX;
 process.env.WORKSPACE_ROOT = SANDBOX;
 process.env.DEEP_SEEK_API_KEY ??= "test-key";
+// ★ 模型/思考 env 清场（镜像 run-ledger.test.ts 范式）：下方断言以各 provider 缺省值为准
+//   （deepseek-flash / glm-5.4 / effort high），开发者机器若设了这些 env 不清会让测试与机器环境耦合
+//   （2026-12-21 验证实测：本机 DEEP_SEEK_MODEL=deepseek-v4.1-flash-1214 时 replay/deepseek 三字段断言红 2 条）。
+delete process.env.DEEP_SEEK_MODEL;
+delete process.env.DEEP_SEEK_AUX_MODEL;
+delete process.env.DEEP_SEEK_THINKING;
+delete process.env.DEEP_SEEK_REASONING_EFFORT;
+delete process.env.ZHIPU_MODEL;
+delete process.env.ZHIPU_AUX_MODEL;
 // ★ baseURL 指向本地不可达地址：桩漏接也绝不外呼真实 API（同 reasoning-strip.test.ts）
 process.env.DEEP_SEEK_API_URL = "http://127.0.0.1:9";
 process.env.DEEP_SEEK_PROVIDER = "zhipu";

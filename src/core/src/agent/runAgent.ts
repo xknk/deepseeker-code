@@ -35,7 +35,7 @@ import { createNudgeScheduler, nudgeFenceOf, PLAN_REJECT_FORCE_AT, PLAN_REJECT_F
 import { createRunLedger } from "./runLedger.ts";
 import { recordUsageRun } from "@/observability/usageLog.ts";
 import { flushTraceBuffer } from "@/observability/trace.ts";
-import { MODEL_NAME } from "@/llm/createModel.ts";
+import { activeProvider } from "@/llm/model.ts";   // ★ 生效模型兜底走 provider 字段（智谱接入方案 §1 收口，2026-12-21）
 
 // ★ 估算校准 EMA 权重（打磨计划 C 项提为常量）：历史 0.6 / 新观测 0.4——平滑单轮抖动（消费点见主循环校准处）。
 const CALIB_EMA_KEEP = 0.6;
@@ -134,7 +134,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
     const compactRatio = options.compactRatio
     const parentSystemPrompt = options.parentSystemPrompt
     // ★ 生效模型（P1-4 上移至此）：校准按模型维度分键读取/写回需要它，成本折价与 usageLog 同源共用
-    const effectiveModel = options.model?.trim() || MODEL_NAME;
+    const effectiveModel = options.model?.trim() || activeProvider.fallbackModel;
     // ★ setup：工具表裁剪（planMode/env）+ schema 清洗 + 摘要槽 + fence 注入（locale/outputStyle/skills/
     //   agents/projectGuide/memory）。抽出到 systemInjections.ts；validationCtx 在其内部构造。
     //   fence 注入幂等、不动 message 下标——保 DeepSeek 隐式前缀缓存（P0-4）。
@@ -574,7 +574,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 // ★ P1-5 子任务预算熔断：runSubagent 经 toolCtx.budgetCheck 拿到探测闭包，子 runAgent 每轮边界自检
                 budgetCheck: inheritedBudgetCheck,
                 // ★ 父 run 实际生效模型（方案 B 继承修正，2026-12-18）：spawn_agent/run_workflow 未声明模型时
-                //   子代理缺省继承本值（resolveSubagentModel 优先级末层），不再悄悄回退 env 常量 MODEL_NAME。
+                //   子代理缺省继承本值（resolveSubagentModel 优先级末层），不再悄悄回退 env 常量。
                 model: effectiveModel,
                 // ★ A 批批级预算：主循环不设（undefined）；仅并行批 ≥2 时由调度层浅拷贝下发（R4/R5：
                 //   required 字段，构造处显式对齐，漏写即 tsc 打红）
@@ -682,7 +682,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 ts: new Date().toISOString(),
                 sessionId, runId, depth, agentId, // ★ agentId（评审 #9）：usageLog 行级并行链标识——分账读侧按 agentId 拆并行子 run
 
-                model: options.model?.trim() || MODEL_NAME,
+                model: effectiveModel,   // ★ 复用已算好的 effectiveModel（智谱接入方案 §1 收口 2：去掉与 :137 的重复兜底——旧式重算在 zhipu 下落盘 deepseek id）
                 stopReason: signal?.aborted ? 'aborted' : stopReason,
                 rounds: round,
                 durationMs: Math.round(performance.now() - startTime),

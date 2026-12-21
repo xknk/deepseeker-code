@@ -1,6 +1,6 @@
 /**
  * @file cli/src/main.tsx
- * @description CLI 入口：argv 解析 → 校验 DEEP_SEEK_API_KEY → 语言/信任启动询问 → initEngine → render(<App/>)。
+ * @description CLI 入口：argv 解析 → 校验模型密钥（deepseek: DEEP_SEEK_API_KEY；zhipu: ZHIPU_API_KEY）→ 语言/信任启动询问 → initEngine → render(<App/>)。
  *  运行：npx tsx --tsconfig src/cli/tsconfig.json src/cli/src/main.tsx [--resume <id>] [--continue] [--plan]
  *
  *  ★ 核心/Agent 模块用动态 import：createModel.ts 在模块加载期即构造 OpenAI client，
@@ -144,8 +144,14 @@ const main = async (): Promise<void> => {
 
     // ★ 模型密钥前置校验（核心 OpenAI client 经 DEEP_SEEK_API_KEY 配置）。
     //    必须在动态 import 核心/Agent 之前——否则 createModel 加载期即抛错。
-    if (!process.env.DEEP_SEEK_API_KEY) {
-        console.error(S.noApiKey("DEEP_SEEK_API_KEY"));
+    //    ★ 智谱接入（2026-12-21）：DEEP_SEEK_PROVIDER=zhipu 时改查 ZHIPU_API_KEY——只配智谱 key 的
+    //    机器不该被 DeepSeek key 校验拦在门外（zhipu client 的缺 key 报错也延迟到首次调用才抛）。
+    const isZhipuProvider = (process.env.DEEP_SEEK_PROVIDER || "").trim() === "zhipu";
+    const hasModelKey = isZhipuProvider
+        ? !!process.env.ZHIPU_API_KEY
+        : !!process.env.DEEP_SEEK_API_KEY;
+    if (!hasModelKey) {
+        console.error(S.noApiKey(isZhipuProvider ? "ZHIPU_API_KEY" : "DEEP_SEEK_API_KEY"));
         process.exit(1);
     }
 

@@ -164,8 +164,10 @@ describe("内核审查报告第二批守门", () => {
             //   plan-model-override.test.ts 全未设用例钉死）。
             assert.match(readRepo("src/serve/chatProcessing.ts"), /modelWindow: opts\?\.modelWindow \?\? resolveModelWindow\(effectiveModel\)/);
             const tr = readRepo("src/agent/truncate.ts");
-            assert.match(tr, /getCalibration\(opts\.sessionId, MODEL_NAME\)/);
-            assert.match(tr, /modelWindow: resolveModelWindow\(MODEL_NAME\)/);
+            // ★ 智谱接入（方案 §1 收口 3，2026-12-21）：手动压缩取 activeProvider.fallbackModel（厂商默认），
+            //   zhipu 模式下校准键/窗口按 glm id 解析而非 deepseek 键。
+            assert.match(tr, /getCalibration\(opts\.sessionId, activeProvider\.fallbackModel\)/);
+            assert.match(tr, /modelWindow: resolveModelWindow\(activeProvider\.fallbackModel\)/);
             // ★ CC 多模型对齐方案 B（2026-12-18）：子 agent 模型解析收敛为 resolveSubagentModel 四层
             //   （调用参数 > manifest.model > env > 父模型继承），窗口消费点改用解析产物 resolvedModel；
             //   继承态（resolvedModel === ctx.model）沿用父窗口，保留宿主单 run 窗口覆写。

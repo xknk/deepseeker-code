@@ -76,6 +76,9 @@ const collectDrift = (web: ParsedModel[]): DriftItem[] => {
     for (const [model, tiered] of Object.entries(MODEL_PRICES)) {
         const w = web.find((p) => p.model === model);
         if (!w) {
+            // ★ 非 deepseek 条目（智谱 glm-*）跳过：官网核对走 zhipu 侧（docs.bigmodel.cn 定价页，
+            //   2026-12-21 人工核对）——deepseek 官网自然查不到 glm 行，不刷 warning（智谱接入方案 §3.5）。
+            if (!model.startsWith("deepseek-")) continue;
             // 别名/脚注计价模型（如 deepseek-flash-vision-exp：官网无独立列、脚注按 Flash 价计费）
             // 或已下架模型——不在官网在售清单，核对不了，warning 交人工留意，不算解析失败。
             console.warn(`⚠ 表内模型 ${model} 不在官网价格表（别名/脚注计价或已下架）——价随其挂靠模型，人工留意`);

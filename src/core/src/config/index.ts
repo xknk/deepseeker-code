@@ -143,8 +143,19 @@ export const appConfig = {
  *    不是「未感知模型差异」——臆造差异化数字反而推翻已调好的甜点区；
  *  - 日后接入窗口不同的模型（如 32K 轻量档），在此填 `"<modelId>": <tokens>` 即全局生效
  *    （chatProcessing 主链路 / compactSessionNow 手动压缩 / 子 agent manifest.model 三处同源消费）。
+ *
+ * ★ 智谱 GLM 条目（智谱接入方案 §3.5，2026-12-21）：标称窗口 × DeepSeek 既有甜点口径折算——
+ *   glm-5.4/5.3/5.3-flash/5.2 标称 1M → 250K（同 DeepSeek-V4 的 1M→250K 口径）；glm-4.7-flash
+ *   标称 200K → 100K（免费档保守取半）。生效前提：chatProcessing effectiveModel 的 provider
+ *   兜底（方案 §1 收口 1）——否则默认路径 model id 为 undefined，表条目永远查不到（250K 回退掩盖）。
  */
-export const MODEL_WINDOWS: Record<string, number> = {};
+export const MODEL_WINDOWS: Record<string, number> = {
+    "glm-5.4": 250_000,
+    "glm-5.3": 250_000,
+    "glm-5.3-flash": 250_000,
+    "glm-5.2": 250_000,
+    "glm-4.7-flash": 100_000,
+};
 
 /** 解析指定模型的工作窗口：MODEL_WINDOWS 命中优先，未命中/未传模型回退全局 MAX_HISTORY_TOKENS。 */
 export const resolveModelWindow = (model?: string): number => {

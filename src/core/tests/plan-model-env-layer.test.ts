@@ -27,6 +27,9 @@ after(() => clearInterval(keepAlive));
 
 const { setActiveProvider } = await import("@/llm/model.ts");
 const { handleUnifiedChat } = await import("@/serve/chatProcessing.ts");
+// ★ 假 provider 的 fallbackModel 与 env 默认同源（chatProcessing 的 sessionModel 兜底取
+//   activeProvider.fallbackModel；智谱接入方案 §1 收口 1）。
+const { MODEL_NAME } = await import("@/llm/providers/deepseek/client.ts");
 
 // ============ 录制型 provider（捕获 streamChat 的 opts.model） ============
 
@@ -43,6 +46,11 @@ const createRecordingProvider = () => {
         id: "recording",
         displayName: "Recording",
         modelLabel: "recording",
+        // ★ 智谱接入 §1 收口后 chatProcessing 的 sessionModel 兜底取 activeProvider.fallbackModel
+        //   （此前兜底 MODEL_NAME 与 provider 无关）——假 provider 补上该字段，取与 env 默认同值。
+        fallbackModel: MODEL_NAME,
+        auxModel: MODEL_NAME,
+        selectableModels: [],
         streamChat,
         summarize: async () => ({
             id: "s", object: "chat.completion", created: 0, model: "recording",

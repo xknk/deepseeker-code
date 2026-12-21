@@ -19,7 +19,7 @@ import { getRollingState } from "@/session/store.ts";
 import { getToolOutputSidecarDir } from "@/session/sidecar.ts";
 import { parseSummarySlot } from "@/agent/truncate.ts";
 import { getRecallHitCount } from "@/tool/registry/recall.ts";
-import { MODEL_NAME, AUX_MODEL_NAME } from "@/llm/createModel.ts";
+import { activeProvider } from "@/llm/model.ts";
 
 /** 观测输出语言（与 UI 层 UiLocale 同形；独立声明避免 core 依赖 vscode/cli 模块）。 */
 export type ObsLocale = "zh" | "en";
@@ -340,7 +340,9 @@ export const inspectDebug = (sessionId: string, locale: ObsLocale = "zh"): strin
         t("dbgHead"),
         `  session: ${sessionId || t("dbgSessionNone")}`,
         `  cwd: ${CWD}`,
-        t("dbgModels")(MODEL_NAME, AUX_MODEL_NAME ?? t("dbgAuxNone")),
+        t("dbgModels")(activeProvider.fallbackModel, activeProvider.auxModel ?? t("dbgAuxNone")),
+        // ★ 智谱接入（方案 §1 收口 3，2026-12-21）：/debug 可见当前厂商与候选源（selectableModels 概览）
+        `  provider: ${activeProvider.id}  selectable: [${activeProvider.selectableModels.join(", ")}]`,
         `  dataDir: ${appConfig.dataDir}`,
         t("dbgParallel")(appConfig.parallelSafeTools ? t("dbgOn") : t("dbgOff"), appConfig.workflowConcurrency, appConfig.workflowMaxSteps),
         t("dbgUndo")(appConfig.undoEnabled ? t("dbgOn") : t("dbgOff"), appConfig.searchProvider || t("dbgSearchAuto")),

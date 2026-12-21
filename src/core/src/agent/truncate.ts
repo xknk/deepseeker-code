@@ -19,7 +19,6 @@ import { msgText, degradeImagesForAux, collapseToText } from "@/session/contentP
 import { decayOldToolResults, buildContextMessages, sliceHeadNoSplit, sliceTailNoSplit } from "@/session/content.ts";
 import { buildSystemPrompt } from "@/agent/systemPrompt.ts";
 import { activeProvider } from "@/llm/model.ts";
-import { MODEL_NAME } from "@/llm/createModel.ts";
 import path from "path";
 import { getRollingState, getCalibration, setRollingState } from "@/session/store.ts";
 import { appendEvent } from "@/session/transcript.ts";
@@ -1225,13 +1224,14 @@ export const compactSessionNow = async (opts: {
     };
     // 校准系数用持久化 EMA（与 runAgent 启动同源），无历史回落 1.4；不入请求故 schema 常数不参与判定。
     // ★ P1-4：校准按模型维度取（getCalibration，与 runAgent 同键）；窗口按模型解析（MODEL_WINDOWS 表/全局回退）。
-    //   手动压缩无 run 上下文，模型取全局 MODEL_NAME（与全局 /model 语义一致；MODEL_WINDOWS 空表时二者同为回退值）。
-    const calib = await getCalibration(opts.sessionId, MODEL_NAME);
+    //   手动压缩无 run 上下文，模型取 activeProvider.fallbackModel（智谱接入方案 §1 收口 3，2026-12-21——
+    //   与全局 /model 缺省语义一致，zhipu 模式下取 glm id 而非 deepseek 的键）。
+    const calib = await getCalibration(opts.sessionId, activeProvider.fallbackModel);
     await ensureFitsWindow({
         sessionId: opts.sessionId,
         depth: 0,
         messageArr: msgs,
-        modelWindow: resolveModelWindow(MODEL_NAME),
+        modelWindow: resolveModelWindow(activeProvider.fallbackModel),
         keepRecentUnits: appConfig.KEEP_RECENT_UNITS,
         compactRatio: appConfig.COMPACT_RATIO, // 兜底硬限照常派生；「必压」语义由 forceCompact 承担
         correctionRatio: calib.calibRatio ?? 1.4,

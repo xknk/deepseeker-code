@@ -14,7 +14,7 @@ import { listOutputStyles } from "@/outputStyles/registry.ts";
 import { readStatusLineConfig, type StatusLineConfig } from "@/statusLine/config.ts";
 import { readTrustedDirs, untrustDir } from "@/trust/index.ts";
 import { runStatusLine, type StatusLineContext } from "@/statusLine/runner.ts";
-import { MODEL_NAME } from "@/llm/createModel.ts";
+import { activeProvider } from "@/llm/model.ts";
 import { listBackgroundTaskSummaries } from "@/tool/registry/background.ts";
 import type { ThinkingLevel } from "@/agent/type.ts";
 import { useChatState, type ChatRow } from "./useChatState.ts";
@@ -98,7 +98,7 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
     const [input, setInput] = useState("");
     const [cursor, setCursor] = useState(0);
     const [selectIdx, setSelectIdx] = useState(0);
-    const [modelDisplay, setModelDisplay] = useState(MODEL_NAME);
+    const [modelDisplay, setModelDisplay] = useState(activeProvider.fallbackModel);   // ★ 智谱接入（方案 §1 收口 3）：启动显示当前厂商默认模型
     /** 语言切换计数器：setLocale 后 setTick 触发重渲染，刷新界面文案（S 在 render 期读取）。 */
     const [tick, setTick] = useState(0);
     /** 引擎就绪标记：main 后台跑 initEngine（MCP/skills/commands），就绪后刷新斜杠菜单自定义命令。

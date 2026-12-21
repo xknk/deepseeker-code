@@ -19,7 +19,7 @@ import { sanitizeChatMessages } from "@/llm/surrogateGuard.ts";
 /**
  * 强制思考清单（探针 P5，2026-12-18 实测）：这批 id 不接受 thinking.type=disabled——标准端点
  * `400/1210「该模型始终思考，不支持关闭思考；请使用 low、high 或 max。」`（套餐端点宽松收下但思考
- * 仍内部跑，两网关行为不一致）。产品侧一律不发 disabled：DEEP_SEEP_THINKING=0 时对这批 id 跳过
+ * 仍内部跑，两网关行为不一致）。产品侧一律不发 disabled：DEEP_SEEK_THINKING=0 时对这批 id 跳过
  * thinking.type（模型按默认开思考跑），可关档才发 disabled。
  */
 const FORCED_THINKING_MODELS = new Set(["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.3-flashx"]);

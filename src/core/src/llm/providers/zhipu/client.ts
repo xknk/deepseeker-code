@@ -30,7 +30,7 @@ export const ZHIPU_THINKING_ENABLED = process.env.DEEP_SEEK_THINKING !== "0";
 
 /**
  * zhipu reasoning_effort 合法档位 low/high/max（探针 P5：支持且默认 max，low 档实测 reasoning_tokens
- * 显著低于 max）。DEEP_SEEP_REASONING_EFFORT 的 clamp 口径与 deepseek 同款：非法/未设回落 "high"
+ * 显著低于 max）。DEEP_SEEK_REASONING_EFFORT 的 clamp 口径与 deepseek 同款：非法/未设回落 "high"
  * （high/max 直接透传兼容；low 档 v1 不从 env 开放——deepseek 侧 low/medium 已废弃，跨厂语义对齐）。
  */
 const REASONING_EFFORTS = ["high", "max"] as const;

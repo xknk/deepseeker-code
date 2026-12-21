@@ -20,7 +20,8 @@ import { runBashDirect, formatBashEntry, recordBashEntry } from "@/commands/bash
 import { getActiveWorkspaceRoot } from "@/tool/guard.ts";
 import type { TraceBase, Todo } from "@/observability/type.ts";
 import type { ApprovalDecision, ApprovalMeta, QuestionRequest, QuestionAnswer } from "@/host/type.ts";
-import { MODEL_THINKING_ENABLED, MODEL_REASONING_EFFORT, SELECTABLE_MODELS } from "@/llm/createModel.ts";
+import { MODEL_THINKING_ENABLED, MODEL_REASONING_EFFORT } from "@/llm/createModel.ts";
+import { activeProvider } from "@/llm/model.ts";
 import type { ThinkingLevel } from "@/agent/type.ts";
 import { ToolSafetyLevel } from "@/tool/index.ts";
 import { clearSessionPermissionRules } from "@/tool/permissions.ts";
@@ -915,7 +916,7 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
      *  → 模态选择 → 选定即 setModelOverride（切换 + 持久化）。返回所选 id（null=取消），
      *  调用方据此同步展示态（modelDisplay），否则状态栏与下次打开的高亮/「当前」标记停留在旧模型。 */
     const openModelPicker = useCallback(async (): Promise<string | null> => {
-        const picked = await new Promise<string | null>((resolve) => setPendingModel({ models: SELECTABLE_MODELS, resolve }));
+        const picked = await new Promise<string | null>((resolve) => setPendingModel({ models: activeProvider.selectableModels, resolve }));   // ★ 候选随 provider（方案 §1 收口 5，2026-12-21）
         if (picked) {
             setModelOverride(picked);
             pushInfo(S.modelSwitched(picked));
@@ -927,7 +928,7 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
      *  结果文案就地 pushInfo；计划期模型不进状态栏（/model 语义零污染），无需回传展示态。 */
     const openPlanModelPicker = useCallback(async (): Promise<void> => {
         const followLabel = S.planModelFollowOption;
-        const models = [followLabel, ...SELECTABLE_MODELS];
+        const models = [followLabel, ...activeProvider.selectableModels];
         const picked = await new Promise<string | null>((resolve) =>
             setPendingModel({ models, resolve, current: planModelRef.current || followLabel, title: S.planModelPickerTitle(planModelRef.current || followLabel), prompt: S.planModelPickerPrompt }));
         if (picked == null) return; // Esc 取消，不动现状

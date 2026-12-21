@@ -42,9 +42,11 @@ let readTrustedDirsFn: () => Promise<string[]> = async () => [];
 let untrustDirFn: (dir: string) => Promise<boolean> = async () => false;
 /** 会话存在性检查（页签复活时校验序列化态里的会话 id；activate 第 4 步动态 import 后赋值）。 */
 let sessionExistsFn: (id: string) => Promise<boolean> = async () => false;
-/** /model 选择器的内置候选清单（activate 第 4 步动态 import 后赋值）。 */
+/** /model 选择器的内置候选清单（activate 动态 import 后赋值 = activeProvider.selectableModels——
+ *  候选随 provider，智谱接入方案 §1 收口 5，2026-12-21）。模块级缺省仅覆盖 activate 前窗口。 */
 let selectableModels: string[] = ["deepseek-flash", "deepseek-v4-pro"];
-/** 全局默认模型名（core MODEL_NAME 的回退快照：env 未配时为 deepseek-flash）。状态快照下发「生效模型」用。 */
+/** 全局默认模型名快照（activate 动态 import 后赋值 = activeProvider.fallbackModel；状态快照下发
+ *  「生效模型」用。模块级缺省仅覆盖 activate 前窗口——扩展宿主无法提前感知 provider env）。 */
 let modelName = "deepseek-flash";
 /** per-workspace 持久化（模型选择等）；activate 赋值。 */
 let workspaceState: vscode.Memento | null = null;
@@ -351,7 +353,7 @@ const postState = (tab: ChatTab): void => {
 
 /**
  * 模型候选清单（现读设置即生效）：设置项 deepseekerCode.models **非空 = 全量自定义候选**
- * （替换内置——配了什么选择器就只有什么）；留空/未配 = 内置 SELECTABLE_MODELS。
+ * （替换内置——配了什么选择器就只有什么）；留空/未配 = activeProvider.selectableModels。
  * 脏条目防护：设置 UI 里容易把整个 JSON 数组文本当成一个条目粘进来（含 [ ] " , 等字符），
  * 这类字符串不可能是合法模型 id，直接跳过；剔完为空回退内置，防选择器开天窗。
  */
@@ -1136,9 +1138,15 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
 
   // —— 2. API Key 校验 + 注入（★ 必须在 step 4 动态 import core 之前——core 加载期即把 env 拍成定值）——
   const cfg = vscode.workspace.getConfiguration("deepseekerCode");
-  const apiKey = (cfg.get<string>("apiKey") || process.env.DEEP_SEEK_API_KEY || "").trim();
-  initError = apiKey ? null : envT("initErrorNoKey");
-  if (apiKey) process.env.DEEP_SEEK_API_KEY = apiKey; // ★ 修原 bug：仅在真值时写，避免空串覆盖 env
+  // ★ 智谱接入（2026-12-21）：DEEP_SEEK_PROVIDER=zhipu 时改认 ZHIPU_API_KEY（仅 env——zhipu 下
+  //   VSCode 设置项不生效，方案 §3.6 定案）；此前只查 DEEP_SEEK_API_KEY，只配智谱 key 的机器
+  //   会被 initError 拦下。deepseek 路径原样不变（设置项 > env，真值才写回 env）。
+  const isZhipuProvider = (process.env.DEEP_SEEK_PROVIDER || "").trim() === "zhipu";
+  const apiKey = isZhipuProvider
+    ? (process.env.ZHIPU_API_KEY || "").trim()
+    : (cfg.get<string>("apiKey") || process.env.DEEP_SEEK_API_KEY || "").trim();
+  initError = apiKey ? null : envT(isZhipuProvider ? "initErrorNoZhipuKey" : "initErrorNoKey");
+  if (!isZhipuProvider && apiKey) process.env.DEEP_SEEK_API_KEY = apiKey; // ★ 修原 bug：仅在真值时写，避免空串覆盖 env
 
   // —— 3. 注入其余配置（VSCode 设置项 → env；优先级：设置项 > 环境变量 > core 默认）——
   /** 仅在配置值为真值时写 env（空串/0=未配置，保留 env 回退）。 */
@@ -1162,7 +1170,7 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
 
   // —— 4. 加载 core 模块（chdir 已完成；但 config 可能已被顶部静态 import 链提前加载，
   //     模块加载期 cwd 口径不可信——存储分桶键以下方钩子重导为准，勿依赖此处 cwd） ——
-  const [{ initEngine }, { agentTools }, { setAllowedWorkspaceRoots }, { trustDir, readTrustedDirs, untrustDir }, { listCommands }, inspect, { listOutputStyles }, { SELECTABLE_MODELS, MODEL_NAME }, { appConfig: coreAppConfig, deriveWorkspaceKey }, { sessionExists: coreSessionExists }] = await Promise.all([
+  const [{ initEngine }, { agentTools }, { setAllowedWorkspaceRoots }, { trustDir, readTrustedDirs, untrustDir }, { listCommands }, inspect, { listOutputStyles }, {}, { activeProvider }, { appConfig: coreAppConfig, deriveWorkspaceKey }, { sessionExists: coreSessionExists }] = await Promise.all([
     import("@/bootstrap.ts"),
     import("@/tool/index.ts"),
     import("@/tool/guard.ts"),
@@ -1171,6 +1179,7 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
     import("@/observability/inspect.ts"),
     import("@/outputStyles/registry.ts"),
     import("@/llm/createModel.ts"),
+    import("@/llm/model.ts"),   // ★ activeProvider（智谱接入方案 §1 收口 5，2026-12-21——createModel 无此导出）
     import("@/config/index.ts"),
     import("@/session/store.ts"),
   ]);
@@ -1199,8 +1208,8 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   readTrustedDirsFn = readTrustedDirs;
   untrustDirFn = untrustDir;
   sessionExistsFn = coreSessionExists;
-  selectableModels = SELECTABLE_MODELS;
-  modelName = MODEL_NAME;
+  selectableModels = activeProvider.selectableModels;   // ★ 候选随 provider（智谱接入方案 §1 收口 5，2026-12-21）
+  modelName = activeProvider.fallbackModel;             // ★ 初始「生效模型」= 厂商默认（zhipu 下不再错显 deepseek id）
   // ★ 后台任务指示器：注册表访问器（同批动态 import，引擎未就绪期间胶囊恒隐藏）
   const bgRegistry = await import("@/tool/registry/background.ts");
   listBgTaskSummaries = bgRegistry.listBackgroundTaskSummaries;
