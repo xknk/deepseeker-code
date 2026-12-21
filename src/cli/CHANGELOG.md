@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.88
+
+压缩丢任务→只读空转治理 + 智谱 GLM 接入 + 网关限流根治（2026-12-21，与 vsix 1.0.89 同批）：
+
+- **任务锚 ⟦DSC:TASK⟧**：最近 2 条实质用户指令原文由代码逐字保进摘要槽槽首——压缩不改写、随槽进摘要请求、无新指令沿用旧锚。根治「压缩归档掉指令原文 + 摘要把『先记录、以后再改』改写成『修复』→ 模型每轮考古撑爆再压缩」的空转循环（当日两次实锤 152/167 轮零正文，~33M prompt token）。
+- **只读空转熔断**：零进展区间（无写/委派类成功回执）第 2 次成功压缩 → 强提醒（核对任务锚 + 限 10 轮收尾）→ 仍无进展强制交还并带出任务原文。进展判定不解析 shell 命令（退出码 0 ≠ 改动）。env `DEEP_SEEK_BARREN_BREAKER=0` 关闭。
+- **压缩批 429 限流根治**：摘要批并发闸（在飞 ≤3 排队等空位）+ 熔断文案限流分岔（限流时不再劝「直接重发」）；并发按端点分档——官方 DeepSeek 默认 8 路、第三方网关默认 3 路，env `DEEP_SEEK_COMPACT_CONCURRENCY` 覆盖。
+- **智谱 GLM provider**：`DEEP_SEEK_PROVIDER=zhipu` + `ZHIPU_API_KEY` 切后端（套餐 key 须 `ZHIPU_API_URL` 指向 coding 端点）；config.json 同步支持 `searchProvider` 字段。
+- 全量 core 1479 + CLI 120 测试绿；真机 2×2 对照（官方/网关 × 修复前/后）四组全部正常完成。
+
+## 1.0.87
+
+子代理调用级 `model` 参数 + `DEEP_SEEK_SUBAGENT_MODEL` 兜底 + `/plan-model` 计划期模型覆盖（CC 多模型对齐 A+B+C，与 vsix 1.0.88 同批；补记）。
+
 ## 1.0.86
 
 修复 Windows Terminal/PowerShell 下 Backspace 删不了字（2026-12-17 用户反馈实锤）：

@@ -1,0 +1,22 @@
+{
+  "id": "P8",
+  "title": "上下文超长错误体",
+  "entries": [
+    {
+      "tag": "超长(~225K tok, 36万字)",
+      "model": "glm-4.7-flash",
+      "req": {
+        "请求体摘要": "user 内容 378000 字（约 236K tok），重复构造",
+        "max_tokens": 16
+      },
+      "status": 400,
+      "body": {
+        "error": {
+          "code": "1261",
+          "message": "Prompt exceeds max length"
+        }
+      }
+    }
+  ],
+  "verdict": "超长错误体已取：400/1261「Prompt exceeds max length」（整原文见 P8.json）——isContextLengthError 的 zhipu 参数以该原文为准。"
+}

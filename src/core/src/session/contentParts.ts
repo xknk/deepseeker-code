@@ -9,7 +9,7 @@
  */
 
 import OpenAI from "openai";
-import { MODEL_NAME } from "@/llm/createModel.ts";
+import { activeProvider } from "@/llm/model.ts";
 import { peekVisionCapability } from "@/llm/visionCapability.ts";
 
 /** 入站图片附件（webview/HTTP 随 UnifiedInboundMessage.attachments 携带）。 */
@@ -81,7 +81,7 @@ export const isVisionEnabled = (modelId?: string): boolean => {
     const v = process.env.DEEP_SEEK_VISION;
     if (v === "1" || v === "true") return true;
     if (v === "0" || v === "false") return false;
-    const effective = typeof modelId === "string" && modelId.trim() ? modelId.trim() : MODEL_NAME;
+    const effective = typeof modelId === "string" && modelId.trim() ? modelId.trim() : activeProvider.fallbackModel;
     return peekVisionCapability(effective) ?? true;
 };
 

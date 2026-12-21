@@ -1,0 +1,18 @@
+{
+  "id": "P6",
+  "title": "非视觉模型贴图错误体",
+  "entries": [
+    {
+      "tag": "text-only 档贴 1x1 png",
+      "model": "glm-4.7-flash",
+      "status": 400,
+      "body": {
+        "error": {
+          "code": "1210",
+          "message": "messages.content.type 参数非法，取值范围 ['text']"
+        }
+      }
+    }
+  ],
+  "verdict": "非视觉贴图被拒：400/1210「messages.content.type 参数非法，取值范围 ['text']」——isImageUnsupportedError 需按该 code/message 参数化（现有英文 image/vision 正则漏判）。"
+}

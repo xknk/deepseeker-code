@@ -2,7 +2,7 @@
   "name": "deepseeker-code",
   "displayName": "DeepSeeker-Code",
   "description": "%desc%",
-  "version": "1.0.88",
+  "version": "1.0.89",
   "publisher": "deepseeker-code",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -185,6 +185,18 @@
           "type": "number",
           "default": 0,
           "description": "%config.streamIdleTimeoutMs%"
+        },
+        "deepseekerCode.searchProvider": {
+          "type": "string",
+          "enum": [
+            "",
+            "deepseek",
+            "tavily",
+            "bing",
+            "ddg"
+          ],
+          "default": "",
+          "description": "%config.searchProvider%"
         },
         "deepseekerCode.openBeside": {
           "type": "boolean",

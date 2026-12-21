@@ -21,7 +21,7 @@ import { createUUID } from "@/common/index.ts";
 import { estimateTokens } from "@/session/contextCore.ts";
 import { msgText } from "@/session/contentParts.ts";
 import { getCalibration, updateCalibration } from "@/session/store.ts";
-import { ensureFitsWindow } from "./truncate.ts";
+import { ensureFitsWindow, latestTaskAnchor } from "./truncate.ts";
 import { AgentEvent, RunAgentEvents, RunAgentOptions, WindowCheckInfo } from "./type.ts";
 import { agentT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 import { dispatch } from "@/tool/hooks.ts";
@@ -35,7 +35,7 @@ import { createNudgeScheduler, nudgeFenceOf, PLAN_REJECT_FORCE_AT, PLAN_REJECT_F
 import { createRunLedger } from "./runLedger.ts";
 import { recordUsageRun } from "@/observability/usageLog.ts";
 import { flushTraceBuffer } from "@/observability/trace.ts";
-import { MODEL_NAME } from "@/llm/createModel.ts";
+import { activeProvider } from "@/llm/model.ts";   // ★ 生效模型兜底走 provider 字段（智谱接入方案 §1 收口，2026-12-21）
 
 // ★ 估算校准 EMA 权重（打磨计划 C 项提为常量）：历史 0.6 / 新观测 0.4——平滑单轮抖动（消费点见主循环校准处）。
 const CALIB_EMA_KEEP = 0.6;
@@ -134,7 +134,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
     const compactRatio = options.compactRatio
     const parentSystemPrompt = options.parentSystemPrompt
     // ★ 生效模型（P1-4 上移至此）：校准按模型维度分键读取/写回需要它，成本折价与 usageLog 同源共用
-    const effectiveModel = options.model?.trim() || MODEL_NAME;
+    const effectiveModel = options.model?.trim() || activeProvider.fallbackModel;
     // ★ setup：工具表裁剪（planMode/env）+ schema 清洗 + 摘要槽 + fence 注入（locale/outputStyle/skills/
     //   agents/projectGuide/memory）。抽出到 systemInjections.ts；validationCtx 在其内部构造。
     //   fence 注入幂等、不动 message 下标——保 DeepSeek 隐式前缀缓存（P0-4）。
@@ -354,7 +354,8 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                         // ★ P0-2：压缩摘要（summarize）的 aux usage 回传计价（见 reportAuxUsage 声明处）
                         onAuxUsage: reportAuxUsage,
                         // ★ H1：旁路数 compact.done 供 context.usage.compactCount（透传不拦截）
-                        onUIEvent: (evt) => { if (evt.type === 'compact.done') runCompactCount++; options.onUIEvent?.(evt); },
+                        // ★ 卡 C：压缩成功同步回报调度器——零进展区间内压缩计数 +1（只读空转熔断判据）。
+                        onUIEvent: (evt) => { if (evt.type === 'compact.done') { runCompactCount++; nudges.noteCompaction(); } options.onUIEvent?.(evt); },
                         // ★ M1：判定快照出口（含 noop；抛异常路径不回调——那轮推理本就不发生）
                         onWindowCheck: (check) => { lastWindowCheck = check; },
                     }
@@ -574,7 +575,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 // ★ P1-5 子任务预算熔断：runSubagent 经 toolCtx.budgetCheck 拿到探测闭包，子 runAgent 每轮边界自检
                 budgetCheck: inheritedBudgetCheck,
                 // ★ 父 run 实际生效模型（方案 B 继承修正，2026-12-18）：spawn_agent/run_workflow 未声明模型时
-                //   子代理缺省继承本值（resolveSubagentModel 优先级末层），不再悄悄回退 env 常量 MODEL_NAME。
+                //   子代理缺省继承本值（resolveSubagentModel 优先级末层），不再悄悄回退 env 常量。
                 model: effectiveModel,
                 // ★ A 批批级预算：主循环不设（undefined）；仅并行批 ≥2 时由调度层浅拷贝下发（R4/R5：
                 //   required 字段，构造处显式对齐，漏写即 tsc 打红）
@@ -614,6 +615,15 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             if (options.planMode && planWriteRej >= PLAN_REJECT_FORCE_AT) {
                 stopReason = 'limit';
                 yield { type: 'final', text: PLAN_REJECT_FORCE_FINAL_TEXT(planWriteRej) };
+                return;
+            }
+            // ★ 卡 C 只读空转熔断：强提醒（⟦DSC:BARREN⟧）发出后 BARREN_FORCE_AFTER 轮仍零写入 →
+            //   轮边界强制交还（stopReason='limit'，与计划拒绝熔断同形态）。final 文案带出摘要槽
+            //   最近一条任务锚原文（latestTaskAnchor）——用户一眼看到「它以为在干什么」，
+            //   判断该纠正范围还是直接给结论，不再陪只读空转烧窗口。
+            if (nudges.barrenForceDue(round)) {
+                stopReason = 'limit';
+                yield { type: 'final', text: agentT().barrenForceFinal(latestTaskAnchor(message[1]?.content)) };
                 return;
             }
         }
@@ -682,7 +692,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 ts: new Date().toISOString(),
                 sessionId, runId, depth, agentId, // ★ agentId（评审 #9）：usageLog 行级并行链标识——分账读侧按 agentId 拆并行子 run
 
-                model: options.model?.trim() || MODEL_NAME,
+                model: effectiveModel,   // ★ 复用已算好的 effectiveModel（智谱接入方案 §1 收口 2：去掉与 :137 的重复兜底——旧式重算在 zhipu 下落盘 deepseek id）
                 stopReason: signal?.aborted ? 'aborted' : stopReason,
                 rounds: round,
                 durationMs: Math.round(performance.now() - startTime),

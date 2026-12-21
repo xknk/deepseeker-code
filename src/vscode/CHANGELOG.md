@@ -1,3 +1,28 @@
+## 1.0.89
+
+**智谱 GLM provider 接入（方案两笔 + 收口，2026-12-18 立项 12-21 落地）**：`DEEP_SEEK_PROVIDER=zhipu` + `ZHIPU_API_KEY` 切换智谱后端（模型 `ZHIPU_MODEL` 默认 glm-5.4 / 辅助 `ZHIPU_AUX_MODEL` 默认 glm-5.3-flash）；**端点分轨**——GLM Coding Plan 套餐 key 必须设 `ZHIPU_API_URL=https://open.bigmodel.cn/api/coding/paas/v4`（套餐 key 打标准端点恒 429/1113）。shared 抽取（http/errors 工厂参数化）+ zhipu 三件套（client/stream/index）+ Proxy 惰性 activeProvider（修 TDZ）+ 启动白名单 fail-fast；泄漏五条收口、glm 计价/窗口（1M→250K 甜点口径）+ 候选源接线；飞书直答/gatekeeper provider 化收口。VSCode 设置项在 zhipu 下不生效（走 env，§9 待拍板 3 定案）。守门 zhipu-provider/integration/prices-env 三件全绿。
+
+**压缩丢任务→只读空转治理（任务锚 ⟦DSC:TASK⟧ + 只读空转熔断，2026-12-21 当日两次事故的根治）**：压缩按对话单元滚动归档与工具结果同优先级，用户指令几轮后即出局（实测压缩后窗口仅剩 14 条消息、全新会话 5 分钟即发生）；摘要检查点是 800 字模型重写区，把「先记录、以后再改」改写成「修复+已修」——模型每轮重新考古「我该干什么」，读满窗口再压缩、任务再丢，两次实锤 152/167 轮零正文（~33M prompt token），周期自评轻推 11 次无一奏效。
+
+- **任务锚 ⟦DSC:TASK⟧（truncate.ts）**：最近 2 条实质用户指令原文（剔除「继续/好的」类续跑词与系统注入消息）由代码逐字保进摘要槽槽首——压缩不改写、随槽进摘要请求（「目标/下一步」须与它一致）、无新指令沿用旧锚；base64 绝不进锚（text 视图），原文中的槽标记字符同长替换防冒充，超长防劈代理对截断。只在压缩时刷新（槽本就重写，前缀缓存零额外击穿）；与实体索引/约束保护位同为代码侧回写位，无锚无新指令时槽逐字节不变（旧会话零增量）。
+- **只读空转熔断 BARREN（agentNudges.ts + runAgent.ts）**：自上次实质进展（自家写工具/委派类成功回执，**刻意不解析 shell 命令**——退出码 0 不代表改动）以来零写入的前提下，第 2 次成功压缩 → 强提醒一次（核对任务锚 + 限 10 轮收尾）；仍无进展 → 轮边界强制交还（stopReason='limit'，文案带出最近任务锚原文=「它以为在干什么」）。仅主循环、非计划模式；阈值经 44 份历史 trace 回放选定（「40 轮」档会误伤验证类长任务——首写常在 61~121 轮）。env `DEEP_SEEK_BARREN_BREAKER=0` 关闭。
+- **检查点提示词两条硬规则**：用户对范围/时限的限定语原词保留（「记录一下，后面改」不得写成「修复」）；「已完成」只收有工具结果或提交佐证的。
+- **压缩并发按端点分档（卡 F）**：`COMPACT_CONCURRENCY` 函数化——官方 DeepSeek 端点（API_URL 未设或 deepseek.com 域）默认 8 路（无紧限流，肥会话压缩提速），第三方端点默认 3 路（按 ~20 RPM 调）；env 覆盖不变。
+- 守门测试 +2 文件 33 例（task-anchor：槽解析/合并语义/三出口锚无损/base64 红线/端到端二次压缩锚逐字节不变；barren-breaker：调度语义/结构扫描/runAgent 真压缩端到端+关闭开关对照）+ 既有并发探针补端点分档矩阵；全量 core 1479 + CLI 120 绿、四包 typecheck 0 错。真机 2×2 对照（同一复现任务、窗口压 9 万逼出压缩、官方/网关 × 修复前/后）：四个组合全部正常完成，修复后压缩槽内锚逐字在、摘要未失真、熔断提醒后 2/9 轮自行收尾。
+
+**压缩批并发闸——网关 RPM 限流熔断根治（2026-12-21 当日实锤修复）**：肥会话压缩把全部批次（蚂蚁网关实测 29 批）经 Promise.all 同瞬间砸向摘要辅助模型，低 RPM 限额端点（~20/min）`429 rpm rate limit exceeded` 全灭，连败 3 次即熔断、按旧文案「直接重发重试」火上浇油（当日烧到 6 连败）。
+
+- **`compactBatches` 信号量并发闸**：辅助模型同时在飞的摘要请求恒 ≤3（超出的批次排队等空位、空位移交无计数漂移），abort 链自然传播；单批秒级至数十秒折算 ~10-26 req/min 落在常见限额内，残余 429 由 SDK 内建退避吸收。env `DEEP_SEEK_COMPACT_CONCURRENCY` 可覆盖（clamp 1..8，跨 provider 生效）。
+- **熔断文案限流分岔**：连败错误呈限流形态（status 429 / message 含 429、rate limit、RPM——网关错误体各异的宽匹配）时不再劝「直接重发消息」（重发=又一波突发砸进未恢复的限流窗口），改指引「等约 1 分钟窗口恢复；仍频繁 429 设 `DEEP_SEEK_COMPACT_CONCURRENCY=1`」；非限流根因的旧文案逐字节不变。
+- 守门测试 +2 例：并发探针假 provider 断言在飞峰值 ≤3 且 ≥2（闸生效未退化串行）、进度序列与压缩结果不回归；429 连败文案分岔断言（限流根因 + env 指引 + 不含「直接重发」反指引）。
+
+**web_search 搜索后端 `searchProvider` 配置面（VSCode 设置项 + CLI config.json）**：
+
+- **新设置项 `deepseekerCode.searchProvider`**（下拉：deepseek / tavily / bing / ddg）：联网搜索后端强制指定。**留空=自动**（有 DEEP_SEEK_API_KEY 走 DeepSeek 自家搜索，其次 Tavily，再否则 Bing）；**设置后覆盖 `SEARCH_PROVIDER` 环境变量**（设置项 > env，与兄弟字段同优先级）。第三方 OpenAI 兼容端点场景下搜索走向不再被 env 绑死。
+- **CLI config.json 新增 `searchProvider` 字段**（env 优先，与 apiKey/apiUrl 等同口径）——`~/.deepseeker-code/config.json` 一处即可配齐连接与搜索后端。
+- core 零改动：`pickSearchProvider` 消费端仍直读 env，注入发生在 core 加载前（VSCode 激活期 setEnvIfSet / CLI preload-config），时序天然正确；`SEARCH_PROVIDER` env 作为逃生通道保持有效。
+- 守门：`applyConfigToEnv` 测试扩展（searchProvider 映射断言，8/8 绿）；双端 README 设置/配置表补行 + env 表旧口径修正（值清单补 `deepseek`）。
+
 ## 1.0.88
 
 **子代理调用级 `model` 参数 + 继承修正 + `DEEP_SEEK_SUBAGENT_MODEL` 兜底 env（CC 多模型对齐方案 B+C）**：

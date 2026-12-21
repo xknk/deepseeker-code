@@ -187,7 +187,8 @@ export interface PreparedSubagent {
     /** 收权后的子 agent 工具表。 */
     toolSchemas: CustomTool[];
     /** ★ 解析后的子 agent 生效模型（方案 B，2026-12-18，resolveSubagentModel 四层优先级产物）：
-     *  undefined=四层全未设（RunAgentOptions.model=undefined → runAgent 仍回退 MODEL_NAME）。
+     *  undefined=四层全未设（RunAgentOptions.model=undefined → runAgent 回退 activeProvider.fallbackModel，
+     *  智谱接入方案 §1 收口后）。
      *  runPreparedSubagent 三处消费点（vision 闸门 / modelWindow / RunAgentOptions.model）统一用它。 */
     resolvedModel?: string;
     /** SubagentStart/Stop hook 上下文。 */

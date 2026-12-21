@@ -1,0 +1,161 @@
+{
+  "id": "P5",
+  "title": "thinking:{type} 形态与 reasoning_effort",
+  "entries": [
+    {
+      "tag": "1 enabled(可关档 glm-5.2)",
+      "model": "glm-5.2",
+      "req": {
+        "thinking": {
+          "type": "enabled"
+        }
+      },
+      "status": 200,
+      "body": {
+        "reasoningContent": true,
+        "finish": "length",
+        "usage": {
+          "completion_tokens": 256,
+          "completion_tokens_details": {
+            "reasoning_tokens": 254
+          },
+          "prompt_tokens": 18,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 274
+        }
+      }
+    },
+    {
+      "tag": "2 disabled(可关档 glm-5.2)",
+      "model": "glm-5.2",
+      "req": {
+        "thinking": {
+          "type": "disabled"
+        }
+      },
+      "status": 200,
+      "body": {
+        "reasoningContent": false,
+        "finish": "stop",
+        "usage": {
+          "completion_tokens": 30,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "prompt_tokens": 18,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 48
+        }
+      }
+    },
+    {
+      "tag": "3 disabled+reasoning_effort(可关档 glm-5.2)",
+      "model": "glm-5.2",
+      "req": {
+        "thinking": {
+          "type": "disabled"
+        },
+        "reasoning_effort": "high"
+      },
+      "status": 200,
+      "body": {
+        "reasoningContent": false,
+        "finish": "stop",
+        "usage": {
+          "completion_tokens": 33,
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "prompt_tokens": 18,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 51
+        }
+      }
+    },
+    {
+      "tag": "4 disabled(强制思考档 glm-5.3-flash)",
+      "model": "glm-5.3-flash",
+      "req": {
+        "thinking": {
+          "type": "disabled"
+        }
+      },
+      "status": 200,
+      "body": {
+        "reasoningContent": false,
+        "finish": "stop",
+        "usage": {
+          "completion_tokens": 38,
+          "completion_tokens_details": {
+            "reasoning_tokens": 37
+          },
+          "prompt_tokens": 18,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 56
+        }
+      }
+    },
+    {
+      "tag": "5 enabled+reasoning_effort=low(强制档)",
+      "model": "glm-5.3-flash",
+      "req": {
+        "thinking": {
+          "type": "enabled"
+        },
+        "reasoning_effort": "low"
+      },
+      "status": 200,
+      "body": {
+        "reasoningContent": false,
+        "finish": "stop",
+        "usage": {
+          "completion_tokens": 50,
+          "completion_tokens_details": {
+            "reasoning_tokens": 49
+          },
+          "prompt_tokens": 18,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 68
+        }
+      }
+    },
+    {
+      "tag": "6 enabled+clear_thinking:false+effort=max(强制档推荐形态)",
+      "model": "glm-5.3-flash",
+      "req": {
+        "thinking": {
+          "type": "enabled",
+          "clear_thinking": false
+        },
+        "reasoning_effort": "max"
+      },
+      "status": 200,
+      "body": {
+        "reasoningContent": true,
+        "finish": "length",
+        "usage": {
+          "completion_tokens": 128,
+          "completion_tokens_details": {
+            "reasoning_tokens": 127
+          },
+          "prompt_tokens": 18,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "total_tokens": 146
+        }
+      }
+    }
+  ],
+  "verdict": "可关档(glm-5.2) enabled → 200 且思考确有流出（reasoning_content）；disabled → 200 且无思考流（开关生效）\n   disabled+多余 reasoning_effort → 200，多余参数被忽略（宽容）\n   强制思考档(glm-5.3-flash)传 disabled → 200 收下（思考仍内部跑 reasoning_tokens>0，无文本流出）——套餐端点宽松；标准端点同参为 400/1210（两网关行为不一致）\n   强制档 enabled+effort=low → 200（effort 档位生效，reasoning_tokens 变小；无文本流出）；enabled+clear_thinking:false+effort=max → 200 且思考流出（推荐形态可跑通）"
+}

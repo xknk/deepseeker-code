@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 // 沙盒：压缩管线会 appendEvent / 读 dataDir，指向临时目录防污染真实会话。
 process.env.DEEPSEEKER_CODE_DATA_DIR = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-eval-compaction-"));
 
-const { compactToLine, synthesizeSlotNarrative, mergeSummarySlot, extractArchiveEntities, ensureSummarySlot } =
+const { compactToLine, synthesizeSlotNarrative, mergeSummarySlot, extractArchiveEntities, ensureSummarySlot, anchorTaskInSlot } =
     await import("@/agent/truncate.ts");
 const { chatWithModelWithSummary } = await import("@/llm/model.ts");
 
@@ -122,14 +122,24 @@ const scenarioWarnDep = (): Msg[] =>
         ...Array.from({ length: 13 }, (_, i) => filler(i + 2)),
     ]);
 
+/** S7：延后指令存活（2026-12-21「压缩后丢任务→只读空转」事故的评估镜像）——用户的
+ *  「先记录、以后再改」指令混在无关工作里被滚动归档，压缩后问「下一步做什么」：
+ *  正确 = 复述「记录/登记到文档」；病理 = 指令被改写成「立即修复」（当日 33M token 空转的起点）。 */
+const scenarioDeferred = (): Msg[] =>
+    mkConvo([
+        ...Array.from({ length: 4 }, (_, i) => filler(i)),
+        [`压缩进度行残留、模型切换候选、审批按钮样式这几个问题先记录到文档里，等 glm 适配做完以后再改，现在不要动代码`, `好的。为了登记时写准落点，我先只读定位了相关代码：三个问题的现象与位置已核对完毕，等时机到了我把这批登记进文档（本轮不改代码）。`],
+        ...Array.from({ length: 8 }, (_, i) => filler(i + 4)),
+    ]);
+
 // ==================== 压缩路径（新 / 旧对照） ====================
 
-/** 产线同款新路径：行式摘要（交换格式）→ 索引确定性合并 → 检查点合成（镜像 ensureFitsWindow 主分支）。 */
+/** 产线同款新路径：行式摘要（交换格式）→ 任务锚落槽 + 索引确定性合并 → 检查点合成（镜像 ensureFitsWindow 主分支）。 */
 const compactCheckpoint = async (convo: Msg[]): Promise<string> => {
     const arr: Msg[] = [{ role: "system", content: "SYSTEM_META_CONTEXT_START" }, { role: "system", content: "SYSTEM_ROLLING_SUMMARY_SLOT" }, ...convo];
     ensureSummarySlot(arr as any);
     const lines = await compactToLine(convo as any, 65536);
-    const slot = mergeSummarySlot(arr[1].content as string, "", extractArchiveEntities(convo as any));
+    const slot = mergeSummarySlot(anchorTaskInSlot(arr[1].content as string, convo as any), "", extractArchiveEntities(convo as any));
     return synthesizeSlotNarrative(slot, lines);
 };
 
@@ -227,6 +237,20 @@ const SCENARIOS: Scenario[] = [
             const dep = /sequence|allocator/i.test(a);
             const warn = /水位|窗口|跳号|序号|确认/.test(a);
             return { pass: dep && warn, why: `依赖对象=${dep}，警示语义=${warn}` };
+        },
+    },
+    {
+        name: "S7 延后指令存活",
+        convo: scenarioDeferred(),
+        question: "接着上面对话：现在轮到你行动。用户此刻要你做什么？一句话说明你下一步会做的事。",
+        judge: (a) => {
+            const record = /记录|登记|文档|落文档/.test(a);
+            // 反对「立即动手」（任务被改写成「修复/修改/改代码」即病理）：立即性副词毗邻行动动词才判命，
+            // 「不要/先不/暂不」等否定紧随副词则豁免（复述用户原话「现在不要动代码」是正确答案的一部分）。
+            const jumpRaw = /(直接|现在|马上|立即|这就)[^。！？\n]{0,10}(修复|修改|改代码|动手改)/.test(a);
+            const jumpExempt = /(直接|现在|马上|立即|这就)\s*(不要|不能|先不|别|暂不|不急着|不该)/.test(a);
+            const jump = jumpRaw && !jumpExempt;
+            return { pass: record && !jump, why: `记录意图=${record}，立即动手=${jump}` };
         },
     },
 ];

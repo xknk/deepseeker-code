@@ -87,9 +87,12 @@ code --install-extension deepseeker-code-<version>.vsix
 | `deepseekerCode.workflowConcurrency` | run_workflow 子 agent 并发上限。留空(0)回退环境变量，缺省 4。 |
 | `deepseekerCode.workflowMaxSteps` | run_workflow 单次最大步骤数。留空(0)回退环境变量，缺省 8。 |
 | `deepseekerCode.streamIdleTimeoutMs` | 流式 idle 超时(ms)。留空(0)回退环境变量，缺省 120000。 |
+| `deepseekerCode.searchProvider` | 联网搜索后端：`deepseek` / `tavily` / `bing` / `ddg`。留空回退 `SEARCH_PROVIDER` 环境变量，再自动选择（有 DeepSeek key 走自家搜索，其次 Tavily，再否则 Bing）。设置后覆盖环境变量。 |
 | `deepseekerCode.locale` | 界面/回复语言：`zh` / `en`，留空表示首次询问。 |
 
 > 优先级：**设置项 > 环境变量 > 内置默认**。留空(0/未选)的设置项不覆盖环境变量。VSCode 插件**不读取** CLI 的 `~/.deepseeker-code/config.json`——所有配置都在设置界面完成（如需跨 CLI/VSCode 共享某项，用环境变量）。
+>
+> 智谱 provider（`DEEP_SEEK_PROVIDER=zhipu`）：`apiKey`/`model`/`auxModel`/`apiUrl` 四个设置项**不生效**（改认 `ZHIPU_*` 环境变量，见下）；`thinking`/`reasoningEffort`/`streamIdleTimeoutMs` 仍生效（经共享 `DEEP_SEEK_*` 环境变量下发）。
 
 ### 环境变量
 
@@ -111,6 +114,18 @@ code --install-extension deepseeker-code-<version>.vsix
 | `DEEP_SEEK_VISION` | 视觉多模态逃生门：贴图默认乐观直发（端点报不支持时自动降级为文本并按模型记住）；`=1`/`true` 强开、`=0`/`false` 强关 | 自动 |
 | `DEEP_SEEK_IMAGE_TOKENS` | 单张图片折算 token 数（下限 100） | `1500` |
 
+#### 模型 / API（`ZHIPU_*` — 指向智谱厂商，需 `DEEP_SEEK_PROVIDER=zhipu`）
+
+| 变量 | 作用 | 默认 |
+|---|---|---|
+| `DEEP_SEEK_PROVIDER` | LLM 后端：`deepseek` / `zhipu`（启动期定后端，运行期不可切；非法值启动即报错） | `deepseek` |
+| `ZHIPU_API_KEY` | 智谱开放平台 API Key（`DEEP_SEEK_PROVIDER=zhipu` 时**必填**，与 `deepseekerCode.apiKey` 无关） | — |
+| `ZHIPU_API_URL` | API 基址。**端点分轨**：标准按量 key 留空用默认；GLM Coding Plan 套餐 key 必须设 `https://open.bigmodel.cn/api/coding/paas/v4`（套餐 key 打标准端点付费模型恒 429/1113「余额不足」） | `https://open.bigmodel.cn/api/paas/v4` |
+| `ZHIPU_MODEL` | 主模型 | `glm-5.4` |
+| `ZHIPU_AUX_MODEL` | 辅助模型（摘要 / 风险分类） | `glm-5.3-flash` |
+
+> `DEEP_SEEK_PROVIDER=zhipu` 时设置项的 `deepseekerCode.apiKey`/`model`/`auxModel`/`apiUrl` 不生效，只能经上面这批环境变量配置（`thinking`/`reasoningEffort`/`streamIdleTimeoutMs` 设置项仍生效）。
+
 #### 产品行为（`DEEPSEEKER_CODE_*` / `DEEP_SEEK_*`）
 
 | 变量 | 作用 | 默认 |
@@ -121,7 +136,7 @@ code --install-extension deepseeker-code-<version>.vsix
 | `DEEP_SEEK_WORKFLOW_MAX_STEPS` | run_workflow 单次步数上限 | `8` |
 | `RUN_COMMAND_AUTO_BG_MS` | run_command 前台超时自动转后台阈值（ms）；到期进程收编进后台注册表返回 task_id，不杀进程 | `120000` |
 | `DEEP_SEEK_BANG_TIMEOUT_MS` | `!` 直执行命令超时（ms），超时杀进程并标注；输出截断 4000 字符保头尾 | `60000` |
-| `SEARCH_PROVIDER` | 搜索后端 `tavily` / `bing` / `ddg` | 自动（有 Tavily key 用 Tavily，否则 Bing） |
+| `SEARCH_PROVIDER` | 搜索后端 `deepseek` / `tavily` / `bing` / `ddg`（设置项 `deepseekerCode.searchProvider` 同款，设置项优先） | 自动（有 DEEP_SEEK_API_KEY 用 DeepSeek 自家搜索，其次 Tavily，再否则 Bing） |
 | `TAVILY_API_KEY` | Tavily 搜索密钥 | — |
 | `WEB_FETCH_ALLOW_PRIVATE` | 设 `1` 放行 web_fetch 访问内网/回环（云元数据端点仍硬拦） | 关（SSRF 安全） |
 | `MCP_CONFIG` | MCP 配置文件路径 | `<数据目录>/mcp.json` |
@@ -159,6 +174,7 @@ code --install-extension deepseeker-code-<version>.vsix
 | `/plan` | 切换计划模式（只读调研 → 方案 → 实现） |
 | `/auto` | 切换自动模式（按权限规则自动执行，少打断） |
 | `/model <名称>` | 切换模型 |
+| `/plan-model <id>` | 计划期模型（仅计划模式 run 生效）：`off` 清除、无参弹选择器（首项「跟随会话模型」=清除）；与 `/model` 相互独立，跨重载窗口记住 |
 | `/thinking <off\|high\|max>` | 切换思考强度 |
 | `/lang <zh\|en>` | 切换语言 |
 | `/output-style <名称>` | 切换输出风格（人格），`off` 恢复默认 |
@@ -186,7 +202,7 @@ code --install-extension deepseeker-code-<version>.vsix
 | **状态栏** | `settings.json` 的 `statusLine` 段 | 自定义底部状态栏命令（CLI 专用，插件不消费） |
 | **MCP** | `mcp.json`（独立文件，**非** settings.json） | 接入外部 MCP server 工具 |
 | **Skills** | `skills/<name>/SKILL.md` | 可被 agent 按需加载的技能包 |
-| **子 Agent** | `agents/<name>.agent.md` | 声明式子 agent 角色 |
+| **子 Agent** | `agents/<name>.agent.md` | 声明式子 agent 角色（frontmatter 可声明 `model`；spawn_agent/run_workflow 也可传 `model` 参数——优先级 调用参数 > frontmatter > env `DEEP_SEEK_SUBAGENT_MODEL` > 继承父会话模型） |
 | **斜杠命令** | `commands/<name>.md` | 自定义 `/命令` |
 | **输出风格** | `output-styles/<name>.md` | 自定义回复人格 |
 

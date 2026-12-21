@@ -23,6 +23,7 @@ export interface UserConfig {
     apiUrl?: string;
     model?: string;
     auxModel?: string;
+    searchProvider?: string;
     reasoningEffort?: string;
     thinking?: boolean;
     parallelSafeTools?: boolean;
@@ -52,6 +53,7 @@ export const applyConfigToEnv = (cfg: UserConfig, env: NodeJS.ProcessEnv = proce
     setEnv("DEEP_SEEK_API_URL", cfg.apiUrl);
     setEnv("DEEP_SEEK_MODEL", cfg.model);
     setEnv("DEEP_SEEK_AUX_MODEL", cfg.auxModel);
+    setEnv("SEARCH_PROVIDER", cfg.searchProvider);
     setEnv("DEEP_SEEK_REASONING_EFFORT", cfg.reasoningEffort);
     setEnv("DEEP_SEEK_STREAM_IDLE_TIMEOUT_MS", cfg.streamIdleTimeoutMs);
     setEnv("DEEP_SEEK_WORKFLOW_CONCURRENCY", cfg.workflowConcurrency);

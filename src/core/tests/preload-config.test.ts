@@ -6,12 +6,13 @@ const fresh = (): NodeJS.ProcessEnv => ({});
 
 describe("applyConfigToEnv（config.json → env 映射 / 优先级 / boolean 反向语义）", () => {
     it("字符串字段直传到对应 env", () => {
-        const env = applyConfigToEnv({ apiKey: "k", model: "m", apiUrl: "u", auxModel: "a", reasoningEffort: "max" }, fresh());
+        const env = applyConfigToEnv({ apiKey: "k", model: "m", apiUrl: "u", auxModel: "a", reasoningEffort: "max", searchProvider: "bing" }, fresh());
         assert.equal(env.DEEP_SEEK_API_KEY, "k");
         assert.equal(env.DEEP_SEEK_MODEL, "m");
         assert.equal(env.DEEP_SEEK_API_URL, "u");
         assert.equal(env.DEEP_SEEK_AUX_MODEL, "a");
         assert.equal(env.DEEP_SEEK_REASONING_EFFORT, "max");
+        assert.equal(env.SEARCH_PROVIDER, "bing");
     });
 
     it("数字字段转字符串", () => {

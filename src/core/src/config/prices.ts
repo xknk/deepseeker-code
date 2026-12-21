@@ -62,10 +62,39 @@ export const MODEL_PRICES: Record<string, TieredPrice> = {
         idle: { input: 4.5, output: 13.5, cacheHit: 0.15 },
         peak: { input: 9, output: 27, cacheHit: 0.3 },
     },
+    // —— 智谱 GLM（2026-12-21 核对自 docs.bigmodel.cn/cn/guide/start/pricing 官方定价页 + 模型概览，
+    //     2026-12-18 探针日首核、21 日复核对齐；仅收 selectableModels 平价/免费档，分档价模型不进表）。
+    //     平价制（官网无峰谷）→ idle/peak 同值。5.1/5/5-turbo/4.7 系按输入长度分档，TieredPrice 表达不了，
+    //     不进表（/model 直输可用，价表外=只显 token 不显钱）。
+    "glm-5.4": {
+        idle: { input: 8, output: 28, cacheHit: 2 },
+        peak: { input: 8, output: 28, cacheHit: 2 },
+    },
+    "glm-5.3": {
+        idle: { input: 8, output: 28, cacheHit: 2 },
+        peak: { input: 8, output: 28, cacheHit: 2 },
+    },
+    "glm-5.2": {
+        idle: { input: 8, output: 28, cacheHit: 2 },
+        peak: { input: 8, output: 28, cacheHit: 2 },
+    },
+    "glm-5.3-flash": {
+        idle: { input: 0.8, output: 2.8, cacheHit: 0.23 },
+        peak: { input: 0.8, output: 2.8, cacheHit: 0.23 },
+    },
+    // 免费（模型概览 free 档标注「免费文本模型」，2026-12-21 仍在售；定价页 21 日起不再列免费行——
+    // check-prices 对非 deepseek 条目跳过官网核对，见 scripts/check-prices.ts）
+    "glm-4.7-flash": {
+        idle: { input: 0, output: 0, cacheHit: 0 },
+        peak: { input: 0, output: 0, cacheHit: 0 },
+    },
 };
 
-/** 价格表（含峰谷时段定义）核实日期——过期提示与「换价须重核」红线的锚点。 */
-export const PRICES_VERIFIED_AT = "2026-12-15";
+/** 价格表核实日期——过期提示与「换价须重核」红线的锚点。
+ *  ★ 核对口径（2026-12-21 刷新）：deepseek 三条经 scripts/check-prices.ts 对官网逐项核对（12 项一致）
+ *    后刷戳；glm 五条对 docs.bigmodel.cn 定价页/模型概览人工核对（12-18 探针日首核、12-21 复核同值）。
+ *    全表单一日期戳的语义 = 两家都在当日核过；后续调价须同口径双核再刷。 */
+export const PRICES_VERIFIED_AT = "2026-12-21";
 
 /** 过期提示门槛（天）：超过即 /usage 显「价格表 N 天未复核」——过期必须可见，不静默错钱。 */
 export const PRICES_STALE_DAYS = 30;
@@ -105,6 +134,9 @@ const ENV_OVERRIDE: Partial<ModelPrice> | null = (() => {
 
 /**
  * 取模型单价三元组：按 ts 判峰谷档取表价，env 所设字段逐项覆盖（平价语义）。
+ * ★ env 覆盖门控（智谱接入方案 §3.5，2026-12-21）：不对「表内非 deepseek 模型」生效——用户在
+ *   deepseek 中转场景设过的 DEEP_SEEK_PRICE_* 不得污染 zhipu 表内价（错价记账）；表外模型
+ *   （无表价条目）的「三键全设 = 用户声明完整价格」既有语义保持不变。
  * @param ts 折算时刻（历史记录传记录自身时间；缺省现在）。
  * @returns 无价可用（无表价且 env 三键不全）→ null，上层只显 token 不显钱。
  */
@@ -112,6 +144,7 @@ export const priceFor = (model: string, ts?: Date): ModelPrice | null => {
     const tier = MODEL_PRICES[model];
     const base = tier ? (isBeijingPeak(ts ?? new Date()) ? tier.peak : tier.idle) : undefined;
     if (!ENV_OVERRIDE) return base ?? null;
+    if (tier && !model.startsWith("deepseek-")) return base ?? null;
     const input = ENV_OVERRIDE.input ?? base?.input;
     const output = ENV_OVERRIDE.output ?? base?.output;
     const cacheHit = ENV_OVERRIDE.cacheHit ?? base?.cacheHit;

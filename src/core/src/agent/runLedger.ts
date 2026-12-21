@@ -9,7 +9,7 @@
  *   - costYuanAcc      主模型 token 账（落盘计量面）：usageLog/receipt 的 costYuan，按 effectiveModel
  *                      当时单价折算；无价模型任一轮 → costKnown=false，收尾只显 token 不显钱（null，绝不编数）。
  *   - toolCostYuanAcc  按次计费工具账（DeepSeek Search/Fetch，半分钱级）：receipt/usageLog 的 toolCostYuan。
- *   - auxCostYuanAcc   辅助模型账（压缩摘要 kind='compact' + 风险分类器 kind='classify'，按 AUX_MODEL_NAME
+ *   - auxCostYuanAcc   辅助模型账（压缩摘要 kind='compact' + 风险分类器 kind='classify'，按 activeProvider.auxModel
  *                      计价）：receipt/usageLog 的 auxCostYuan。
  *   - subCostYuanAcc   子 run 展示账（Q12）：仅 receipt.subCostYuan 并列展示；刻意不进 usageLog——
  *                      落盘 costYuan 按 run 自身 usage 记账、读侧按 depth 拆分，子 run 花费若并入会同笔钱计两次。
@@ -30,7 +30,7 @@ import type { UsageSnapshot } from "@/session/transcript.ts";
 import type { AuxUsageReporter } from "./type.ts";
 import { calcCostYuan } from "@/config/prices.ts";
 import { createCostRelay } from "./costRelay.ts";
-import { AUX_MODEL_NAME } from "@/llm/providers/deepseek/client.ts";
+import { activeProvider } from "@/llm/model.ts";
 
 /** 预算硬线倍率（E2）：soft 触顶（nudge 管线）后仍超 budget×此值 → 轮边界硬截断。自武装探测与硬截断判定共用。 */
 export const BUDGET_HARD_LIMIT_RATIO = 1.2;
@@ -93,12 +93,12 @@ export const createRunLedger = (opts: {
         budgetSpentYuan += yuan; // E2 预算圈同轮入账（落盘分账、预算并账）
     };
 
-    /** 辅助模型 usage 入账 + 观察者转发：按 AUX_MODEL_NAME 当时单价折算入落盘辅助账 + 预算圈。
+    /** 辅助模型 usage 入账 + 观察者转发：按 auxModel 当时单价折算入落盘辅助账 + 预算圈。
      *  usage 缺省（流式无统计）或 AUX 无价 → 不计、不阻断；但观察者仍无条件转发——转发丢一轮 =
      *  宿主统计静默缺数；观察者抛错只吞不传（旁路观察者绝不击垮主链路）。 */
     const reportAuxUsage: AuxUsageReporter = (usage, kind) => {
         if (usage) {
-            const cost = calcCostYuan(AUX_MODEL_NAME, { promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens, cachedTokens: usage.cached_tokens });
+            const cost = calcCostYuan(activeProvider.auxModel, { promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens, cachedTokens: usage.cached_tokens });   // ★ 智谱接入（方案 §1 收口 4，2026-12-21）：auxModel=辅助链实际模型，zhipu 下不再按 deepseek 价记账
             if (cost != null && Number.isFinite(cost) && cost > 0) {
                 auxCostYuanAcc += cost;
                 budgetSpentYuan += cost; // E2 预算圈同轮入账（落盘分账、预算并账）

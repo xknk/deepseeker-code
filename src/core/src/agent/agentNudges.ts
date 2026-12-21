@@ -120,6 +120,29 @@ const PLAN_REJECT_TEXT = (n: number): string =>
 export const PLAN_REJECT_FORCE_FINAL_TEXT = (n: number): string =>
     `已中止：计划模式下连续 ${n} 次写类工具调用被拒绝，模型未能产出实现方案。计划阶段到此为止，已查明的事实与调研记录保留在上下文中——你可以：①补充说明需求或放宽约束后重试；②让 agent 跳过计划模式直接实现（需自行确认风险）；③人工接手完成剩余调研。`;
 
+// —— 只读空转熔断（BARREN，2026-12-21「压缩后丢任务→只读空转」事故治理，卡 C）——
+//   病理：任务锚之外的第二道兜底——模型每轮重新找「我该干什么」，只读检索撑满窗口就压缩，压缩后
+//   仍无进展、继续找，循环（当日两次实锤：150+ 轮零正文，33M prompt token）。例行提醒（NUDGE）只是
+//   劝告、可被无视；本熔断给硬出口。
+//   判据：自上次进展以来零写入的前提下，上下文又被成功压缩了第 BARREN_COMPACT_AT 次（= 已读满两个
+//   上下文窗口却颗粒无收）→ 注入一次强提醒（核对 ⟦DSC:TASK⟧ 任务锚 + 限期收尾）；强提醒后
+//   BARREN_FORCE_AFTER 轮仍无进展 → runAgent 轮边界强制交还（stopReason='limit'）。
+//   ★ 进展只认自家写工具 / 委派类工具的成功回执（noteToolOutcome，ok===true）——刻意不解析 shell 命令：
+//     run_command 的「成功」只代表进程退出码为 0，读脚本/跑 grep 也是 0，认它 = 熔断永不触发（两次
+//     事故里命令全在「成功」执行）。委派类（spawn_agent/run_workflow/run_in_background）算进展——
+//     派生是实质动作，子代理回执由父级自行消化。
+//   适用范围：仅主循环（depth 为 0）、非计划模式（计划模式的空转由 PLAN_REJECT 熔断管，不重复兜底）。
+//   env DEEP_SEEK_BARREN_BREAKER=0 关闭（appConfig.barrenBreaker；opts.barrenBreaker 供单测覆盖）。
+//   阶梯：压缩第 2 次 → 强提醒（一次）→ 10 轮观察窗 → 强制交还。
+const BARREN_FENCE = "⟦DSC:BARREN⟧";
+/** 零进展区间内第 N 次成功压缩 → 强提醒。 */
+export const BARREN_COMPACT_AT = 2;
+/** 强提醒后 N 轮仍无进展 → 强制交还。 */
+export const BARREN_FORCE_AFTER = 10;
+const BARREN_TEXT = (limit: number): string => `本轮自开始（或上次写入文件）以来没有任何写入，期间上下文已被压缩 ${BARREN_COMPACT_AT} 次——即已读满两个上下文窗口却颗粒无收，多半是在重复查找已丢失的任务线索。请立即核对摘要槽 ⟦DSC:TASK⟧ 段里的用户指令原文，并在接下来最多 ${limit} 轮内收尾：用最终回复向用户交代——最近一条指令是什么、已查明什么、卡在哪里、建议下一步；若需要用户决策（确认任务范围 / 落点 / 是否继续），现在就问。不要再做新的检索。`;
+/** 进展工具：自家写工具 + 委派 / 后台启动类。只认成功回执（失败 / 被拒不算）。 */
+const PROGRESS_TOOLS = new Set(["edit_file", "write_file", "create_file", "move_file", "notebook_edit", "spawn_agent", "run_workflow", "run_in_background"]);
+
 // —— 文案（集中于此，调措辞不动控制流）——
 const PHANTOM_TEXT = "你的上一条回复没有任何内容、也没有调用任何工具，但任务尚未完成。请继续推进（调用工具或给出实质回答）；若确实受阻、需要用户决策，用 ask_question 说明具体阻塞点。不要返回空回复。";
 const EARLY_FINAL_TEXT = (round: number): string =>
@@ -211,6 +234,8 @@ export const createNudgeScheduler = (opts: {
     /** 预算状态闭包（成本信任链第二环 E2，照 getContextUsage 同构）：spent>=budget 时 pickNudge 在
      *  todo 之后、repeatRetrieval 之前的槽位发一次 soft 提醒。未设预算/子 agent → 调用方传 null。 */
     getBudgetStatus?: () => { spent: number; budget: number } | null;
+    /** 卡 C 只读空转熔断开关覆盖（单测用）；缺省读 appConfig.barrenBreaker（env DEEP_SEEK_BARREN_BREAKER）。 */
+    barrenBreaker?: boolean;
 } = {}): {
     pickNudge: (round: number) => NudgeMsg | null;
     interceptFinal: (finalText: string, round: number) => NudgeFinalHit | null;
@@ -222,6 +247,10 @@ export const createNudgeScheduler = (opts: {
     notePlanWriteRejected: (total: number) => void;
     /** P1-7 已知的累计被拒次数（runAgent 据此对照 FORCE_AT 决定强制收尾）。 */
     planWriteRejections: () => number;
+    /** 卡 C 只读空转熔断：ensureFitsWindow 压缩成功后（compact.done）调用，零进展区间内压缩计数 +1。 */
+    noteCompaction: () => void;
+    /** 卡 C 只读空转熔断：强提醒发出后 BARREN_FORCE_AFTER 轮仍零进展 → true（runAgent 轮边界强制交还）。 */
+    barrenForceDue: (round: number) => boolean;
 } => {
     const firstPrompt = opts.firstPrompt ?? "";
     const planMode = !!opts.planMode;
@@ -267,11 +296,22 @@ export const createNudgeScheduler = (opts: {
     let verifyDone = false;                          // 武装后出现过 ok===true 的验证命令（解除）
     let verifyReported = false;                      // 本 arm 周期已报过 hit（每周期恰好一条记账）
     let verifyPending: NudgeMsg | null = null;       // on 档 fired 的待消费 nudge（下一轮 pickNudge 推给模型）
+    // —— 只读空转熔断状态（per-run，卡 C）——
+    const barrenEnabled = opts.barrenBreaker ?? appConfig.barrenBreaker;
+    const barrenActive = barrenEnabled && !planMode && verifyDepth === 0;  // 仅主循环、非计划模式生效
+    let barrenCompactions = 0;                       // 自上次进展以来的成功压缩数（noteCompaction 增量）
+    let barrenFirmRound = 0;                         // 强提醒发出的轮号（0 = 未发；只发一次）
 
     return {
         pickNudge(round) {
             // 最优先：计划写工具被拒的转向 nudge（P1-7）——模型正卡在被拒循环里，转向提示先于一切常规调度
             if (planRejectPending) { const m = planRejectPending; planRejectPending = null; return m; }
+            // ★ 卡 C 只读空转熔断：零进展区间内第 BARREN_COMPACT_AT 次成功压缩 → 强提醒（只发一次，
+            //   记下轮号供 barrenForceDue 的观察窗计时）。排在计划拒绝之后——计划模式空转有更硬的熔断。
+            if (barrenActive && barrenFirmRound === 0 && barrenCompactions >= BARREN_COMPACT_AT) {
+                barrenFirmRound = round;
+                return { role: 'system', content: `${BARREN_FENCE}\n${BARREN_TEXT(BARREN_FORCE_AFTER)}` };
+            }
             // 最高优先级：首轮对疑似非平凡实现任务引导「先规划」（仅一次，仅非计划模式）
             if (!planFirstSent && round === 1 && !planMode && looksComplex(firstPrompt)) {
                 planFirstSent = true;
@@ -438,6 +478,10 @@ export const createNudgeScheduler = (opts: {
             }
         },
         noteToolOutcome(name, args, ok) {
+            // ★ 卡 C 进展复位（必须早于下方 VERIFY 的 off/!ok 早退——否则 VERIFY 关闭时复位永远走不到，
+            //   barren 计数永不清零、熔断重新武装失败）：自家写工具 / 委派类成功回执 = 有实质进展，
+            //   压缩计数与强提醒轮号清零（重新武装——下次再空转满两个窗口才再触发）。
+            if (ok && PROGRESS_TOOLS.has(name)) { barrenCompactions = 0; barrenFirmRound = 0; }
             // T1 VERIFY_UNPROVEN 信号源（施工单 §2.2②）：只认「成功」——失败的编辑不算改过，失败的命令不算验证。
             //   off 档零判定（连武装都不做，interceptFinal 的 off 分支天然短路，这里省掉无谓的状态翻转）。
             if (verifyMode === 'off' || !ok) return;
@@ -465,6 +509,14 @@ export const createNudgeScheduler = (opts: {
         },
         planWriteRejections() {
             return planRejectCount;
+        },
+        noteCompaction() {
+            // 卡 C：零进展区间内成功压缩计数 +1（达 BARREN_COMPACT_AT 时 pickNudge 发强提醒）。
+            if (barrenActive) barrenCompactions++;
+        },
+        barrenForceDue(round) {
+            // 卡 C：强提醒发出后 BARREN_FORCE_AFTER 轮仍无进展 → 强制交还。
+            return barrenFirmRound > 0 && round - barrenFirmRound >= BARREN_FORCE_AFTER;
         },
     };
 };

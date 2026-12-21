@@ -31,6 +31,7 @@ import { Msg } from "@/session/contextCore.ts";
 import { msgText } from "@/session/contentParts.ts";
 import { outMsg, toolMsg } from "../../type.ts";
 import { AssistantParts, LLMProvider, ProviderStreamChunk, ProviderStreamOpts, ProviderUsage } from "../../provider.ts";
+import { MODEL_NAME, AUX_MODEL_NAME } from "../deepseek/client.ts";
 
 // ============ 剧本类型 ============
 
@@ -178,6 +179,12 @@ export const createReplayProvider = (script: ReplayScript): ReplayProviderHandle
         id: 'replay',
         displayName: 'Replay',
         modelLabel: 'Replay',
+        // 三模型字段（智谱接入方案 §3.1，2026-12-18）：fallbackModel 刻意非空（MODEL_NAME 缺省
+        // deepseek-flash）——回放路径下 trace / usageLog / 校准 / vision 键位与既有产物逐字节一致；
+        // selectableModels=[] 可接受（回放模式 /switch 选择器空）。
+        fallbackModel: MODEL_NAME,
+        auxModel: AUX_MODEL_NAME,
+        selectableModels: [],
         streamChat,
         summarize,
         classifyRisk: async () => script.riskVerdict ?? 'safe',

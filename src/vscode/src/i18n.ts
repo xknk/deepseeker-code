@@ -30,6 +30,8 @@ const STRINGS: Record<UiLocale, Record<string, any>> = {
     noWorkspaceShort: "DeepSeeker-Code：当前没有打开的工作区文件夹。",
     initErrorNoKey:
       "未配置 DeepSeek API Key：请在设置中填写 deepseekerCode.apiKey（或环境变量 DEEP_SEEK_API_KEY），保存后重载窗口。",
+    initErrorNoZhipuKey:
+      "未配置智谱 API Key：请设置环境变量 ZHIPU_API_KEY（搭配 DEEP_SEEK_PROVIDER=zhipu；VSCode 设置项在 zhipu 下不生效），保存后重载窗口。",
     pickRootPlaceholder: "选择 DeepSeeker-Code agent 工作的项目根目录",
     pickRootTitle: "DeepSeeker-Code：选择项目根",
     rootSwitched: (label: string) => `DeepSeeker-Code：主根已切换为 ${label}（已开新会话，历史按项目分桶）`,
@@ -150,6 +152,8 @@ const STRINGS: Record<UiLocale, Record<string, any>> = {
     noWorkspaceShort: "DeepSeeker-Code: no workspace folder is open.",
     initErrorNoKey:
       "DeepSeek API Key not configured: set deepseekerCode.apiKey (or the DEEP_SEEK_API_KEY environment variable), then reload the window.",
+    initErrorNoZhipuKey:
+      "Zhipu API Key not configured: set the ZHIPU_API_KEY environment variable (with DEEP_SEEK_PROVIDER=zhipu; VSCode settings do not apply in zhipu mode), then reload the window.",
     pickRootPlaceholder: "Pick the project root the DeepSeeker-Code agent works in",
     pickRootTitle: "DeepSeeker-Code: select project root",
     rootSwitched: (label: string) => `DeepSeeker-Code: project root switched to ${label} (new session started; history is bucketed per project)`,

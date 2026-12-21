@@ -12,7 +12,8 @@
  *  模型串不透明透传、不破坏既有测试。断言矩阵 ↔ 方案 §7 单测①：
  *   ① 命令层 > 跟随会话模型（planMode=true 且命令层已设 → 覆盖生效）
  *   ② 非 planMode 一律会话模型（命令层/env 层都不越权）
- *   ③ 全未设时行为逐字节不变（streamChat 收到 undefined，与改动前完全一致——回归红线）
+ *   ③ 全未设时落 provider 兜底模型（智谱接入 §1 收口 1 起 effectiveModel 恒非 undefined；假 provider
+ *      fallbackModel 与 env 默认 MODEL_NAME 同值，等价原「透传 undefined」的回归口径）
  *   ④ off 清除（命令层未设）+ env 未设 → 跟随会话模型；纯空白 planModel 视为未设
  */
 import { describe, it, after } from "node:test";
@@ -32,6 +33,9 @@ after(() => clearInterval(keepAlive));
 
 const { setActiveProvider } = await import("@/llm/model.ts");
 const { handleUnifiedChat } = await import("@/serve/chatProcessing.ts");
+// ★ 假 provider 的 fallbackModel 与 env 默认同源（chatProcessing 的 sessionModel 兜底取
+//   activeProvider.fallbackModel；智谱接入方案 §1 收口 1）——测试断言用的是同值 MODEL_NAME。
+const { MODEL_NAME } = await import("@/llm/providers/deepseek/client.ts");
 
 // ============ 录制型 provider（捕获 streamChat 的 opts.model） ============
 
@@ -49,6 +53,11 @@ const createRecordingProvider = () => {
         id: "recording",
         displayName: "Recording",
         modelLabel: "recording",
+        // ★ 智谱接入 §1 收口后 chatProcessing 的 sessionModel 兜底取 activeProvider.fallbackModel
+        //   （此前兜底 MODEL_NAME 与 provider 无关）——假 provider 补上该字段，取与 env 默认同值。
+        fallbackModel: MODEL_NAME,
+        auxModel: MODEL_NAME,
+        selectableModels: [],
         streamChat,
         summarize: async () => ({
             id: "s", object: "chat.completion", created: 0, model: "recording",
@@ -83,16 +92,16 @@ const runTurn = async (sid: string, opts: { planMode?: boolean; model?: string; 
 };
 
 describe("计划期模型覆盖（方案 A）· env 未设 · 命令层矩阵", () => {
-    it("③ 全未设 + planMode=true：streamChat 收到 undefined，行为逐字节不变（回归红线）", async () => {
+    it("③ 全未设 + planMode=true：streamChat 收到 provider 兜底模型（智谱接入 §1 收口 1 后行为）", async () => {
         const { calls, outbound } = await runTurn("pm-none-plan", { planMode: true });
         assert.equal(calls.length, 1, "恰好一次 LLM 调用");
-        assert.equal(calls[0]!.model, undefined, "覆盖前后逐字节：opts.model 未设时原样透传 undefined（不补默认名）");
+        assert.equal(calls[0]!.model, MODEL_NAME, "未 /model 覆盖时 effectiveModel 落 activeProvider.fallbackModel（假 provider 取 MODEL_NAME 同值）");
         assert.match(outbound, /已全部完成/, "run 正常收敛");
     });
 
-    it("③ 全未设 + planMode=false：同样逐字节不变", async () => {
+    it("③ 全未设 + planMode=false：同样落 provider 兜底模型", async () => {
         const { calls } = await runTurn("pm-none-plain", {});
-        assert.equal(calls[0]!.model, undefined, "非计划轮零变化");
+        assert.equal(calls[0]!.model, MODEL_NAME, "非计划轮零覆盖 → provider 兜底");
     });
 
     it("① planMode=true + 命令层已设：覆盖会话模型（命令层生效）", async () => {
@@ -138,7 +147,6 @@ describe("计划期模型覆盖（方案 A）· env 未设 · 命令层矩阵", 
     });
 
     it("§2.6 会话模型未设时 sessionModel 回退 env 默认（与 runAgent effectiveModel 同口径）", async () => {
-        const { MODEL_NAME } = await import("@/llm/providers/deepseek/client.ts");
         const { uiEvents } = await runTurn("pm-ev-fallback", { planMode: true, planModel: "deepseek-plan-a" });
         const ev = uiEvents.find((e) => e?.type === "model.plan_override");
         assert.ok(ev, "事件已发出");

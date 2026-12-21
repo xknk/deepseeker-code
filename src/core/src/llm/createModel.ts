@@ -16,9 +16,6 @@ export {
     MODEL_THINKING_ENABLED,
 } from "./providers/deepseek/client.ts";
 
-/** /model 选择器的内置候选清单（对标 Claude Code /model 的固定选项列表）。
- *  与 DeepSeek 官方当前在售模型同步（2026-12-16 核对：API 400 实测仅认 deepseek-flash / deepseek-v4-pro；
- *  V4.1-Flash 起原生多模态收编进 deepseek-flash，旧实验名 deepseek-flash-vision-exp 已拒收——真机复现见
- *  .ai-docs/computer-use-P0验收工单-2026-12-16.md §九发现 1）。
- *  仅作快捷选择展示，不构成白名单——任意模型 id 仍可 `/model <id>` 直输。 */
-export const SELECTABLE_MODELS = ["deepseek-flash", "deepseek-v4-pro"];
+/** /model 选择器的内置候选清单：定义已迁至 providers/deepseek/index.ts（单一数据源 = provider 目录，
+ *  智谱接入方案 §3.1，2026-12-18），此处 re-export 保持 cli/vscode 既有导入面不变（零改动）。 */
+export { SELECTABLE_MODELS } from "./providers/deepseek/index.ts";

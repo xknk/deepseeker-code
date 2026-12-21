@@ -22,7 +22,7 @@ import { withAgentTraceScope } from "@/observability/sentryTrace.ts";
 import { RunAgentOptions, ThinkingLevel, PermissionMode, AuxUsageReporter } from "@/agent/type.ts";
 import type { Locale } from "@/common/index.ts";
 import { runWithLocale } from "@/common/locale.ts";
-import { PLAN_MODEL_NAME, MODEL_NAME } from "@/llm/providers/deepseek/client.ts";
+import { PLAN_MODEL_NAME } from "@/llm/providers/deepseek/client.ts";
 import { serveT } from "./strings.ts";
 import { createWebRequestApproval } from "@/host/webHost.ts";
 import { RequestApprovalFn, RequestQuestionFn, RequestIdeActionFn } from "@/host/type.ts";
@@ -56,7 +56,7 @@ export interface HostOptions {
     planMode?: boolean;
     /** 权限模式（CLI `/auto`/`--auto`）：auto=工作区内文件编辑分类器智能放行、高危转人工；缺省 default（常规人工审批）。 */
     permissionMode?: PermissionMode;
-    /** per-agent 模型覆盖（CLI /model 用）。缺省回退全局 MODEL_NAME。 */
+    /** per-agent 模型覆盖（CLI /model 用）。缺省回退 activeProvider.fallbackModel。 */
     model?: string;
     /** 计划期模型覆盖（CLI/VSCode /plan-model 用，CC 多模型对齐方案 A，2026-12-18）：仅 planMode=true
      *  的 run 生效，优先级 命令层（本值）> env 层（PLAN_MODEL_NAME）> 跟随会话模型。未设=undefined，
@@ -146,9 +146,12 @@ const handleUnifiedChatRun = async (
     //   的 run 覆盖——三个计划入口（手动 --plan、enter_plan_mode 自主重跑、方案被拒后的后续轮）全覆盖。
     //   下游 4 处 opts?.model 消费点（vision ingest ×2、modelWindow、runAgent model）统一改用覆盖后的值：
     //   窗口解析、vision 闸门、runLedger 计价、trace 落盘自动按生效模型工作；runAgent/streamInference/truncate
-    //   一行不改。回归红线：两者都未设时 planModel 为空串 → effectiveModel === opts?.model，逐字节不变。
+    //   一行不改。回归红线：两者都未设时 planModel 为空串 → effectiveModel === opts?.model?.trim()，逐字节不变。
+    //   ★ 智谱接入（方案 §1 收口 1，2026-12-21）：末层加 activeProvider.fallbackModel 兜底——用户未
+    //     /model 覆盖且无计划期覆盖时 effectiveModel 恒非 undefined，resolveModelWindow 的 MODEL_WINDOWS
+    //     glm 条目与 vision 闸门才能命中 zhipu 默认 id（此前 undefined → 全局 250K 回退，表条目永不命中）。
     const planModel = resolvePlanModel(opts?.planModel); // ★ 命令层 > env 层（与 CLI /status 共用的单一事实源）
-    const effectiveModel = opts?.planMode && planModel ? planModel : opts?.model;
+    const effectiveModel = (opts?.planMode && planModel ? planModel : opts?.model?.trim()) || activeProvider.fallbackModel;
     // ★ 始终经 getOrCreateSessionId：复用已持久化会话；新会话（含 createServer 生成的 uuid）据此"创建即落盘"
     //   身份记录。旧实现 `inbound.sessionId || ...` 因 createServer 总回填 sessionId 而恒 truthy 短路，
     //   新会话从不落 createAt 等元信息，listSessions 只能回退目录 mtime 排序。
@@ -248,7 +251,7 @@ const handleUnifiedChatRun = async (
             sessionId,
             { role: "user", content: userContent },
             sysPrompt,
-            effectiveModel, // ★ vision 自动判定与实际请求模型（opts.model ?? MODEL_NAME）同源；计划期模型覆盖后（方案 A）
+            effectiveModel, // ★ vision 自动判定与实际请求模型同源（末层 provider 兜底，见上方 effectiveModel 注释）；计划期模型覆盖后（方案 A）
         );
         await emitTrace({
             sessionId,
@@ -272,10 +275,11 @@ const handleUnifiedChatRun = async (
             ?? createWebRequestApproval((evt: UIEvent) => sseWrite?.(evt), abortSignal);
         // ★ 计划期模型可见性（CC 多模型对齐方案 A §2.6，2026-12-18）：覆盖【真实生效】才发——planMode=true
         //   且计划期模型已解析出（命令层/env 层）且与生效会话模型不同，三个条件缺一不发（非计划轮 /
-        //   未解析出 / 与会话模型相同 → 零输出）。sessionModel 与 runAgent effectiveModel 兜底同式
-        //   （opts.model 未设回退 MODEL_NAME），比较与展示同口径；trim 后才是 runAgent 实际生效值（env 原样读入）。
+        //   未解析出 / 与会话模型相同 → 零输出）。sessionModel 刻意【不复用】上方 effectiveModel——那是
+        //   plan 覆盖后的值（planMode 命中时 === planModel，比较恒等会吞掉本事件）；本处语义是「会话模型」，
+        //   只把兜底源换成 activeProvider.fallbackModel（plan-model-override.test.ts「覆盖生效时发 model.plan_override 事件」用例钉死会话模型口径）。
         //   解析单一事实源在 core，客户端只渲染本事件、不复刻命令层/env 层回退判断。
-        const sessionModel = opts?.model?.trim() || MODEL_NAME;
+        const sessionModel = opts?.model?.trim() || activeProvider.fallbackModel;
         const planModelEffective = planModel.trim();
         if (opts?.planMode && planModelEffective && planModelEffective !== sessionModel) {
             onUIEvent({ type: 'model.plan_override', model: planModelEffective, sessionModel });

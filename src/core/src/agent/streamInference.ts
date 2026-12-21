@@ -24,7 +24,6 @@ import { appendMessage } from "@/session/transcript.ts";
 import { estimateTokens } from "@/session/contextCore.ts";
 import { msgText, collapseToText, VISION_DEGRADE_NOTE } from "@/session/contentParts.ts";
 import { learnVisionCapability } from "@/llm/visionCapability.ts";
-import { MODEL_NAME } from "@/llm/createModel.ts";
 
 /** sha1 前 10 位短哈希：前缀分段指纹用（只入 trace 供跨会话对比，不上模型）。 */
 const sha1short = (s: string): string => createHash('sha1').update(s).digest('hex').slice(0, 10);
@@ -271,7 +270,7 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
             let chatTrace: ChatTraceHandle | null = null;
             try {
                 chatTrace = startChatTraceSpan({
-                    model: model?.trim() || MODEL_NAME, round, toolCount: cleanedToolSchemas.length, thinkingLevel,
+                    model: model?.trim() || activeProvider.fallbackModel, round, toolCount: cleanedToolSchemas.length, thinkingLevel,
                     // ★ Conversations 回放正文（内容开关门控在模块内）：请求视图逐条取文本
                     messages: inferenceMessages.map(m => ({ role: String((m as any).role), content: msgText((m as any).content) })),
                 });
@@ -448,7 +447,7 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                 //   不再二次 400；transcript 归档原件（含图）不受影响；下一轮 buildContextMessages 经
                 //   enforceVisionGate 按缓存 false 折叠历史——跨 run 行为自动一致。
                 if (activeProvider.isImageUnsupportedError(streamErr) && noOutputYet && !visionDegradedThisRound) {
-                    const effModel = (typeof model === "string" && model.trim()) ? model.trim() : MODEL_NAME;
+                    const effModel = (typeof model === "string" && model.trim()) ? model.trim() : activeProvider.fallbackModel;
                     learnVisionCapability(effModel, false);   // 内存同步生效（重试前即见），落盘异步
                     for (let i = 0; i < message.length; i++) message[i] = collapseToText(message[i], VISION_DEGRADE_NOTE) as Msg;
                     inferenceMessages = withNudgeTail(message, nudgeMsg);   // 重算请求视图（nudge ephemeral 副本）

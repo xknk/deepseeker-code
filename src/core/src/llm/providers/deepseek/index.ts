@@ -7,14 +7,14 @@
  *    buildAssistantMessage（写入挂载）。通用 agent 层零感知该字段——为多厂商铺路（换 provider 即换思考字段协议）。
  *    （ReplayProvider 回放 DeepSeek wire 格式，自带同名字段读写，不在此约束内。）
  */
-import { APIConnectionError } from "openai";
 import { LLMProvider, AssistantParts } from "../../provider.ts";
 import { Msg } from "@/session/contextCore.ts";
 import { outMsg, toolMsg, MsgParams } from "../../type.ts";
-import { getModel, AUX_MODEL_NAME } from "./client.ts";
+import { getModel, AUX_MODEL_NAME, MODEL_NAME } from "./client.ts";
 import { streamChat, stripHistoricalReasoning } from "./stream.ts";
 import { sanitizeChatMessages } from "@/llm/surrogateGuard.ts";
 import { sliceHeadNoSplit } from "@/session/content.ts";
+import { makeErrorClassifiers } from "../shared/errors.ts";
 import type { AuxUsageReporter } from "@/agent/type.ts";
 
 /**
@@ -90,99 +90,25 @@ const classifyRisk = async (
 };
 
 /**
- * 识别 API 返回的「上下文超长」错误（context_length_exceeded）。
- * DeepSeek/OpenAI 兼容协议下为 400，error.code=context_length_exceeded 或 message 含相关关键词。
- * 仅此类错误可降级（强制压缩后重试本轮）；其它 400（如 reasoning_content 缺失）不在此列，走原终止路径。
- * 容错优先：宽匹配 status=400 + 关键词，避免因 SDK/Provider 错误体字段差异漏判。
- * 从 llm/model.ts isContextLengthError 搬迁，逻辑等价。
+ * 错误分类器（shared 工厂 + deepseek 现值参数注入，智谱接入方案 §3.2，2026-12-18）：
+ * 判定逻辑自原四个内联函数原样搬入 shared/errors.ts 的 makeErrorClassifiers（协议级骨架共享），
+ * 此处传 DeepSeek 英文关键词/错误码现值——行为逐字节不变（model.test.ts 等既有错误分类测试为验收线）。
+ * 历史实证注释（SDK cause 链包装 / terminated 补判 / connectivity 分流）随实现迁至工厂内，不再重复。
  */
-const isContextLengthError = (e: any): boolean => {
-    if (!e) return false;
-    const status = e.status ?? e.response?.status;
-    if (status !== 400) return false;
-    const code = e.error?.code ?? e.code;
-    const msg = typeof e.message === 'string' ? e.message : '';
-    return code === 'context_length_exceeded'
-        || /context_length|context length|maximum context|input length|too long|exceed/i.test(msg);
-};
-
-/**
- * 识别「模型不支持图片输入」错误（零配置多模态的降级信号）。
- * DeepSeek 官方对无视觉模型收图返回 400 + "This model does not support image"；OpenAI 兼容端点
- * 常见 400/422 + image 关键词（message 或 error.code）。容错优先：漏判代价 = 用户整轮失败（高），
- * 误判代价 = 一次多余重试 + 一条可被 env=1 翻案的缓存（低），故取宽匹配。与 isContextLengthError
- * 关键词面不相交（超长错误不含 image 词），防御性再排除一次防误吞。
- */
-const isImageUnsupportedError = (e: any): boolean => {
-    if (!e || isContextLengthError(e)) return false;
-    const status = e.status ?? e.response?.status;
-    if (status !== 400 && status !== 422) return false;
-    const code = e.error?.code ?? e.code;
-    const msg = typeof e.message === 'string' ? e.message : '';
-    const codeStr = typeof code === 'string' ? code : '';
-    return /image|multimodal|vision|image_url/i.test(msg) || /image/i.test(codeStr);
-};
-
-/**
- * 识别 API「瞬时」错误（可安全原样重试）：429 限流、5xx 服务端错误、连接级网络复位/超时。
- * 漏判代价 = 用户被一次偶发限流/抖动中断长任务（高），误判代价 = 多一次廉价重试（低），故取宽匹配。
- * 从 llm/model.ts isTransientApiError 搬迁，逻辑等价。
- *
- * ★ openai SDK v6 连接错误包装（2026-12-09 生产实证补）：一切 fetch 层失败被包成 APIConnectionError
- *   （message 恒为 "Connection error."，超时子类恒为 "Request timed out."），真实原因（ECONNREFUSED 等）
- *   藏在 cause 链里——两个旧正则都不命中 → 流式路径判非瞬态、不重试。实证场景：本机代理关闭瞬间，
- *   新会话亚 10ms Connection error 直接终结整轮（同窗长会话因已有连接不受影响）。SDK 非流式路径
-  *   （maxRetries=4）对连接失败本就自动重试（client.js fetch reject 分支），流式路径 maxRetries=0
-  *   单层归本分类器——补上即两层行为对齐。instanceof 之外保留 message 兜底（桩/回放 provider 无 SDK 类型）。
-  *
-  * ★ 流读中断补判（2026-12-14 生产实证，run eea88ee6 第 13 轮）：请求发出 72s 后 llm.error output 恰为
-  *   `terminated`——undici 在【响应体传输中途】被对端/中间代理掐断时抛裸 `TypeError: terminated`，
-  *   cause 才是真实原因（`other side closed` / code `UND_ERR_SOCKET`）。它既不是 APIConnectionError
-  *   （SDK 那层包装只覆盖连接建立阶段），message 也不在旧正则里 → 判非瞬态、不重试，整轮直接终结，
-  *   用户只看到无信息的「（发生错误）」。同会话 2026-12-09 已中过一次同款（第 6 轮 34s 时 terminated），
-  *   属稳定复现的判定缺口而非偶发。两处补齐：① 裸 `terminated` 精确判定；② 沿 cause 链取 message/code
-  *   一并匹配（旧实现只读 cause.code，`other side closed` 明明在名单里却因藏在 cause.message 而错过）。
-  *   用户中止自有 signal.aborted 门控（streamInference 内先 throw + !signal?.aborted 条件），不会误吞。
-  */
- const TRANSIENT_NET_RE = /ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|ENETUNREACH|socket hang up|fetch failed|network error|write EPIPE|other side closed|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|UND_ERR_CLOSED/i;
- /** 沿 cause 链收集 message / code 文本（最多 5 层，防环）：undici 把真实原因埋在 cause 里
-  *  （流中断外层是裸 `terminated`，下一层才是 `other side closed` / `UND_ERR_SOCKET`）。 */
- const errorChainBlob = (e: any): string => {
-     const parts: string[] = [];
-     let cur: any = e;
-     for (let i = 0; i < 5 && cur; i++) {
-         if (typeof cur.message === 'string') parts.push(cur.message);
-         if (typeof cur.code === 'string') parts.push(cur.code);
-         cur = cur.cause;
-     }
-     return parts.join(' | ');
- };
- const isTransientError = (e: any): boolean => {
-     if (!e) return false;
-     const status = e.status ?? e.response?.status;
-     if (status === 429 || (status >= 500 && status <= 599)) return true;
-     if (e instanceof APIConnectionError) return true;   // 含子类 APIConnectionTimeoutError
-     const msg = typeof e.message === 'string' ? e.message : '';
-     if (/^Connection error\.$|^Request timed out\.$/i.test(msg)) return true;
-     // 流读中断：undici 的 TypeError message 恒为裸 terminated（精确匹配，避免吞掉「terminated by user」类业务错误）
-     if (/^terminated$/i.test(msg.trim())) return true;
-     return TRANSIENT_NET_RE.test(errorChainBlob(e));
- };
- /** 连接不可达（本机网络/代理层）与「服务端可达但限流/故障」分流（2026-12-14 用户实测）：
- *  人工开关本机代理时端口瞬间关闭，请求 11~18ms 即失败（ECONNREFUSED / terminated）；链路恢复靠人手
- *  （点托盘→代理软件重启→生效，十几秒到一分钟）——streamInference 据此给独立的长时间预算，
- *  而 429/5xx 仍走短次数预算（账号级限流等不起，快速失败比长等有用）。
- *  429/5xx 明确排除：服务端既然回了状态码，说明连接本身是通的，不属「等网络恢复」场景。
- *  语义上 ⊆ isTransientError（凡本函数认的，后者必认）。 */
- const isConnectivityError = (e: any): boolean => {
- if (!e) return false;
- const status = e.status ?? e.response?.status;
- if (status === 429 || (status >= 500 && status <= 599)) return false;
- if (e instanceof APIConnectionError) return true;   // 含子类 APIConnectionTimeoutError
- const msg = typeof e.message === 'string' ? e.message : '';
- if (/^Connection error\.$|^Request timed out\.$|^terminated$/i.test(msg.trim())) return true;
- return TRANSIENT_NET_RE.test(errorChainBlob(e));
- };
+const { isContextLengthError, isImageUnsupportedError, isTransientError, isConnectivityError } = makeErrorClassifiers({
+    contextLength: {
+        statuses: [400],
+        codes: ["context_length_exceeded"],
+        re: /context_length|context length|maximum context|input length|too long|exceed/i,
+    },
+    imageUnsupported: {
+        statuses: [400, 422],
+        msgRe: /image|multimodal|vision|image_url/i,
+        codeRe: /image/i,
+    },
+    // DeepSeek 现状：429 一律可重试（无厂商不可重试码）
+    transientNoRetryCodes: [],
+});
 
 /**
  * 构造 DeepSeek wire assistant 消息：把推理 / 工具调用零件序列化成 DeepSeek 协议格式。
@@ -197,12 +123,26 @@ const buildAssistantMessage = (parts: AssistantParts): Msg => ({
     ...(parts.toolCalls ? { tool_calls: parts.toolCalls } : {}),
 } as Msg);
 
+/** /model 选择器的内置候选清单（对标 Claude Code /model 的固定选项列表）。
+ *  与 DeepSeek 官方当前在售模型同步（2026-12-16 核对：API 400 实测仅认 deepseek-flash / deepseek-v4-pro；
+ *  V4.1-Flash 起原生多模态收编进 deepseek-flash，旧实验名 deepseek-flash-vision-exp 已拒收——真机复现见
+ *  .ai-docs/computer-use-P0验收工单-2026-12-16.md §九发现 1）。
+ *  仅作快捷选择展示，不构成白名单——任意模型 id 仍可 `/model <id>` 直输。
+ *  ★ 智谱接入（2026-12-18）：自 createModel.ts 迁入（单一数据源 = provider 目录），createModel.ts
+ *    re-export 保持 cli/vscode 既有导入面不变。 */
+export const SELECTABLE_MODELS = ["deepseek-flash", "deepseek-v4-pro"];
+
 /** DeepSeek LLMProvider 实例。
- *  displayName/modelLabel 在 Step 10 迁入 systemPrompt.ts 的 buildSystemPrompt，拼装身份段（字节级等价原硬编码）。 */
+ *  displayName/modelLabel 在 Step 10 迁入 systemPrompt.ts 的 buildSystemPrompt，拼装身份段（字节级等价原硬编码）。
+ *  ★ 三模型字段（智谱接入方案 §3.1，2026-12-18）：fallbackModel=会话模型缺省兜底、auxModel=辅助链实际
+ *    模型（runLedger 计价用，第二笔接入）、selectableModels=/switch 候选源（第二笔接线）。 */
 export const deepseekProvider: LLMProvider = {
     id: 'deepseek',
     displayName: 'DeepSeeker-Code',
     modelLabel: 'DeepSeek',
+    fallbackModel: MODEL_NAME,
+    auxModel: AUX_MODEL_NAME,
+    selectableModels: SELECTABLE_MODELS,
     streamChat,
     summarize,
     classifyRisk,

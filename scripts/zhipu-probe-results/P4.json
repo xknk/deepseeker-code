@@ -1,0 +1,41 @@
+{
+  "id": "P4",
+  "title": "流式末包 usage / cached_tokens 字段",
+  "entries": [
+    {
+      "tag": "第一发(建立缓存,无 stream_options)",
+      "model": "glm-5.3-flash",
+      "req": {
+        "max_tokens": 64,
+        "thinking": {
+          "type": "enabled"
+        },
+        "stream_options": "(未带)"
+      },
+      "status": 200,
+      "body": {
+        "frameCount": 43,
+        "lastFrames": [
+          "{\"id\":\"20261218171707c860922a5f254f39\",\"created\":1797585428,\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"OK\"}}]}",
+          "{\"id\":\"20261218171707c860922a5f254f39\",\"created\":1797585428,\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}],\"usage\":{\"prompt_tokens\":10289,\"completion_tokens\":45,\"total_tokens\":10334,\"prompt_tokens_details\":{\"cached_tokens\":10240},\"completion_tokens_details\":{\"reasoning_tokens\":42}}}",
+          "[DONE]"
+        ]
+      },
+      "note": "看末帧是否含 usage、字段路径是否 prompt_tokens_details.cached_tokens"
+    },
+    {
+      "tag": "第二发(复用缓存)",
+      "model": "glm-5.3-flash",
+      "status": 200,
+      "body": {
+        "frameCount": 63,
+        "lastFrames": [
+          "{\"id\":\"2026121817171301bfbd4f5df3432b\",\"created\":1797585433,\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\" cache filling. The\"}}]}",
+          "{\"id\":\"2026121817171301bfbd4f5df3432b\",\"created\":1797585433,\"object\":\"chat.completion.chunk\",\"model\":\"glm-5.3-flash\",\"choices\":[{\"index\":0,\"finish_reason\":\"length\",\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}],\"usage\":{\"prompt_tokens\":10289,\"completion_tokens\":64,\"total_tokens\":10353,\"prompt_tokens_details\":{\"cached_tokens\":10240},\"completion_tokens_details\":{\"reasoning_tokens\":63}}}",
+          "[DONE]"
+        ]
+      }
+    }
+  ],
+  "verdict": "末帧 usage 字段路径实测：prompt_tokens_details.cached_tokens=10240（第一发基线=10240）。整帧原文见 P4.json。 缓存命中有回报——HUD 缓存命中率在 zhipu 下可用。"
+}
