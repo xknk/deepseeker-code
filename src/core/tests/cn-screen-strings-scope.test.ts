@@ -31,9 +31,9 @@ const WHITELIST: Record<string, number> = {
     "src/core/src/agent/backgroundTool.ts": 0,
     "src/core/src/agent/agentWake.ts": 5,
     "src/core/src/agent/subagent.ts": 15,  // 残留=续跑说明/身份/汇报要求等模型面提示词块（§二不动）
-    "src/core/src/agent/truncate.ts": 40,
+    "src/core/src/agent/truncate.ts": 41,   // 卡 A 任务锚（2026-12-21）：HEAD 基线实测 38（旧白名单 40 过时）+ 新增 4 行模型面串（TASK_HEADER / TASK_LABELS / directiveTextOf 标签防护正则行 / clipDirective recall 尾注）− mergeSummarySlot 手拼改走 assembleSlot 删 1 行索引头串 = 41
     "src/core/src/agent/systemPrompt.ts": 8,
-    "src/core/src/agent/agentNudges.ts": 13,
+    "src/core/src/agent/agentNudges.ts": 14,   // 13→14（2026-12-21 卡 C 只读空转熔断）：BARREN_TEXT 强提醒文案 1 行（模型面提示词，指到 ⟦DSC:TASK⟧ 任务锚）
     "src/core/src/agent/streamInference.ts": 11,   // 9→11（2026-12-14 连接类重试分流）：新增 1 处连接类退避日志（累计等待 x/120s）+ attemptLabel 变量从 console.warn 行拆出，均为 console.warn 终端日志（非上屏文本，与同行既有 9 处同性质）
     "src/core/src/serve/chatProcessing.ts": 8,
     "src/core/src/serve/createServer.ts": 1,   // 残留 1 行=行尾注释里的引号文本（非字符串字面量）

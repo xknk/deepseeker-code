@@ -388,27 +388,35 @@ const makeConcurrencyProbeProvider = () => {
 
 describe("compactBatches 并发闸（RPM 限流治理，2026-12-21）", () => {
     it("4 单元多批压缩：在飞峰值 ≤3（闸生效）且 ≥2（未退化串行），进度序列与压缩结果不受影响", async () => {
-        const { provider, stats } = makeConcurrencyProbeProvider();
-        const messageArr = buildManyBatchHistory(4);
-        const uiEvents: any[] = [];
+        // ★ 卡 F：并发路数按端点分档后默认值随端点变化，本用例显式钉 env=3（行为与函数化前一致）。
+        const prevConc = process.env.DEEP_SEEK_COMPACT_CONCURRENCY;
+        process.env.DEEP_SEEK_COMPACT_CONCURRENCY = "3";
+        try {
+            const { provider, stats } = makeConcurrencyProbeProvider();
+            const messageArr = buildManyBatchHistory(4);
+            const uiEvents: any[] = [];
 
-        await withProvider(provider, async () => {
-            await ensureFitsWindow({
-                ...buildEvent("compact-concurrency-gate", messageArr),
-                onUIEvent: (e: any) => uiEvents.push(e),
+            await withProvider(provider, async () => {
+                await ensureFitsWindow({
+                    ...buildEvent("compact-concurrency-gate", messageArr),
+                    onUIEvent: (e: any) => uiEvents.push(e),
+                });
             });
-        });
 
-        // 批数校验：4 个大单元各独占一批（另加槽合成 1 次 = 5 次调用）→ 超出并发闸 3，第 4 批确实排过队
-        assert.ok(stats.calls > 3, `应产生 >3 次摘要调用（多批 + 槽合成），实际 ${stats.calls}`);
-        assert.ok(stats.maxInFlight <= 3, `辅助模型同时在飞峰值应 ≤ 并发闸 3，实际 ${stats.maxInFlight}`);
-        assert.ok(stats.maxInFlight >= 2, `在飞峰值应 ≥2（闸允许真实并行，未退化串行），实际 ${stats.maxInFlight}`);
-        // 进度事件契约不回归：0..N 单调递增、total 一致、compact.done 收敛
-        const prog = uiEvents.filter((e) => e.type === "compact.progress");
-        const total = prog[0].total;
-        assert.deepEqual(prog.map((e) => e.done), Array.from({ length: total + 1 }, (_, i) => i));
-        assert.ok(uiEvents.some((e) => e.type === "compact.done"), "压缩确有释放后应发 compact.done");
-        assert.equal(messageArr.length, 3, `压缩后应只剩 system+摘要槽+保留区，实际 ${messageArr.length}`);
+            // 批数校验：4 个大单元各独占一批（另加槽合成 1 次 = 5 次调用）→ 超出并发闸 3，第 4 批确实排过队
+            assert.ok(stats.calls > 3, `应产生 >3 次摘要调用（多批 + 槽合成），实际 ${stats.calls}`);
+            assert.ok(stats.maxInFlight <= 3, `辅助模型同时在飞峰值应 ≤ 并发闸 3，实际 ${stats.maxInFlight}`);
+            assert.ok(stats.maxInFlight >= 2, `在飞峰值应 ≥2（闸允许真实并行，未退化串行），实际 ${stats.maxInFlight}`);
+            // 进度事件契约不回归：0..N 单调递增、total 一致、compact.done 收敛
+            const prog = uiEvents.filter((e) => e.type === "compact.progress");
+            const total = prog[0].total;
+            assert.deepEqual(prog.map((e) => e.done), Array.from({ length: total + 1 }, (_, i) => i));
+            assert.ok(uiEvents.some((e) => e.type === "compact.done"), "压缩确有释放后应发 compact.done");
+            assert.equal(messageArr.length, 3, `压缩后应只剩 system+摘要槽+保留区，实际 ${messageArr.length}`);
+        } finally {
+            if (prevConc === undefined) delete process.env.DEEP_SEEK_COMPACT_CONCURRENCY;
+            else process.env.DEEP_SEEK_COMPACT_CONCURRENCY = prevConc;
+        }
     });
 
     it("连败全为限流（429 rpm）→ 熔断文案指限流根因 + 等待指引（不再劝「直接重发」）", async () => {
@@ -439,5 +447,113 @@ describe("compactBatches 并发闸（RPM 限流治理，2026-12-21）", () => {
 
         const store = await getRollingState(sessionId);
         assert.equal(store.consecutiveFailures, 3, "连败计数应落盘累计");
+    });
+});
+
+// ==================== 卡 F：并发路数按端点分档（2026-12-21） ====================
+//
+// COMPACT_CONCURRENCY 常量函数化为 compactConcurrency()（调用时读 env，勿模块加载期——TDZ）：env ≥1 的数
+// → floor + clamp 1..8；否则官方 DeepSeek 端点默认 8、第三方端点默认 3（蚂蚁网关 RPM 实锤口径）。
+// 官方 = DEEP_SEEK_API_URL 未设/为空，或主机名为 deepseek.com 及其子域；非法 URL 保守按第三方。
+
+const { compactConcurrency, isOfficialDeepSeekEndpoint } = await import("@/agent/truncate.ts");
+
+/** env 临时改写 + finally 恢复（undefined = 删除；每个用例自带恢复，防污染同文件其他用例）。 */
+const withEnv = async (env: Record<string, string | undefined>, fn: () => Promise<void>): Promise<void> => {
+    const saved: Record<string, string | undefined> = {};
+    for (const k of Object.keys(env)) saved[k] = process.env[k];
+    try {
+        for (const [k, v] of Object.entries(env)) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+        }
+        await fn();
+    } finally {
+        for (const [k, v] of Object.entries(saved)) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+        }
+    }
+};
+
+describe("compactConcurrency 端点分档（卡 F 取值逻辑，函数级）", () => {
+    it("官方端点判定：未设/为空 = 官方；deepseek.com 及子域 = 官方；第三方/非法 URL = 非官方", async () => {
+        await withEnv({ DEEP_SEEK_API_URL: undefined }, async () => {
+            assert.equal(isOfficialDeepSeekEndpoint(), true, "未设 = 官方默认");
+        });
+        await withEnv({ DEEP_SEEK_API_URL: "" }, async () => {
+            assert.equal(isOfficialDeepSeekEndpoint(), true, "空串 = 官方默认");
+        });
+        for (const url of ["https://api.deepseek.com/v1", "https://api.deepseek.com", "https://deepseek.com/v1"]) {
+            await withEnv({ DEEP_SEEK_API_URL: url }, async () => {
+                assert.equal(isOfficialDeepSeekEndpoint(), true, `${url} = 官方（子域）`);
+            });
+        }
+        for (const url of ["https://maas-api.antdigital.com/v4", "https://api.example.com/v1", "https://deepseek.com.evil.io/v1", "not a url"]) {
+            await withEnv({ DEEP_SEEK_API_URL: url }, async () => {
+                assert.equal(isOfficialDeepSeekEndpoint(), false, `${url} = 非官方（含伪装子域 deepseek.com.evil.io 与非法 URL 保守档）`);
+            });
+        }
+    });
+
+    it("env 显式数：3 → 3；9 → clamp 8；2.7 → 向下取整 2；0/负数/abc → 按端点默认", async () => {
+        await withEnv({ DEEP_SEEK_API_URL: undefined, DEEP_SEEK_COMPACT_CONCURRENCY: "3" }, async () => {
+            assert.equal(compactConcurrency(), 3);
+        });
+        await withEnv({ DEEP_SEEK_API_URL: undefined, DEEP_SEEK_COMPACT_CONCURRENCY: "9" }, async () => {
+            assert.equal(compactConcurrency(), 8, "env=9 clamp 到上限 8");
+        });
+        await withEnv({ DEEP_SEEK_API_URL: undefined, DEEP_SEEK_COMPACT_CONCURRENCY: "2.7" }, async () => {
+            assert.equal(compactConcurrency(), 2, "向下取整");
+        });
+        await withEnv({ DEEP_SEEK_API_URL: undefined, DEEP_SEEK_COMPACT_CONCURRENCY: "0" }, async () => {
+            assert.equal(compactConcurrency(), 8, "0 不满足 ≥1 → 官方默认 8");
+        });
+        await withEnv({ DEEP_SEEK_API_URL: undefined, DEEP_SEEK_COMPACT_CONCURRENCY: "-2" }, async () => {
+            assert.equal(compactConcurrency(), 8, "负数 → 官方默认 8");
+        });
+        await withEnv({ DEEP_SEEK_API_URL: undefined, DEEP_SEEK_COMPACT_CONCURRENCY: "abc" }, async () => {
+            assert.equal(compactConcurrency(), 8, "非数 → 按端点默认（官方 8）");
+        });
+        await withEnv({ DEEP_SEEK_API_URL: "https://maas-api.antdigital.com/v4", DEEP_SEEK_COMPACT_CONCURRENCY: "abc" }, async () => {
+            assert.equal(compactConcurrency(), 3, "非数 → 按端点默认（第三方 3）");
+        });
+    });
+});
+
+describe("compactConcurrency 端点分档（卡 F，并发探针端到端）", () => {
+    it("env 未设 + DEEP_SEEK_API_URL 未设（官方默认）→ 闸 8：4 批全并发（峰值 ≥4 证明非 3）且 ≤8", async () => {
+        await withEnv({ DEEP_SEEK_COMPACT_CONCURRENCY: undefined, DEEP_SEEK_API_URL: undefined }, async () => {
+            const { provider, stats } = makeConcurrencyProbeProvider();
+            const messageArr = buildManyBatchHistory(4);
+            await withProvider(provider, async () => {
+                await ensureFitsWindow({ ...buildEvent("conc-official-default", messageArr), onUIEvent: () => { } });
+            });
+            assert.ok(stats.maxInFlight >= 4, `官方默认 8 路，4 批应全并发（峰值 ${stats.maxInFlight}，若误走 3 会是 3）`);
+            assert.ok(stats.maxInFlight <= 8, `峰值不得超 8（实际 ${stats.maxInFlight}）`);
+        });
+    });
+
+    it("env 未设 + DEEP_SEEK_API_URL 指向第三方 → 闸 3：峰值 ≤3 且 ≥2（未退化串行）", async () => {
+        await withEnv({ DEEP_SEEK_COMPACT_CONCURRENCY: undefined, DEEP_SEEK_API_URL: "https://maas-api.antdigital.com/v4" }, async () => {
+            const { provider, stats } = makeConcurrencyProbeProvider();
+            const messageArr = buildManyBatchHistory(4);
+            await withProvider(provider, async () => {
+                await ensureFitsWindow({ ...buildEvent("conc-thirdparty", messageArr), onUIEvent: () => { } });
+            });
+            assert.ok(stats.maxInFlight <= 3, `第三方默认 3 路（峰值 ${stats.maxInFlight}）`);
+            assert.ok(stats.maxInFlight >= 2, `未退化串行（峰值 ${stats.maxInFlight}）`);
+        });
+    });
+
+    it("env=3 显式覆盖（官方端点下也生效）→ 峰值 ≤3", async () => {
+        await withEnv({ DEEP_SEEK_COMPACT_CONCURRENCY: "3", DEEP_SEEK_API_URL: undefined }, async () => {
+            const { provider, stats } = makeConcurrencyProbeProvider();
+            const messageArr = buildManyBatchHistory(4);
+            await withProvider(provider, async () => {
+                await ensureFitsWindow({ ...buildEvent("conc-explicit3", messageArr), onUIEvent: () => { } });
+            });
+            assert.ok(stats.maxInFlight <= 3, `env=3 显式覆盖（峰值 ${stats.maxInFlight}）`);
+        });
     });
 });

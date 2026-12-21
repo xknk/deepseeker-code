@@ -128,6 +128,11 @@ export const appConfig = {
      *  dry 跑满一周后按 would_fire 率（fired/(fired+verified+disclaimed)）与免责吃掉比例定，勿提前拍脑袋。 */
     verifyFenceMode: (process.env.DEEP_SEEK_VERIFY_FENCE === 'off' ? 'off'
         : process.env.DEEP_SEEK_VERIFY_FENCE === 'on' ? 'on' : 'dry') as 'off' | 'dry' | 'on',
+    /** ★ 只读空转熔断（2026-12-21「压缩后丢任务→只读空转」事故治理，卡 C）：零进展（无自家写工具/委派类
+     *  成功回执）区间内第 2 次成功压缩 → 强提醒（核对任务锚 + 限期收尾）；强提醒后 10 轮仍无进展 →
+     *  轮边界强制交还（stopReason='limit'）。仅主循环（depth=0）、非计划模式生效。
+     *  反向语义（默认开）：设 DEEP_SEEK_BARREN_BREAKER=0 关闭。 */
+    barrenBreaker: process.env.DEEP_SEEK_BARREN_BREAKER !== "0",
 };
 
 // —— P1-4 按模型的上下文窗口（内核审查报告第二批） ——
@@ -181,6 +186,7 @@ export const ENV_SOURCES: Record<string, string> = {
     inboxSteering: "DEEP_SEEK_INBOX",
     hookRewrite: "DEEP_SEEK_HOOK_REWRITE",
     verifyFenceMode: "DEEP_SEEK_VERIFY_FENCE",
+    barrenBreaker: "DEEP_SEEK_BARREN_BREAKER",
 };
 
 /** 配置值来源标签：内置默认 / 环境变量 / 全局 settings.json / 项目 settings.json（后者覆盖前者）。 */

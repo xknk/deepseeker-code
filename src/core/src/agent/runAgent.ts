@@ -21,7 +21,7 @@ import { createUUID } from "@/common/index.ts";
 import { estimateTokens } from "@/session/contextCore.ts";
 import { msgText } from "@/session/contentParts.ts";
 import { getCalibration, updateCalibration } from "@/session/store.ts";
-import { ensureFitsWindow } from "./truncate.ts";
+import { ensureFitsWindow, latestTaskAnchor } from "./truncate.ts";
 import { AgentEvent, RunAgentEvents, RunAgentOptions, WindowCheckInfo } from "./type.ts";
 import { agentT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 import { dispatch } from "@/tool/hooks.ts";
@@ -354,7 +354,8 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                         // ★ P0-2：压缩摘要（summarize）的 aux usage 回传计价（见 reportAuxUsage 声明处）
                         onAuxUsage: reportAuxUsage,
                         // ★ H1：旁路数 compact.done 供 context.usage.compactCount（透传不拦截）
-                        onUIEvent: (evt) => { if (evt.type === 'compact.done') runCompactCount++; options.onUIEvent?.(evt); },
+                        // ★ 卡 C：压缩成功同步回报调度器——零进展区间内压缩计数 +1（只读空转熔断判据）。
+                        onUIEvent: (evt) => { if (evt.type === 'compact.done') { runCompactCount++; nudges.noteCompaction(); } options.onUIEvent?.(evt); },
                         // ★ M1：判定快照出口（含 noop；抛异常路径不回调——那轮推理本就不发生）
                         onWindowCheck: (check) => { lastWindowCheck = check; },
                     }
@@ -614,6 +615,15 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             if (options.planMode && planWriteRej >= PLAN_REJECT_FORCE_AT) {
                 stopReason = 'limit';
                 yield { type: 'final', text: PLAN_REJECT_FORCE_FINAL_TEXT(planWriteRej) };
+                return;
+            }
+            // ★ 卡 C 只读空转熔断：强提醒（⟦DSC:BARREN⟧）发出后 BARREN_FORCE_AFTER 轮仍零写入 →
+            //   轮边界强制交还（stopReason='limit'，与计划拒绝熔断同形态）。final 文案带出摘要槽
+            //   最近一条任务锚原文（latestTaskAnchor）——用户一眼看到「它以为在干什么」，
+            //   判断该纠正范围还是直接给结论，不再陪只读空转烧窗口。
+            if (nudges.barrenForceDue(round)) {
+                stopReason = 'limit';
+                yield { type: 'final', text: agentT().barrenForceFinal(latestTaskAnchor(message[1]?.content)) };
                 return;
             }
         }

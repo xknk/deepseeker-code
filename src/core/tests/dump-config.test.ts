@@ -50,14 +50,15 @@ describe("dumpEffectiveConfig 结构与脱敏（in-process）", () => {
         assert.equal(dump.sources.traceRetentionDays, "default");
     });
 
-    it("envVars 表：字段 → 变量名映射完整（12 项 spot check）", () => {
+    it("envVars 表：字段 → 变量名映射完整（13 项 spot check）", () => {
         const dump = dumpEffectiveConfig();
         assert.equal(dump.envVars.hookRewrite, "DEEP_SEEK_HOOK_REWRITE");
         assert.equal(dump.envVars.inboxSteering, "DEEP_SEEK_INBOX");
         assert.equal(dump.envVars.dataDir, "DEEPSEEKER_CODE_DATA_DIR");
         assert.equal(dump.envVars.runCommandAutoBgMs, "RUN_COMMAND_AUTO_BG_MS");
         assert.equal(dump.envVars.verifyFenceMode, "DEEP_SEEK_VERIFY_FENCE", "T1 VERIFY_UNPROVEN 三档开关（2026-11-13 登记）");
-        assert.equal(Object.keys(dump.envVars).length, 12, "卡 3 删两个回退开关后 14→12");
+        assert.equal(dump.envVars.barrenBreaker, "DEEP_SEEK_BARREN_BREAKER", "卡 C 只读空转熔断开关（2026-12-21 登记）");
+        assert.equal(Object.keys(dump.envVars).length, 13, "卡 C 新增 barrenBreaker 后 12→13");
     });
 
     it("settingsFiles：全局 = dataDir/settings.json；项目 = cwd/.deepseeker-code/settings.json；存在性现查", async () => {

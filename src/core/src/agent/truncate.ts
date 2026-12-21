@@ -10,6 +10,11 @@
  *     当上下文 token 超过阈值时，把旧消息分批压缩成摘要，写入 messageArr[1] 的“滚动摘要槽”，
  *     并把快照落盘（含连续失败熔断，防止天价账单死循环）。
  *
+ *  4) 任务锚（⟦DSC:TASK⟧，2026-12-21「压缩后丢任务→只读空转」事故治理）：最近 2 条有实质内容的
+ *     用户指令原文由代码在每次压缩时原样保存在摘要槽槽首——压缩不改写、随槽进入摘要请求、
+ *     没有新指令时沿用旧锚（见 anchorTaskInSlot / assembleSlot）；「目标/下一步」等叙述须与锚一致，
+ *     用户对范围与时限的限定以其原话为准。锚是无损段：与实体索引同列代码侧回写位。
+ *
  *  与 runAgent 的约定：messageArr[0] 为系统提示词、messageArr[1] 为滚动摘要槽、其余为活动消息。
  */
 import { appConfig, resolveModelWindow } from "@/config/index.ts";
@@ -220,6 +225,27 @@ export const compactBatch = async (batch: Msg[], signal?: AbortSignal, tailConte
 //     - 叙述行…
 //     ⟦DSC:CONSTRAINTS⟧
 //     - 用户明示的约束行…（段可为整段缺省）
+//
+//  · ⟦DSC:TASK⟧ 任务锚（2026-12-21「压缩后丢任务→只读空转」事故治理）：位于槽首（在 ARCHIVE-INDEX
+//    标记之前），代码侧维护、压缩不改写——见下方 TASK_HEADER 与 anchorTaskInSlot。
+
+// ==================== 任务锚 ⟦DSC:TASK⟧（2026-12-21「压缩后丢任务→只读空转」事故治理） ====================
+//
+// ★ 病理（当日 33M token 两次复现）：用户指令与工具结果同优先级滚动归档，几轮后指令被归档、
+//   窗口里只剩「继续」；叙述段 800 字重写区把「记录一下，以后再改」改写成「立即修复+已修」——
+//   模型每轮重新找「我该干什么」，读满窗口就压缩、任务又丢，空转循环。治理 = 指令原文由代码保真：
+//   · 锚内容 = 最近 TASK_ANCHOR_KEEP 条「有实质内容的用户指令」原文（非 user / 空文本 / 系统注入 /
+//     纯续跑词不计），每次压缩时扫描本轮全部活动消息（归档区 + 保留区）合并进槽（anchorTaskInSlot）；
+//   · 锚随槽进入摘要请求（叙述合成模型能读到它，「目标/下一步」与它一致），重建时按旧值原样回写
+//     （assembleSlot 透传，applyConstraintProtection / mergeSummarySlot 出口共用）——锚无损是硬约束；
+//   · 槽结构防护：指令原文里的 ⟦ 与标签冒号入槽前做同长替换（防原文冒充槽标记/条目标签行），
+//     超长截断防劈代理对（sliceHeadNoSplit）并标注可 recall 取回。
+
+export const TASK_MARK = '⟦DSC:TASK⟧';
+const TASK_HEADER = '⟦DSC:TASK⟧ 用户指令原文（系统原样保留，压缩不改写）——「目标/下一步」须与它一致，用户对范围与时限的限定（如「先记录、以后再改」「只验证不改代码」）以其原话为准：';
+const TASK_LABELS = ['- 最近一条：', '- 此前一条：'] as const;
+const TASK_ANCHOR_KEEP = 2;
+const TASK_ANCHOR_MAX_CHARS = 1500;
 
 /** 实体索引去重后的全局上限（超限按 LRU 淘汰：最久未使用的先出——见下方 usage 表；无表退化保新弃旧） */
 const ARCHIVE_INDEX_MAX_ENTRIES = 120;
@@ -307,13 +333,22 @@ export const extractArchiveEntities = (batch: Msg[]): string[] => {
     return found.slice(0, ARCHIVE_INDEX_BATCH_CAP);
 }
 
-/** 解析摘要槽为 { index, notes, constraints }。无标记的旧格式（或空槽）→ 全部当叙述，索引/约束为空。 */
-export const parseSummarySlot = (content: string): { index: string[]; notes: string; constraints: string[] } => {
+/** 解析摘要槽为 { index, notes, constraints, task }。无标记的旧格式（或空槽）→ 全部当叙述，索引/约束/任务锚为空；
+ *  任务锚段位于槽首（⟦DSC:TASK⟧ 标记行在 ARCHIVE-INDEX 标记之前），正文 = 头部行之后到索引标记之前。 */
+export const parseSummarySlot = (content: string): { index: string[]; notes: string; constraints: string[]; task: string } => {
     const raw = content ?? '';
     const idxMark = raw.indexOf('⟦DSC:ARCHIVE-INDEX⟧');
     const notesMark = raw.indexOf('⟦DSC:ARCHIVE-NOTES⟧');
     const consMark = raw.indexOf('⟦DSC:CONSTRAINTS⟧');
-    if (idxMark === -1 || notesMark === -1 || notesMark < idxMark) return { index: [], notes: raw, constraints: [] };
+    if (idxMark === -1 || notesMark === -1 || notesMark < idxMark) return { index: [], notes: raw, constraints: [], task: '' };
+    // 任务锚段解析（卡 A）：锚正文 = 含 TASK_MARK 的头部行【之后】到索引标记之前，trim——按行切，
+    // 头部行措辞可调不破解析。无锚槽 task 为空串。
+    const taskMark = raw.indexOf(TASK_MARK);
+    let task = '';
+    if (taskMark !== -1 && taskMark < idxMark) {
+        const lineEnd = raw.indexOf('\n', taskMark);
+        task = raw.slice(lineEnd === -1 ? raw.length : lineEnd + 1, idxMark).trim();
+    }
     const indexText = raw.slice(idxMark + '⟦DSC:ARCHIVE-INDEX⟧'.length, notesMark);
     // 标记行内嵌使用指引（首行，供模型阅读），实体列表自第二行起按 | 分隔——指引不得混入实体元素
     const entityText = indexText.includes('\n') ? indexText.slice(indexText.indexOf('\n') + 1) : '';
@@ -325,7 +360,7 @@ export const parseSummarySlot = (content: string): { index: string[]; notes: str
         ? raw.slice(consMark + '⟦DSC:CONSTRAINTS⟧'.length).split('\n').map(s => s.trim()).filter(Boolean)
         : [];
     const index = entityText.split('|').map(s => s.trim()).filter(Boolean);
-    return { index, notes, constraints };
+    return { index, notes, constraints, task };
 }
 
 // ==================== 实体索引 LRU 使用频次（P1-C，评审修复批 2026-11-19） ====================
@@ -379,7 +414,7 @@ export const touchArchiveIndexOnQuery = (sessionId: string, query: string): void
  *  整段重写，不再逐行追加；传行只为兼容旧调用形态）。
  */
 export const mergeSummarySlot = (oldContent: string, noteLine: string, newEntities: string[], usage?: ArchiveIndexUsage): string => {
-    const { index, notes, constraints } = parseSummarySlot(oldContent);
+    const { index, notes, constraints, task } = parseSummarySlot(oldContent);
     // tick 登记：旧实体保留既有 tick，缺表者按位置赋序（倒序遍历 → 位置越靠前 tick 越大 = 越新入档）；
     // 新实体 = 本轮归档即最新使用。
     if (usage) {
@@ -414,16 +449,9 @@ export const mergeSummarySlot = (oldContent: string, noteLine: string, newEntiti
         merged.push(...kept);
     }
     const newNotes = noteLine ? (notes ? `${notes}\n${noteLine}` : noteLine) : notes;
-    const parts = [
-        '⟦DSC:ARCHIVE-INDEX⟧ 精确细节可用 recall 工具检索本会话全量历史；以下为归档实体索引（检索关键词线索）：',
-        merged.join(' | '),
-        '⟦DSC:ARCHIVE-NOTES⟧',
-        newNotes,
-    ];
-    // ★ P1-B：约束保护位段原样透传（索引先行落位与约束解耦；合并后由合成路径经
-    //   applyConstraintProtection 做 union——此处不增不改，只保段不丢）
-    if (constraints.length > 0) parts.push('⟦DSC:CONSTRAINTS⟧', ...constraints);
-    return parts.join('\n');
+    // ★ 卡 A：任务锚与 P1-B 约束保护位段一并经 assembleSlot 透传（与手拼 parts 输出逐字节一致——
+    //   TASK_HEADER/task 置于槽首；约束段此处不增不改，只保段不丢，union 由合成路径做）
+    return assembleSlot(merged, newNotes, constraints, task);
 }
 
 // ==================== 检查点式摘要合成（借 pi 的 checkpoint / SUMMARIZATION+UPDATE 语义） ====================
@@ -557,7 +585,62 @@ export const applyConstraintProtection = (oldSlotContent: string, index: string[
     const repairedNotes = (newSection.length < oldSection.length || revokes.size > 0)
         ? spliceConstraintSection(newNotes, union)
         : newNotes;
-    return assembleSlot(index, repairedNotes, union);
+    // ★ 卡 A：任务锚随槽透传（parsed.task 按旧值原样回写，锚无损硬约束）
+    return assembleSlot(index, repairedNotes, union, parsed.task);
+};
+
+// ==================== 任务锚落槽与取回（卡 A 函数区） ====================
+
+/** 续跑 / 附和词——不构成任务内容；压缩后窗口里只剩这类消息时，任务线索只能靠任务锚。 */
+const CONTINUATION_RE = /^(?:\s|请|那|嗯|，|,|。|\.|!|！|~|～)*(?:(?:继续|接着|往下|go\s*on|continue|proceed|keep\s*going|next|ok(?:ay)?|好的|好|嗯+|行|可以|是的?|对|没错|yes|no|[yn])[啊呀吧呢哦啦，,。.!！~～\s]*)+$/i;
+/** 系统注入的 user 角色消息（read_image 跟随图等）——不是用户说的。 */
+const SYSTEM_INJECTED_RE = /^\s*[（(]\s*系统注入\s*[:：]/;
+
+/** 单条用户消息的指令文本：非 user / 空 / 系统注入 / 纯续跑词 → null。只取 text 视图（base64 三不进红线）。 */
+const directiveTextOf = (m: Msg): string | null => {
+    if (!m || m.role !== 'user') return null;
+    const text = msgText(m.content).trim();
+    if (!text || SYSTEM_INJECTED_RE.test(text) || CONTINUATION_RE.test(text)) return null;
+    // 槽结构防护：原文里的 fence 起始符 / 条目标签行不得冒充槽标记（换成形近字符，可读性不变）
+    return text.replace(/⟦/g, '［').replace(/^(\s*)- (最近一条|此前一条)：/gm, '$1- $2﹕');
+};
+
+/** 截断到上限（防劈代理对）；超长在尾部标注可 recall 取回。 */
+const clipDirective = (text: string): string =>
+    text.length <= TASK_ANCHOR_MAX_CHARS ? text
+        : `${sliceHeadNoSplit(text, TASK_ANCHOR_MAX_CHARS)}…（后略，完整原文可 recall 检索）`;
+
+/** 任务锚段文本 → 指令条目（旧 → 新）；标签行起一条，其余行是上一条的续行。无锚 → 空数组。 */
+export const parseTaskAnchors = (task: string): string[] => {
+    const out: string[] = [];
+    for (const line of String(task ?? '').split('\n')) {
+        if (line.startsWith(TASK_LABELS[0])) out.push(line.slice(TASK_LABELS[0].length));
+        else if (line.startsWith(TASK_LABELS[1])) out.push(line.slice(TASK_LABELS[1].length));
+        else if (out.length) out[out.length - 1] += `\n${line}`;
+    }
+    return out;
+};
+
+/**
+ * 任务锚落槽（每次压缩调用一次）：扫描本轮全部活动消息（归档区 + 保留区，旧 → 新）里最新的实质用户指令
+ * 原文，与旧锚条目合并（同文去重，保留最近 TASK_ANCHOR_KEEP 条）。本批没有新指令 → 原样返回（逐字节不变，
+ * 旧槽无锚时槽格式零增量）。扫描面只取 text 视图——base64 绝不进槽。
+ */
+export const anchorTaskInSlot = (slotContent: string, msgs: Msg[]): string => {
+    const parsed = parseSummarySlot(slotContent);
+    const found: string[] = [];
+    for (const m of msgs) { const t = directiveTextOf(m); if (t) found.push(clipDirective(t)); }
+    if (found.length === 0) return slotContent;
+    const merged = [...parseTaskAnchors(parsed.task), ...found]
+        .filter((e, i, arr) => arr.lastIndexOf(e) === i).slice(-TASK_ANCHOR_KEEP);
+    const task = merged.map((e, i) => `${i === merged.length - 1 ? TASK_LABELS[0] : TASK_LABELS[1]}${e}`).join('\n');
+    return assembleSlot(parsed.index, parsed.notes, parsed.constraints, task);
+};
+
+/** 摘要槽 → 最近一条用户指令原文（单行化 + 截断；无锚返回空串）。供强制交还文案带出「它以为在干什么」。 */
+export const latestTaskAnchor = (slotContent: unknown, maxChars = 200): string => {
+    const entries = parseTaskAnchors(parseSummarySlot(typeof slotContent === 'string' ? slotContent : '').task);
+    return sliceHeadNoSplit((entries[entries.length - 1] ?? '').replace(/\s+/g, ' ').trim(), maxChars);
 };
 
 /** ensureSummarySlot 塞的占位文本——出现在叙述段位置时不算既有检查点（防被当上下文喂给合成模型）。 */
@@ -566,10 +649,10 @@ const SLOT_PLACEHOLDER = 'SYSTEM_ROLLING_SUMMARY_SLOT';
 /** 检查点输出格式骨架（行式/直通两路线共享；缺段即静默丢类信息）。 */
 const CHECKPOINT_FORMAT =
     '严格按以下格式输出：\n\n'
-    + '## 目标\n[用户要完成什么；多任务分段列出]\n'
+    + '## 目标\n[用户要完成什么；多任务分段列出。用户对范围/时限的限定须原词保留——原话是「先记录、以后再改」就只能写「登记待办（用户原话「记录一下，后面改」→ 本轮不改代码）」，不得写成「修复」，更不得凭空标「已修」]\n'
     + '## 约束与偏好\n- [用户明示的约束、偏好与技术要求；无则写"(无)"]\n'
     + '  （用户明确撤销/取消某条旧约束时，写 `- [撤销] <该约束原文>`；这类行不进保护位，仅用于剔除）\n'
-    + '## 进度\n### 已完成\n- [x] [已完成的事项]\n### 进行中\n- [ ] [进行中的事项及其最新状态]\n### 受阻\n- [卡点；无则写"(无)"]\n'
+    + '## 进度\n### 已完成\n- [x] [已完成的事项；只收有工具结果或提交佐证的，仅讨论过/打算过的不算]\n### 进行中\n- [ ] [进行中的事项及其最新状态]\n### 受阻\n- [卡点；无则写"(无)"]\n'
     + '## 关键决策\n- **[决策]**: [简要理由]\n'
     + '## 下一步\n1. [按顺序列出接下来该做什么]\n'
     + '## 关键上下文\n- [续接所需的数据、结论与参照；无则写"(无)"]\n\n';
@@ -588,8 +671,8 @@ const checkpointRules = (hasPrevious: boolean, isRaw = false): string =>
  */
 export const checkpointPrompt = (hasPrevious: boolean): string =>
     (hasPrevious
-        ? '以上是本会话的归档档案：⟦DSC:ARCHIVE-INDEX⟧ 实体索引（检索线索，不要改动其内容）、⟦DSC:CONSTRAINTS⟧ 约束保护位（系统维护，无需你输出）与 ⟦DSC:ARCHIVE-NOTES⟧ 既有检查点。请把既有检查点与用户消息中的本轮新归档摘要行合并改写为一份新的结构化检查点，供后续模型续接工作。'
-        : '用户消息是本会话本轮归档出的摘要行。请把它们整理为一份结构化检查点，供后续模型续接工作（实体索引与约束保护位由系统另行确定性维护，无需你输出；但「约束与偏好」段请如实整理本轮可见的用户约束）。')
+        ? '以上是本会话的归档档案：⟦DSC:ARCHIVE-INDEX⟧ 实体索引（检索线索，不要改动其内容）、⟦DSC:TASK⟧ 最近用户指令原文（系统维护，无需你输出；「目标/下一步」须与它一致）、⟦DSC:CONSTRAINTS⟧ 约束保护位（系统维护，无需你输出）与 ⟦DSC:ARCHIVE-NOTES⟧ 既有检查点。请把既有检查点与用户消息中的本轮新归档摘要行合并改写为一份新的结构化检查点，供后续模型续接工作。'
+        : '用户消息是本会话本轮归档出的摘要行。请把它们整理为一份结构化检查点，供后续模型续接工作（实体索引、任务锚与约束保护位由系统另行确定性维护，无需你输出；但「约束与偏好」段请如实整理本轮可见的用户约束）。')
     + CHECKPOINT_FORMAT
     + checkpointRules(hasPrevious);
 
@@ -599,8 +682,8 @@ export const checkpointPrompt = (hasPrevious: boolean): string =>
  */
 const checkpointDirectPrompt = (hasPrevious: boolean): string =>
     (hasPrevious
-        ? 'system 消息是本会话的归档档案：⟦DSC:ARCHIVE-INDEX⟧ 实体索引（检索线索，不要改动其内容）、⟦DSC:CONSTRAINTS⟧ 约束保护位（系统维护，无需你输出）与 ⟦DSC:ARCHIVE-NOTES⟧ 既有检查点；其后的对话消息是本轮新归档的会话原文（未经行式压缩）。请把既有检查点与这些原文合并改写为一份新的结构化检查点，供后续模型续接工作。'
-        : '本轮归档出的会话原文以对话消息形式附后（未经行式压缩）。请把它们整理为一份结构化检查点，供后续模型续接工作（实体索引与约束保护位由系统另行确定性维护，无需你输出；但「约束与偏好」段请如实整理本轮可见的用户约束）。')
+        ? 'system 消息是本会话的归档档案：⟦DSC:ARCHIVE-INDEX⟧ 实体索引（检索线索，不要改动其内容）、⟦DSC:TASK⟧ 最近用户指令原文（系统维护，无需你输出；「目标/下一步」须与它一致）、⟦DSC:CONSTRAINTS⟧ 约束保护位（系统维护，无需你输出）与 ⟦DSC:ARCHIVE-NOTES⟧ 既有检查点；其后的对话消息是本轮新归档的会话原文（未经行式压缩）。请把既有检查点与这些原文合并改写为一份新的结构化检查点，供后续模型续接工作。'
+        : '本轮归档出的会话原文以对话消息形式附后（未经行式压缩）。请把它们整理为一份结构化检查点，供后续模型续接工作（实体索引、任务锚与约束保护位由系统另行确定性维护，无需你输出；但「约束与偏好」段请如实整理本轮可见的用户约束）。')
     + '这批原文紧邻未压缩的保留区，请额外写明其中对紧随其后的近期工作有用的背景（已确认的约束、数据、结论）。'
     + CHECKPOINT_FORMAT
     + checkpointRules(hasPrevious, true);
@@ -613,15 +696,16 @@ const checkpointDirectPrompt = (hasPrevious: boolean): string =>
  *  调用时机：每轮压缩末尾（newLines = compactToLine 产出的状态序行）；
  *  自收敛安全网复用同一路径（newLines='' → 纯改写既有叙述）。
  */
-/** 槽装配（索引段原样保留 + 新叙述段替换 + 约束保护位段）——行式与直通两条合成路线共用
- *  （索引无损硬约束；约束段为空时整段省略，槽格式对旧会话零增量）。 */
-const assembleSlot = (index: string[], newNotes: string, constraints: string[] = []): string => {
-    const parts = [
+/** 槽装配（任务锚段置槽首 + 索引段原样保留 + 新叙述段替换 + 约束保护位段）——行式与直通两条合成路线共用
+ *  （索引无损硬约束；约束段为空时整段省略，槽格式对旧会话零增量；任务锚为空时槽首无锚段，同样零增量）。 */
+const assembleSlot = (index: string[], newNotes: string, constraints: string[] = [], task: string = ''): string => {
+    const parts: string[] = task ? [TASK_HEADER, task] : [];
+    parts.push(
         '⟦DSC:ARCHIVE-INDEX⟧ 精确细节可用 recall 工具检索本会话全量历史；以下为归档实体索引（检索关键词线索）：',
         index.join(' | '),
         '⟦DSC:ARCHIVE-NOTES⟧',
         newNotes,
-    ];
+    );
     if (constraints.length > 0) parts.push('⟦DSC:CONSTRAINTS⟧', ...constraints);
     return parts.join('\n');
 };
@@ -811,13 +895,34 @@ export const splitIntoBatches = (toCompact: Msg[]): Msg[][] => {
     return batches;
 }
 
-/** 压缩批并发上限（限流闸，2026-12-21）：compactBatches 历来 Promise.all 全量并发——批数少（设计假设
- *  2~5 批）时无害，肥会话（当日实锤 29 批）同瞬间把 29 个摘要请求砸向辅助模型，端点 RPM 限额（蚂蚁网关
- *  实测 ~20/min）被打爆 → 429 全灭 → 连败熔断。闸在 3：单批摘要秒级至数十秒，折算 ~10-26 req/min，
- *  落在常见限额内；残余 429 由 SDK 内建退避重试吸收（并发放低后重试能落进恢复后的限流窗口）。
- *  env DEEP_SEEK_COMPACT_CONCURRENCY 可覆盖（clamp 1..8；沿用 DEEP_SEEK_* app 配置族名跨 provider
- *  生效——镜像 DEEP_SEEK_THINKING 先例）。 */
-const COMPACT_CONCURRENCY = Math.min(8, Math.max(1, Number(process.env.DEEP_SEEK_COMPACT_CONCURRENCY) || 3));
+/** 压缩批并发上限（限流闸，2026-12-21；卡 F 2026-12-21 改按端点分档）：compactBatches 历来 Promise.all
+ *  全量并发——批数少（设计假设 2~5 批）时无害，肥会话（当日实锤 29 批）同瞬间把 29 个摘要请求砸向
+ *  辅助模型，端点 RPM 限额被打爆 → 429 全灭 → 连败熔断。取值（每次调用时求值，勿在模块加载期读 env
+ *  ——activeProvider 惰性解析，加载期碰它会 TDZ）：
+ *  · env DEEP_SEEK_COMPACT_CONCURRENCY 是 ≥1 的数 → 用它（向下取整，clamp 1..8；沿用 DEEP_SEEK_* app
+ *    配置族名跨 provider 生效——镜像 DEEP_SEEK_THINKING 先例）；
+ *  · 否则按端点默认：官方 DeepSeek 端点（DEEP_SEEK_API_URL 未设/为空，或主机名为 deepseek.com 及其
+ *    子域）→ 8（官方端点无第三方网关的 RPM 紧限额，旧统一 3 对肥会话压缩偏慢）；其他端点（第三方网关、
+ *    其他 provider）→ 3（单批摘要秒级至数十秒，折算 ~10-26 req/min，落在常见限额内；残余 429 由 SDK
+ *    内建退避重试吸收）。
+ *  ★ 官方判定独立成小函数（isOfficialDeepSeekEndpoint）+ 取值函数导出：供测试直测取值分档
+ *  （端到端探针构造 >8 批会被免费衰减折叠，函数级断言更稳）。非法 URL 保守按第三方。 */
+export const isOfficialDeepSeekEndpoint = (): boolean => {
+    const raw = (process.env.DEEP_SEEK_API_URL ?? "").trim();
+    if (!raw) return true;   // 未设/为空 = 走 provider 默认官方端点
+    try {
+        const host = new URL(raw).hostname.toLowerCase();
+        return host === "deepseek.com" || host.endsWith(".deepseek.com");
+    } catch {
+        return false;   // 非法 URL：保守按第三方网关处理
+    }
+};
+
+export const compactConcurrency = (): number => {
+    const n = Number(process.env.DEEP_SEEK_COMPACT_CONCURRENCY);
+    if (Number.isFinite(n) && n >= 1) return Math.min(8, Math.max(1, Math.floor(n)));
+    return isOfficialDeepSeekEndpoint() ? 8 : 3;
+};
 
 /** 限流形态识别（熔断文案分岔用，2026-12-21）：status 429 或 message 含 429 / rate limit / RPM。
  *  宽匹配是有意的——各网关错误体格式不一（蚂蚁网关实测 message 即 "429 rpm rate limit exceeded"）；
@@ -833,8 +938,8 @@ const isRateLimitFailure = (e: unknown): boolean => {
  * 传入每个子请求，任一失败 Promise.all reject 冒泡至 ensureFitsWindow 的 try/catch 熔断计数。
  * 末批（紧邻保留区）传 tailContext 框定：摘要模型知道自己在「为保留区补背景」，写出的背景才可
  * 直接被续接模型使用（否则只是正确但无用的流水账）。
- * ★ 并发闸（2026-12-21）：并行 ≠ 全量并发——超出首批 COMPACT_CONCURRENCY 路的批次排队等空位（信号量
- *   空位移交），防 RPM 限额端点被压缩突发打爆（当日 6 连败熔断实锤，见 COMPACT_CONCURRENCY 注）。
+ * ★ 并发闸（2026-12-21）：并行 ≠ 全量并发——超出首批 compactConcurrency() 路的批次排队等空位（信号量
+ *   空位移交），防 RPM 限额端点被压缩突发打爆（当日 6 连败熔断实锤；卡 F 起路数按端点分档，见其注）。
  *   abort 链自然传播：在飞批被 signal 中止抛错 → finally 还空位 → 排队批立即发起又立即被同一 signal 拒
  *   → Promise.all 快速收敛，无需专门的 abort 通道。
  * ★ onUIEvent（P1-3 防误中止）：多批压缩可至数十次辅助调用、每次秒级至数十秒，期间 UI 静默会被当成卡死
@@ -850,7 +955,7 @@ const compactBatches = async (batches: Msg[][], signal?: AbortSignal, onUIEvent?
     let active = 0;
     const waiters: (() => void)[] = [];
     const acquire = async (): Promise<void> => {
-        if (active >= COMPACT_CONCURRENCY) await new Promise<void>((resolve) => waiters.push(resolve));
+        if (active >= compactConcurrency()) await new Promise<void>((resolve) => waiters.push(resolve));
         else active++;
     };
     const release = (): void => {
@@ -1067,7 +1172,11 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
                     // ★ 实体索引先行【计算】：确定性合并（代码从被压缩原文提取、新实体优先）。索引段随槽进入
                     //   辅助压缩请求，但合成产物重建时按旧值原样回写、不被改写——见 assembleSlot——与叙述合成解耦；
                     //   noteLine 传空 = 仅索引合并（叙述不再逐行追加）。
-                    const mergedContent = mergeSummarySlot(summaryMsg?.content || '', '', extractArchiveEntities(toCompact), getArchiveIndexUsage(event.sessionId));
+                    // ★ 卡 A：任务锚先落槽——扫描归档区 + 保留区（旧 → 新）里最新的实质用户指令原文，
+                    //   合并进槽副本（不改写 summaryMsg.content，B2「压缩成功前不改写槽」红线不破）；
+                    //   锚随槽进摘要请求（合成模型读到它，「目标/下一步」与它一致）并经 applyConstraintProtection 回写。
+                    const anchoredSlot = anchorTaskInSlot(summaryMsg?.content || '', [...toCompact, ...keepRecent]);
+                    const mergedContent = mergeSummarySlot(anchoredSlot, '', extractArchiveEntities(toCompact), getArchiveIndexUsage(event.sessionId));
                     // ★ 检查点合成（首轮生成语义、后续更新语义），整段替换叙述段。行是批量归档的交换格式、不落槽——
                     //   槽叙述段恒为检查点形态，全局状态无需续接模型自行归纳。
                     //   ★ 单批直通：常见形态（1–3 批中的单批）批次原文直接交合成，跳过行式中转——
@@ -1182,7 +1291,7 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
                         `❌ [压缩熔断] 上下文压缩连续 ${nextFailures} 次失败，为防天价账单死循环已暂停自动压缩。`
                         + (isRateLimitFailure(err)
                             ? `本次根因：限流（429）——压缩批并发打爆了接口每分钟请求数（RPM）限额。`
-                              + `自愈：等约 1 分钟让限流窗口恢复后再重发消息重试（成功压缩一次计数即清零；批并发已受限流闸约束为 ${COMPACT_CONCURRENCY} 路，仍频繁 429 可设 env DEEP_SEEK_COMPACT_CONCURRENCY=1 进一步放慢）；或 /fork 分叉续接、/new 开新会话。`
+                              + `自愈：等约 1 分钟让限流窗口恢复后再重发消息重试（成功压缩一次计数即清零；批并发已受限流闸约束为 ${compactConcurrency()} 路，仍频繁 429 可设 env DEEP_SEEK_COMPACT_CONCURRENCY=1 进一步放慢）；或 /fork 分叉续接、/new 开新会话。`
                             : `常见根因：摘要辅助模型服务异常或网络不通（可查 DEEP_SEEK_AUX_MODEL 服务可用性；超长工具结果已由系统自动预截断，一般不再是主因）。`
                               + `自愈：直接重发消息即可重试（成功压缩一次计数即清零）；或 /fork 分叉续接、/new 开新会话。`)
                     );
