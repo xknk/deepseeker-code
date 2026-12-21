@@ -186,6 +186,18 @@
           "default": 0,
           "description": "%config.streamIdleTimeoutMs%"
         },
+        "deepseekerCode.searchProvider": {
+          "type": "string",
+          "enum": [
+            "",
+            "deepseek",
+            "tavily",
+            "bing",
+            "ddg"
+          ],
+          "default": "",
+          "description": "%config.searchProvider%"
+        },
         "deepseekerCode.openBeside": {
           "type": "boolean",
           "default": true,

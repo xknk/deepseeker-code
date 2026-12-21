@@ -119,6 +119,7 @@ DeepSeeker-Code 支持三种配置来源，优先级 **环境变量 > config.jso
 | `apiUrl` | string | `https://api.deepseek.com` | `DEEP_SEEK_API_URL` |
 | `model` | string | `deepseek-flash` | `DEEP_SEEK_MODEL` |
 | `auxModel` | string | `deepseek-flash` | `DEEP_SEEK_AUX_MODEL` |
+| `searchProvider` | string | —（自动） | `SEARCH_PROVIDER` |
 | `reasoningEffort` | `high`\|`max` | `high` | `DEEP_SEEK_REASONING_EFFORT` |
 | `thinking` | boolean | `true` | `DEEP_SEEK_THINKING`（false→`0`） |
 | `parallelSafeTools` | boolean | `true` | `DEEP_SEEK_PARALLEL_SAFE_TOOLS`（false→`0`） |
@@ -159,7 +160,7 @@ DeepSeeker-Code 支持三种配置来源，优先级 **环境变量 > config.jso
 | `DEEP_SEEK_WORKFLOW_MAX_STEPS` | run_workflow 单次步数上限 | `8` |
 | `RUN_COMMAND_AUTO_BG_MS` | run_command 前台超时自动转后台阈值（ms）；到期进程收编进后台注册表返回 task_id，不杀进程 | `120000` |
 | `DEEP_SEEK_BANG_TIMEOUT_MS` | `!` 直执行命令超时（ms），超时杀进程并标注；输出截断 4000 字符保头尾 | `60000` |
-| `SEARCH_PROVIDER` | 搜索后端 `tavily` / `bing` / `ddg` | 自动（有 Tavily key 用 Tavily，否则 Bing） |
+| `SEARCH_PROVIDER` | 搜索后端 `deepseek` / `tavily` / `bing` / `ddg`（config.json 的 `searchProvider` 字段同款，env 优先） | 自动（有 DEEP_SEEK_API_KEY 用 DeepSeek 自家搜索，其次 Tavily，再否则 Bing） |
 | `TAVILY_API_KEY` | Tavily 搜索密钥 | — |
 | `WEB_FETCH_ALLOW_PRIVATE` | 设 `1` 放行 web_fetch 访问内网/回环（云元数据端点仍硬拦） | 关（SSRF 安全） |
 | `MCP_CONFIG` | MCP 配置文件路径 | `<数据目录>/mcp.json` |

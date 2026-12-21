@@ -87,6 +87,7 @@ code --install-extension deepseeker-code-<version>.vsix
 | `deepseekerCode.workflowConcurrency` | run_workflow 子 agent 并发上限。留空(0)回退环境变量，缺省 4。 |
 | `deepseekerCode.workflowMaxSteps` | run_workflow 单次最大步骤数。留空(0)回退环境变量，缺省 8。 |
 | `deepseekerCode.streamIdleTimeoutMs` | 流式 idle 超时(ms)。留空(0)回退环境变量，缺省 120000。 |
+| `deepseekerCode.searchProvider` | 联网搜索后端：`deepseek` / `tavily` / `bing` / `ddg`。留空回退 `SEARCH_PROVIDER` 环境变量，再自动选择（有 DeepSeek key 走自家搜索，其次 Tavily，再否则 Bing）。设置后覆盖环境变量。 |
 | `deepseekerCode.locale` | 界面/回复语言：`zh` / `en`，留空表示首次询问。 |
 
 > 优先级：**设置项 > 环境变量 > 内置默认**。留空(0/未选)的设置项不覆盖环境变量。VSCode 插件**不读取** CLI 的 `~/.deepseeker-code/config.json`——所有配置都在设置界面完成（如需跨 CLI/VSCode 共享某项，用环境变量）。
@@ -121,7 +122,7 @@ code --install-extension deepseeker-code-<version>.vsix
 | `DEEP_SEEK_WORKFLOW_MAX_STEPS` | run_workflow 单次步数上限 | `8` |
 | `RUN_COMMAND_AUTO_BG_MS` | run_command 前台超时自动转后台阈值（ms）；到期进程收编进后台注册表返回 task_id，不杀进程 | `120000` |
 | `DEEP_SEEK_BANG_TIMEOUT_MS` | `!` 直执行命令超时（ms），超时杀进程并标注；输出截断 4000 字符保头尾 | `60000` |
-| `SEARCH_PROVIDER` | 搜索后端 `tavily` / `bing` / `ddg` | 自动（有 Tavily key 用 Tavily，否则 Bing） |
+| `SEARCH_PROVIDER` | 搜索后端 `deepseek` / `tavily` / `bing` / `ddg`（设置项 `deepseekerCode.searchProvider` 同款，设置项优先） | 自动（有 DEEP_SEEK_API_KEY 用 DeepSeek 自家搜索，其次 Tavily，再否则 Bing） |
 | `TAVILY_API_KEY` | Tavily 搜索密钥 | — |
 | `WEB_FETCH_ALLOW_PRIVATE` | 设 `1` 放行 web_fetch 访问内网/回环（云元数据端点仍硬拦） | 关（SSRF 安全） |
 | `MCP_CONFIG` | MCP 配置文件路径 | `<数据目录>/mcp.json` |

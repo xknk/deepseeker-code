@@ -22,5 +22,6 @@
   "config.workflowConcurrency": "run_workflow 子 agent 并发上限。留空(0)回退 DEEP_SEEK_WORKFLOW_CONCURRENCY，缺省 4。",
   "config.workflowMaxSteps": "run_workflow 单次最大步骤数。留空(0)回退 DEEP_SEEK_WORKFLOW_MAX_STEPS，缺省 8。",
   "config.streamIdleTimeoutMs": "流式 idle 超时(ms)。留空(0)回退 DEEP_SEEK_STREAM_IDLE_TIMEOUT_MS，缺省 120000。",
+  "config.searchProvider": "联网搜索后端：deepseek | tavily | bing | ddg。留空=自动（有 DeepSeek key 走自家搜索，其次 Tavily，再否则 Bing）。设置后覆盖 SEARCH_PROVIDER 环境变量。",
   "config.openBeside": "打开聊天面板时自动并排到当前编辑器右侧（ViewColumn.Beside）。关掉则回到第一列。"
 }

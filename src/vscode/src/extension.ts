@@ -1149,6 +1149,7 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   setEnvIfSet("DEEP_SEEK_API_URL", cfg.get<string>("apiUrl"));
   setEnvIfSet("DEEP_SEEK_MODEL", cfg.get<string>("model"));
   setEnvIfSet("DEEP_SEEK_AUX_MODEL", cfg.get<string>("auxModel"));
+  setEnvIfSet("SEARCH_PROVIDER", cfg.get<string>("searchProvider")); // web_search 后端（web.ts pickSearchProvider 直读 env）
   setEnvIfSet("DEEP_SEEK_REASONING_EFFORT", cfg.get<string>("reasoningEffort"));
   if (cfg.get<string>("thinking") === "off") process.env.DEEP_SEEK_THINKING = "0"; // 默认开；仅 off 关
   if (cfg.get<boolean>("parallelSafeTools") === false) process.env.DEEP_SEEK_PARALLEL_SAFE_TOOLS = "0"; // 默认开；仅 false 回退串行

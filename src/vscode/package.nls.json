@@ -22,5 +22,6 @@
   "config.workflowConcurrency": "Concurrency cap for run_workflow subagents. Empty(0) falls back to DEEP_SEEK_WORKFLOW_CONCURRENCY, default 4.",
   "config.workflowMaxSteps": "Max steps per run_workflow invocation. Empty(0) falls back to DEEP_SEEK_WORKFLOW_MAX_STEPS, default 8.",
   "config.streamIdleTimeoutMs": "Streaming idle timeout (ms). Empty(0) falls back to DEEP_SEEK_STREAM_IDLE_TIMEOUT_MS, default 120000.",
+  "config.searchProvider": "Web search backend: deepseek | tavily | bing | ddg. Empty = auto (DeepSeek's own search when DEEP_SEEK_API_KEY is set, then Tavily, then Bing). When set, overrides the SEARCH_PROVIDER env var.",
   "config.openBeside": "Open the chat panel beside the active editor (ViewColumn.Beside). Off opens it in the first column."
 }
