@@ -334,3 +334,110 @@ describe("评审修复 B2：压缩失败不改写摘要槽", () => {
         assert.ok(String(messageArr[4].content).startsWith("错"), "被压缩区原文零改写（可重试全文）");
     });
 });
+
+// ==================== 并发闸：压缩批不再全量并发打爆 RPM（2026-12-21） ====================
+//
+// 当日实锤：蚂蚁网关（maas-api.antdigital.com）RPM ~20/min，肥会话 29 批 Promise.all 同瞬间砸出 →
+// "429 rpm rate limit exceeded" 全灭 → 6 连败熔断。修后：辅助模型同时在飞的摘要请求数恒 ≤
+// COMPACT_CONCURRENCY（默认 3），进度事件序列与压缩结果不受影响；429 连败的熔断文案分岔为
+// 「等窗口恢复」而非「直接重发」（重发=又一波突发砸进未恢复的限流窗口）。
+
+/** 构造 N 个独立大 tool 单元（各 ~11K token：45K ASCII ÷4，两个大单元装不进 16K 批 → 每单元独占一批）。
+ *  ★ 单元形状刻意收敛为 [user 背景, N 个 tool 单元, 收尾 user]：总单元数=N+2，其中仅「user 背景」落在
+ *    免费衰减的保留窗（全局 KEEP_RECENT_UNITS=5）之外——它不含 tool 结果，衰减 no-op，N 个 45K 原文
+ *    得以完整进批（若穿插小 assistant，cutoff 前移会把前面的大 tool 结果折成 500 字符，批就没了）。 */
+const buildManyBatchHistory = (unitCount: number): any[] => {
+    const msgs: any[] = [
+        { role: "system", content: "SYS" },
+        { role: "system", content: "" }, // 摘要槽
+        { role: "user", content: "逐个读取构建日志并定位问题" },
+    ];
+    for (let i = 0; i < unitCount; i++) {
+        msgs.push(
+            { role: "assistant", content: null, tool_calls: [{ id: `call_${i}`, type: "function", function: { name: "read_file", arguments: `{"path":"m${i}.log"}` } }] },
+            { role: "tool", tool_call_id: `call_${i}`, content: "L".repeat(45_000) },
+        );
+    }
+    msgs.push({ role: "user", content: "汇总所有模块的问题" });
+    return msgs;
+};
+
+/** 带并发探针的假 provider：summarize 记录在飞数峰值（15ms 延迟让批次真实交叠——同步桩测不出并发）。 */
+const makeConcurrencyProbeProvider = () => {
+    let inFlight = 0;
+    const stats = { calls: 0, maxInFlight: 0 };
+    const provider: any = {
+        id: "fake-conc", displayName: "Fake", modelLabel: "Fake",
+        streamChat: async function* () { },
+        classifyRisk: async () => "risky",
+        buildAssistantMessage: (p: any) => ({ role: "assistant", content: p.content ?? "" }) as any,
+        isContextLengthError: () => false,
+        isTransientError: () => false,
+        isImageUnsupportedError: () => false,
+        summarize: async () => {
+            stats.calls++;
+            inFlight++;
+            stats.maxInFlight = Math.max(stats.maxInFlight, inFlight);
+            await new Promise((r) => setTimeout(r, 15));
+            inFlight--;
+            return { choices: [{ message: { content: "Fake 摘要：模块问题已定位。" } }] } as any;
+        },
+    };
+    return { provider, stats };
+};
+
+describe("compactBatches 并发闸（RPM 限流治理，2026-12-21）", () => {
+    it("4 单元多批压缩：在飞峰值 ≤3（闸生效）且 ≥2（未退化串行），进度序列与压缩结果不受影响", async () => {
+        const { provider, stats } = makeConcurrencyProbeProvider();
+        const messageArr = buildManyBatchHistory(4);
+        const uiEvents: any[] = [];
+
+        await withProvider(provider, async () => {
+            await ensureFitsWindow({
+                ...buildEvent("compact-concurrency-gate", messageArr),
+                onUIEvent: (e: any) => uiEvents.push(e),
+            });
+        });
+
+        // 批数校验：4 个大单元各独占一批（另加槽合成 1 次 = 5 次调用）→ 超出并发闸 3，第 4 批确实排过队
+        assert.ok(stats.calls > 3, `应产生 >3 次摘要调用（多批 + 槽合成），实际 ${stats.calls}`);
+        assert.ok(stats.maxInFlight <= 3, `辅助模型同时在飞峰值应 ≤ 并发闸 3，实际 ${stats.maxInFlight}`);
+        assert.ok(stats.maxInFlight >= 2, `在飞峰值应 ≥2（闸允许真实并行，未退化串行），实际 ${stats.maxInFlight}`);
+        // 进度事件契约不回归：0..N 单调递增、total 一致、compact.done 收敛
+        const prog = uiEvents.filter((e) => e.type === "compact.progress");
+        const total = prog[0].total;
+        assert.deepEqual(prog.map((e) => e.done), Array.from({ length: total + 1 }, (_, i) => i));
+        assert.ok(uiEvents.some((e) => e.type === "compact.done"), "压缩确有释放后应发 compact.done");
+        assert.equal(messageArr.length, 3, `压缩后应只剩 system+摘要槽+保留区，实际 ${messageArr.length}`);
+    });
+
+    it("连败全为限流（429 rpm）→ 熔断文案指限流根因 + 等待指引（不再劝「直接重发」）", async () => {
+        const rateLimitErr: any = new Error("429 rpm rate limit exceeded");
+        rateLimitErr.status = 429;
+        const { provider } = makeWindowedProvider(30_000, { alwaysFail: true, failError: rateLimitErr });
+        const giant = "错".repeat(17_000); // 镜像既有熔断测试区间：超压缩阈值(15000)、低于兜底线
+        const { messageArr } = buildHistoryWithGiantResult(giant);
+        const sessionId = "pretrunc-e2e-ratelimit";
+
+        await withProvider(provider, async () => {
+            await ensureFitsWindow(buildEvent(sessionId, messageArr)); // 失败 1
+            await ensureFitsWindow(buildEvent(sessionId, messageArr)); // 失败 2
+            await assert.rejects(
+                () => ensureFitsWindow(buildEvent(sessionId, messageArr)), // 失败 3 → 熔断（限流分岔）
+                (e: any) => {
+                    assert.match(e.message, /压缩熔断/, "应保留熔断语义");
+                    assert.match(e.message, /限流|RPM/, "应指向限流根因");
+                    assert.match(e.message, /DEEP_SEEK_COMPACT_CONCURRENCY/, "应给出并发闸 env 调节指引");
+                    assert.match(e.message, /1 分钟/, "应指引等待限流窗口恢复（而非立即重发）");
+                    assert.match(e.message, /\/fork/, "应保留 /fork 指引");
+                    assert.match(e.message, /\/new/, "应保留 /new 指引");
+                    assert.ok(!e.message.includes("直接重发消息即可重试"), "限流分支不得保留「直接重发」反指引");
+                    return true;
+                },
+            );
+        });
+
+        const store = await getRollingState(sessionId);
+        assert.equal(store.consecutiveFailures, 3, "连败计数应落盘累计");
+    });
+});

@@ -1,5 +1,11 @@
 ## 1.0.89
 
+**压缩批并发闸——网关 RPM 限流熔断根治（2026-12-21 当日实锤修复）**：肥会话压缩把全部批次（蚂蚁网关实测 29 批）经 Promise.all 同瞬间砸向摘要辅助模型，低 RPM 限额端点（~20/min）`429 rpm rate limit exceeded` 全灭，连败 3 次即熔断、按旧文案「直接重发重试」火上浇油（当日烧到 6 连败）。
+
+- **`compactBatches` 信号量并发闸**：辅助模型同时在飞的摘要请求恒 ≤3（超出的批次排队等空位、空位移交无计数漂移），abort 链自然传播；单批秒级至数十秒折算 ~10-26 req/min 落在常见限额内，残余 429 由 SDK 内建退避吸收。env `DEEP_SEEK_COMPACT_CONCURRENCY` 可覆盖（clamp 1..8，跨 provider 生效）。
+- **熔断文案限流分岔**：连败错误呈限流形态（status 429 / message 含 429、rate limit、RPM——网关错误体各异的宽匹配）时不再劝「直接重发消息」（重发=又一波突发砸进未恢复的限流窗口），改指引「等约 1 分钟窗口恢复；仍频繁 429 设 `DEEP_SEEK_COMPACT_CONCURRENCY=1`」；非限流根因的旧文案逐字节不变。
+- 守门测试 +2 例：并发探针假 provider 断言在飞峰值 ≤3 且 ≥2（闸生效未退化串行）、进度序列与压缩结果不回归；429 连败文案分岔断言（限流根因 + env 指引 + 不含「直接重发」反指引）。
+
 **web_search 搜索后端 `searchProvider` 配置面（VSCode 设置项 + CLI config.json）**：
 
 - **新设置项 `deepseekerCode.searchProvider`**（下拉：deepseek / tavily / bing / ddg）：联网搜索后端强制指定。**留空=自动**（有 DEEP_SEEK_API_KEY 走 DeepSeek 自家搜索，其次 Tavily，再否则 Bing）；**设置后覆盖 `SEARCH_PROVIDER` 环境变量**（设置项 > env，与兄弟字段同优先级）。第三方 OpenAI 兼容端点场景下搜索走向不再被 env 绑死。

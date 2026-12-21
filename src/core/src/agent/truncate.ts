@@ -811,26 +811,64 @@ export const splitIntoBatches = (toCompact: Msg[]): Msg[][] => {
     return batches;
 }
 
+/** 压缩批并发上限（限流闸，2026-12-21）：compactBatches 历来 Promise.all 全量并发——批数少（设计假设
+ *  2~5 批）时无害，肥会话（当日实锤 29 批）同瞬间把 29 个摘要请求砸向辅助模型，端点 RPM 限额（蚂蚁网关
+ *  实测 ~20/min）被打爆 → 429 全灭 → 连败熔断。闸在 3：单批摘要秒级至数十秒，折算 ~10-26 req/min，
+ *  落在常见限额内；残余 429 由 SDK 内建退避重试吸收（并发放低后重试能落进恢复后的限流窗口）。
+ *  env DEEP_SEEK_COMPACT_CONCURRENCY 可覆盖（clamp 1..8；沿用 DEEP_SEEK_* app 配置族名跨 provider
+ *  生效——镜像 DEEP_SEEK_THINKING 先例）。 */
+const COMPACT_CONCURRENCY = Math.min(8, Math.max(1, Number(process.env.DEEP_SEEK_COMPACT_CONCURRENCY) || 3));
+
+/** 限流形态识别（熔断文案分岔用，2026-12-21）：status 429 或 message 含 429 / rate limit / RPM。
+ *  宽匹配是有意的——各网关错误体格式不一（蚂蚁网关实测 message 即 "429 rpm rate limit exceeded"）；
+ *  误伤面仅文案措辞（分岔只影响自愈指引，不参与任何控制流判定）。 */
+const isRateLimitFailure = (e: unknown): boolean => {
+    const status = (e as { status?: unknown })?.status;
+    return status === 429 || /\b429\b|rate[ _-]?limit|\brpm\b/i.test(String((e as Error)?.message ?? ""));
+};
+
 /**
  * 各批次并行行式压缩（交换格式，不落槽）：map 保序 + Promise.all 保序 → join 顺序确定。
  * compactBatch → chatWithModelWithSummary 每次独立请求、无共享状态，并行安全；abort 经 signal
  * 传入每个子请求，任一失败 Promise.all reject 冒泡至 ensureFitsWindow 的 try/catch 熔断计数。
  * 末批（紧邻保留区）传 tailContext 框定：摘要模型知道自己在「为保留区补背景」，写出的背景才可
  * 直接被续接模型使用（否则只是正确但无用的流水账）。
- * ★ onUIEvent（P1-3 防误中止）：多批压缩 2~5 次辅助调用、每次数十秒，期间 UI 静默会被当成卡死而中止
+ * ★ 并发闸（2026-12-21）：并行 ≠ 全量并发——超出首批 COMPACT_CONCURRENCY 路的批次排队等空位（信号量
+ *   空位移交），防 RPM 限额端点被压缩突发打爆（当日 6 连败熔断实锤，见 COMPACT_CONCURRENCY 注）。
+ *   abort 链自然传播：在飞批被 signal 中止抛错 → finally 还空位 → 排队批立即发起又立即被同一 signal 拒
+ *   → Promise.all 快速收敛，无需专门的 abort 通道。
+ * ★ onUIEvent（P1-3 防误中止）：多批压缩可至数十次辅助调用、每次秒级至数十秒，期间 UI 静默会被当成卡死
+ *   而中止
  * （整轮压缩白做 + 上下文原样超限）。启动前发 {done:0,total:N}，各批完成时按完成序递增（并行批完成序
  * 与请求序无关）；完成后由 compact.done 收敛替换（前端删瞬态进度行）。门禁在调用方（仅 depth=0 且有出口）。
  */
 const compactBatches = async (batches: Msg[][], signal?: AbortSignal, onUIEvent?: (evt: UIEvent) => void, onAuxUsage?: AuxUsageReporter): Promise<string> => {
     if (onUIEvent && batches.length > 0) onUIEvent({ type: 'compact.progress', done: 0, total: batches.length });
     let done = 0;
-    const lines = await Promise.all(batches.map((b, i) =>
-        compactBatch(b, signal, i === batches.length - 1, onAuxUsage).then((line) => {
+    // 信号量（每次调用独立实例，零跨轮状态）：acquire 占坑（满则排队）/ finally 还坑——有排队者时空位
+    // 直接移交（active 不减，醒来者视为已持坑），杜绝「还坑与醒来之间被新 acquire 插队」的计数漂移。
+    let active = 0;
+    const waiters: (() => void)[] = [];
+    const acquire = async (): Promise<void> => {
+        if (active >= COMPACT_CONCURRENCY) await new Promise<void>((resolve) => waiters.push(resolve));
+        else active++;
+    };
+    const release = (): void => {
+        const next = waiters.shift();
+        if (next) { next(); return; }   // 空位移交：醒来者已持坑（其 acquire 不走 active++ 分支）
+        active--;
+    };
+    const lines = await Promise.all(batches.map(async (b, i) => {
+        await acquire();
+        try {
+            const line = await compactBatch(b, signal, i === batches.length - 1, onAuxUsage);
             done++;
             onUIEvent?.({ type: 'compact.progress', done, total: batches.length });
             return line;
-        })
-    ));
+        } finally {
+            release();
+        }
+    }));
     return lines.join("\n");
 }
 
@@ -1137,10 +1175,16 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
                     // ★ 熔断文案指真根因 + 自愈指引（压缩熔断单点治理，2026-09-16）：超长单元已由分批前
                     //   确定性预截断兜住（见 pretruncateOversizedUnit），仍连败多为辅助模型服务/网络异常；
                     //   旧文案误导性指向「网络/提供商崩溃」且无自愈指引，把可恢复问题演成会话死刑。
+                    // ★ 限流分岔（2026-12-21 蚂蚁网关 429 rpm 实锤）：429 连败时「直接重发消息重试」是
+                    //   反指引——重发=又一波压缩请求砸进尚未恢复的 RPM 窗口（当日 6 连败即如此烧出），
+                    //   该分支改为等窗口恢复 + 指向并发闸 env。
                     throw new Error(
                         `❌ [压缩熔断] 上下文压缩连续 ${nextFailures} 次失败，为防天价账单死循环已暂停自动压缩。`
-                        + `常见根因：摘要辅助模型服务异常或网络不通（可查 DEEP_SEEK_AUX_MODEL 服务可用性；超长工具结果已由系统自动预截断，一般不再是主因）。`
-                        + `自愈：直接重发消息即可重试（成功压缩一次计数即清零）；或 /fork 分叉续接、/new 开新会话。`
+                        + (isRateLimitFailure(err)
+                            ? `本次根因：限流（429）——压缩批并发打爆了接口每分钟请求数（RPM）限额。`
+                              + `自愈：等约 1 分钟让限流窗口恢复后再重发消息重试（成功压缩一次计数即清零；批并发已受限流闸约束为 ${COMPACT_CONCURRENCY} 路，仍频繁 429 可设 env DEEP_SEEK_COMPACT_CONCURRENCY=1 进一步放慢）；或 /fork 分叉续接、/new 开新会话。`
+                            : `常见根因：摘要辅助模型服务异常或网络不通（可查 DEEP_SEEK_AUX_MODEL 服务可用性；超长工具结果已由系统自动预截断，一般不再是主因）。`
+                              + `自愈：直接重发消息即可重试（成功压缩一次计数即清零）；或 /fork 分叉续接、/new 开新会话。`)
                     );
                 }
                 // =============================================================
