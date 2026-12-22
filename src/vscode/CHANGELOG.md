@@ -1,3 +1,15 @@
+## 1.0.90
+
+**交互体验修复批（#16，2026-12-21 用户实测反馈 5 项当日立项、12-22 五项落地 + 复核三连，三笔 0938257/3cb4907/5bc75ad + bf704f8）**：
+
+- **压缩进度残留根治（compact.fail 终结事件）**：「正在压缩上下文 n/N 批」在手动压缩失败后永挂（无活跃 run 等不到 final/error 兜底，12-21 用户实测 18/25 批 429 失败实锤）——core 三路失败退出（批间失败 catch-break / abort×2 / 连败熔断 throw）+ 零释放兜底统一补发 `compact.fail`（payload 带原因，去重旗标防双发），done 块加 `!compactFailSent` 互斥门（多轮「前几轮成功末轮失败」部分释放不再补 done，每次压缩恰好一个终结事件）；CLI/VSCode 消费后清进度行，final/error 兜底清扫保留（双保险）。守门 compact-fail-terminator 五态钉死。
+- **模型配置冻结根治（auxModel 设置在 VSCode 从未生效）**：extension.ts 顶层值导入触发静态链（contentParts→llm/model→deepseek/client），`MODEL_NAME`/`AUX_MODEL_NAME` 在 activate 注 env 前冻结为 `deepseek-flash`——压缩摘要/风险分类器恒打 flash（网关 67 次对账吻合），与 11-03 工作区键错桶同向量。修法=改 activate 内动态 import + 模块级访问器断链；`daModel()`（飞书直答）同口径统一走 `activeProvider.auxModel`；client.ts 契约面不动。守门 extension-import-guard 钉「零非 type 的 @/ 静态导入」。
+- **模型候选并集**：`/switch` 选择器候选 = `models` 自定义清单 ∪ `model` 设置值 ∪ 当前生效模型 ∪ 内置清单（废除「models 非空=全量替换」——默认模型免重复登记即可切换；脏条目防护沿用）；`/plan-model` 同口径。
+- **审批交互卡片化（纯样式对标 CC）**：居中定宽卡片（max-width 520）+ 选项纵向堆叠 + 主次分明（allow-once 描边强调 / deny 红调、`:not(.selected)` 选中高亮恒赢）；四态审批语义（allow-once/session/always/deny）与 ↑↓/Enter/Esc 键盘交互零改动，无 TTL。
+- **贴图 chip 上移缩略图化**：附件 chip 移到输入框上方、只显 40px 缩略图（文件名 img.title 悬浮可见、hover × 删除）；引用/选区 chip 同容器零误伤。
+- **vscode 测试段接入根 npm test**：`src/vscode/tests/` 此前零 runner（extension-import-guard + selection 8 例不进 CI），接入第三段后 CI 随 npm test 自动覆盖。
+- 验收：npm test 三段全绿（core 1484 / cli 120 / vscode 8）+ typecheck 四包绿；真机四臂探针（修复前时序活证据复现线上打 flash / 修复后 env 逐字节上线 / 蚂蚁网关坏 id 403 / 1214 真请求成功）+ 真 webview 源码浏览器渲染截图与 DOM 断言取证。
+
 ## 1.0.89
 
 **智谱 GLM provider 接入（方案两笔 + 收口，2026-12-18 立项 12-21 落地）**：`DEEP_SEEK_PROVIDER=zhipu` + `ZHIPU_API_KEY` 切换智谱后端（模型 `ZHIPU_MODEL` 默认 glm-5.4 / 辅助 `ZHIPU_AUX_MODEL` 默认 glm-5.3-flash）；**端点分轨**——GLM Coding Plan 套餐 key 必须设 `ZHIPU_API_URL=https://open.bigmodel.cn/api/coding/paas/v4`（套餐 key 打标准端点恒 429/1113）。shared 抽取（http/errors 工厂参数化）+ zhipu 三件套（client/stream/index）+ Proxy 惰性 activeProvider（修 TDZ）+ 启动白名单 fail-fast；泄漏五条收口、glm 计价/窗口（1M→250K 甜点口径）+ 候选源接线；飞书直答/gatekeeper provider 化收口。VSCode 设置项在 zhipu 下不生效（走 env，§9 待拍板 3 定案）。守门 zhipu-provider/integration/prices-env 三件全绿。
