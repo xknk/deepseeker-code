@@ -101,11 +101,11 @@ const ZH = {
   slCustom: "自定义命令",
 
   // ———————— modals（md*） ————————
-  mdAllowOnce: "✅ 允许本次",
-  mdAllowSession: "🗓️ 本会话内允许",
-  mdAllowAlways: "♻️ 总是允许",
-  mdDeny: "🚫 拒绝",
-  mdApprovalTitle: (name) => `🔐 操作审批 · ${name}`,
+  mdAllowOnce: "<span class=\"codicon codicon-check\"></span> 允许本次",
+  mdAllowSession: "<span class=\"codicon codicon-clock\"></span> 本会话内允许",
+  mdAllowAlways: "<span class=\"codicon codicon-pass\"></span> 总是允许",
+  mdDeny: "<span class=\"codicon codicon-circle-slash\"></span> 拒绝",
+  mdApprovalTitle: (name) => `<span class=\"codicon codicon-lock\"></span> 操作审批 · ${name}`,
   mdNoDetail: "(无说明)",
   mdApprovalHint: "↑↓ 选择 · Enter 确认 · Esc 拒绝",
   mdQuestionTitle: "❓ 请选择",
@@ -346,11 +346,11 @@ const EN = {
   slCustom: "Custom command",
 
   // ———————— modals ————————
-  mdAllowOnce: "✅ Allow once",
-  mdAllowSession: "🗓️ Allow this session",
-  mdAllowAlways: "♻️ Always allow",
-  mdDeny: "🚫 Deny",
-  mdApprovalTitle: (name) => `🔐 Approve action · ${name}`,
+  mdAllowOnce: "<span class=\"codicon codicon-check\"></span> Allow once",
+  mdAllowSession: "<span class=\"codicon codicon-clock\"></span> Allow this session",
+  mdAllowAlways: "<span class=\"codicon codicon-pass\"></span> Always allow",
+  mdDeny: "<span class=\"codicon codicon-circle-slash\"></span> Deny",
+  mdApprovalTitle: (name) => `<span class=\"codicon codicon-lock\"></span> Approve action · ${name}`,
   mdNoDetail: "(no detail)",
   mdApprovalHint: "↑↓ select · Enter confirm · Esc deny",
   mdQuestionTitle: "❓ Pick one",

@@ -1691,6 +1691,15 @@ body {
   margin: 0 auto;
 }
 
+/* 预览区限高内滚（装机复核 12-22：run_command 长输出把卡片撑爆、按钮被顶出屏幕外，
+   拒绝键要滚动才能看到）——标题/按钮/提示恒可见，预览内部自行滚动
+   （对标 CC 审批卡「代码框定高」形态；完整内容仍可经 diff-zoom overlay 查看）。 */
+.modal.approval .modal-detail,
+.modal.approval .approval-diff {
+  max-height: 200px;
+  overflow-y: auto;
+}
+
 .modal.approval .modal-actions {
   flex-direction: column;
   gap: 6px;
@@ -1713,6 +1722,22 @@ body {
   /* :not(.selected)（复核补 2026-12-22）：本规则特异性高于 .btn.selected，缺守卫时键盘选中「拒绝」
      边框仍被红调钉住、与「选中高亮恒赢」注释相悖——补齐后选中态描边回落焦点色，与 allow-once 同款。 */
   border-color: color-mix(in srgb, var(--error) 45%, var(--border));
+}
+
+/* 审批卡图标 codicon 化（12-22 装机复核：emoji ✅🗓️♻️🚫🔐 与面板单色风相撞 → 换 codicon）：
+   图标 13px 微降对齐字底；拒绝图标恒红提辨识（不随选中态回落——语义色非选中高亮）。 */
+.modal.approval .btn .codicon {
+  font-size: 13px;
+  vertical-align: -2px;
+}
+
+.modal.approval .btn[data-d="deny"] .codicon {
+  color: var(--vscode-errorForeground, var(--error));
+}
+
+.modal.approval .modal-title .codicon {
+  font-size: 13px;
+  vertical-align: -2px;
 }
 
 /* 审批操作提示行 */
@@ -2351,8 +2376,23 @@ body {
 /* 贴图 chip（#16-⑤）：只显缩略图不显文件名（名在 title 悬浮），缩略图放大到 40px 方形圆角；
    仅贴图 chip 含 img（引用/选区 chip 是 codicon 图标），故 40px 规则可安全放在基类 img 上 */
 .attach-img-chip {
+  position: relative;   /* × 角标定位锚（12-22 装机复核：flex 侧挂形态把 chip 撑宽一截、× 悬空突兀→改右上角徽标，对标 CC） */
   padding: 3px;
   max-width: none;
+}
+
+/* 贴图 chip 的 × = 缩略图右上角小徽标（半压角），chip 尺寸不变；hover chip 显形、hover 钮本体
+   走基类 .attach-remove:hover 红调反馈。仅作用贴图 chip——引用/选区 chip 的侧挂 × 不动。 */
+.attach-img-chip .attach-remove {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 16px;
+  height: 16px;
+  font-size: 11px;
+  background: var(--vscode-editorWidget-background, #303031);
+  color: var(--vscode-foreground, #ccc);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.5);
 }
 
 .attach-chip img {
