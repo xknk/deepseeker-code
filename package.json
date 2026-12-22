@@ -6,7 +6,7 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "test": "cd src/core && node --import tsx --import ./tests/ascii-stdout.mjs --test tests/*.test.ts && cd ../cli && node --import tsx --import ../core/tests/ascii-stdout.mjs --test tests/*.test.ts",
+    "test": "cd src/core && node --import tsx --import ./tests/ascii-stdout.mjs --test tests/*.test.ts && cd ../cli && node --import tsx --import ../core/tests/ascii-stdout.mjs --test tests/*.test.ts && cd ../vscode && node --import tsx --import ../core/tests/ascii-stdout.mjs --test tests/*.test.ts",
     "test:cli": "cd src/cli && node --import tsx --import ../core/tests/ascii-stdout.mjs --test tests/*.test.ts",
     "typecheck": "tsc -p src/core/tsconfig.json && tsc -p src/cli/tsconfig.json && tsc -p src/vscode/tsconfig.json && tsc -p tsconfig.scripts.json",
     "evals:task": "tsx --tsconfig src/core/tsconfig.json src/core/tests/evals/task.eval.ts",

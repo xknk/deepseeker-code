@@ -1337,7 +1337,11 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
     //   摘要槽、走不到这里）。子 agent（depth>0）不发——其压缩是父上下文治理的内部细节，不进用户消息流。
     if (event.onUIEvent && event.depth === 0) {
         const afterSize = Math.round(estReal(event.messageArr));
-        if (preCompactSize - afterSize > 0) {
+        // ★ #16-① 复核补（2026-12-22）：!compactFailSent 互斥门——多轮压缩「前几轮成功、末轮失败」时
+        //   部分释放 >0 但本 episode 已以 fail 终结（catch-break 发过），不得再补 done（done/fail 必须互斥：
+        //   每次压缩恰好一个终结事件，前端「已压缩」行只在完整成功时出现）。注意免费衰减的释放不在此口径
+        //   （preCompactSize 快照于衰减之后），触发面只有「LLM 轮部分成功后失败」。
+        if (preCompactSize - afterSize > 0 && !compactFailSent) {
             // 归档叙述（⟦DSC:ARCHIVE-NOTES⟧ 段）随事件下发，供前端「查看摘要」展开（对标 CC Show more）；
             // 截断封顶防巨 payload（完整版在模型侧摘要槽， recall/续接语义不受影响）。
             let summary: string | undefined;
@@ -1355,7 +1359,8 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
             });
         } else {
             // ★ #16-① 不变量兜底：良性退出（无可压/零收缩 break）走到这里=无 done 也未走过循环内三路
-            //   fail——补发终结防「成功但零收缩」边缘残留进度行（catch 来的 fail 已被 compactFailSent 去重）。
+            //   fail——补发终结防「成功但零收缩」边缘残留进度行；失败 episode 落到本分支时已被
+            //   compactFailSent 去重（done/fail 互斥，见上方互斥门注释）。
             emitCompactFail('压缩未产生尺寸释放');
         }
     }

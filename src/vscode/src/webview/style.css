@@ -1709,7 +1709,9 @@ body {
   background: color-mix(in srgb, var(--focus) 10%, transparent);
 }
 
-.modal.approval .modal-actions .btn[data-d="deny"] {
+.modal.approval .modal-actions .btn[data-d="deny"]:not(.selected) {
+  /* :not(.selected)（复核补 2026-12-22）：本规则特异性高于 .btn.selected，缺守卫时键盘选中「拒绝」
+     边框仍被红调钉住、与「选中高亮恒赢」注释相悖——补齐后选中态描边回落焦点色，与 allow-once 同款。 */
   border-color: color-mix(in srgb, var(--error) 45%, var(--border));
 }
 
