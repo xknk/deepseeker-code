@@ -497,6 +497,7 @@ function closeAllModals() {
   state.pendingApproval = null;
   state.pendingQuestion = null;
   state.pendingPlan = null;
+  state.approvalNote = ""; // ★ #18：清屏同时清拒绝备注草稿（防残留到下一次审批）
   document.querySelector("#approval-anchor").innerHTML = "";
 }
 
