@@ -74,7 +74,9 @@ export const ApprovalModal = ({ toolName, detail, fullDetail, expanded, selected
                 return (
                     <Box key={opt.label} flexDirection="row">
                         <Text color={active ? THEME.coralBright : undefined} bold>{active ? "› " : "  "}</Text>
-                        <Text color={active ? THEME.white : THEME.gray} bold={active}>{opt.label}</Text>
+                        {/* #16-④（2026-12-22）：语义色上四选项（allow 绿调/always 黄调/deny 红调）——主次分明；
+                            选中态仍白字加粗高亮（焦点可读性优先于语义色） */}
+                        <Text color={active ? THEME.white : opt.color} bold={active}>{opt.label}</Text>
                     </Box>
                 );
             })}

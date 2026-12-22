@@ -708,20 +708,19 @@ function addInfo(text) {
   appendRow(row);
 }
 
-// ★ 图片预览 chip：上传后在 composer 上方显示缩略图 + 文件名 + 可见 × 删除钮（data URL，CSP img-src data: 已放行）
-//   待发送附件一律可移除（点 ×），与 Claude Code 贴图 chip 一致；× 只在 hover chip 时显形防误触。
+// ★ 图片预览 chip：上传后在 composer 输入框上方显示缩略图（#16-⑤，2026-12-22 改版：去文件名 span，
+//   只留缩略图 + hover × 删除——对标 CC 贴图 chip；文件名仍在 img.title 悬浮可见）（data URL，CSP img-src data: 已放行）
+//   待发送附件一律可移除（点 ×）；× 只在 hover chip 时显形防误触。引用/选区 chip 同容器不同类，不受影响。
 function appendImagePreview(dataUrl, name, removable) {
   const box = $("#composer-attachments");
   if (!box) return;
   const chip = document.createElement("div");
-  chip.className = "attach-chip";
+  chip.className = "attach-chip attach-img-chip";
   const img = document.createElement("img");
   img.src = dataUrl;
   img.alt = name;
-  const span = document.createElement("span");
-  span.textContent = name;
+  img.title = name;   // 文件名悬浮可见（不占版面）
   chip.appendChild(img);
-  chip.appendChild(span);
   if (removable) {
     const btn = document.createElement("button");
     btn.className = "attach-remove";
