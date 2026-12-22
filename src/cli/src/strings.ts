@@ -52,6 +52,8 @@ interface StringDict {
     approvalAllowSession: string;
     approvalAllowAlways: string;
     approvalDeny: string;
+    /** #18 拒绝附指令：选中拒绝项时的备注输入框 placeholder（Enter 进入编辑、留空提交=纯拒绝）。 */
+    approvalDenyNotePh: string;
     errAborted: string;
     busyBlockSend: string;
     /** 底部「生成中」行动画的 esc 提示尾巴。 */
@@ -229,6 +231,7 @@ const STRINGS: Record<Locale, StringDict> = {
         approvalAllowSession: "本会话内允许（不落盘）",
         approvalAllowAlways: "总是允许（此项目）",
         approvalDeny: "拒绝",
+        approvalDenyNotePh: "告诉 agent 怎么改（Enter 开始输入 · 留空提交=直接拒绝）",
         errAborted: "已中止当前轮。",
         busyBlockSend: "⏳ 正在生成，请等待或按 Esc 中止后再发送。",
         escInterrupt: "Esc 中止",
@@ -429,6 +432,7 @@ const STRINGS: Record<Locale, StringDict> = {
         approvalAllowSession: "Allow for this session (in-memory)",
         approvalAllowAlways: "Always allow (this project)",
         approvalDeny: "Deny",
+        approvalDenyNotePh: "Tell the agent what to do instead (Enter to type · empty submit = plain deny)",
         errAborted: "Aborted current turn.",
         busyBlockSend: "⏳ Still generating—wait or press Esc to abort before sending.",
         escInterrupt: "esc to interrupt",

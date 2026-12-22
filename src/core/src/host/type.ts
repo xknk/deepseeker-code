@@ -50,6 +50,13 @@ export interface ApprovalMeta {
  */
 export type ApprovalDecision = 'allow-once' | 'allow-session' | 'allow-always' | 'deny';
 
+/**
+ * 审批结果形态（#18 拒绝附指令，2026-12-22）：宿主可返回对象携带用户原话（deny + note），
+ * 返回裸 'deny' 的旧宿主零改动兼容。三个 allow 值语义不变——allow 记忆落表在 guard.ts 完成后
+ * 由宿主只回传决策值，note 只对 deny 有意义（宿主不碰记忆表）。
+ */
+export type ApprovalOutcome = ApprovalDecision | { decision: 'deny'; message: string };
+
 // ============ P2-12 结构化提问（ask_question 工具的宿主钩子）============
 
 /** 一个可选项：label 为简短选项（展示 + 回传），description 为说明（可选）。 */
@@ -124,11 +131,11 @@ export type RequestIdeActionFn = (req: IdeActionRequest) => Promise<IdeActionRes
  * 宿主审批钩子：核心在执行 MUTATION/DANGER 工具前调用，由宿主决定放行/拒绝。
  * @param detail 工具声明的风险说明（已由核心瘦身，适合直接展示）
  * @param meta   审批元信息
- * @returns 三态审批决策（见 ApprovalDecision）
+ * @returns 审批结果（见 ApprovalOutcome：四态决策值，或 deny 附用户指示的对象形态）
  *
  * 各宿主实现要点：
  *  - Web：见 host/webHost.ts 的 createWebRequestApproval（/api/approve 回传 ApprovalDecision）。
  *  - CLI：cliHost.ts → Ink 审批模态（ApprovalModal 三选项），in-process 无 HTTP，模型无法程序化自批准。
  *  - VSCode（预留）：vscode.window 的 InformationMessage/QuickPick。
  */
-export type RequestApprovalFn = (detail: string, meta: ApprovalMeta) => Promise<ApprovalDecision>;
+export type RequestApprovalFn = (detail: string, meta: ApprovalMeta) => Promise<ApprovalOutcome>;

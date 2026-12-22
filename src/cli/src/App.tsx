@@ -27,7 +27,7 @@ import { MessageBlock } from "./components/MessageBlock.tsx";
 import { ThinkingBlock } from "./components/ThinkingBlock.tsx";
 import { ToolCard } from "./components/ToolCard.tsx";
 import { TodosPanel } from "./components/TodosPanel.tsx";
-import { ApprovalModal } from "./components/ApprovalModal.tsx";
+import { ApprovalModal, optionGroupFor } from "./components/ApprovalModal.tsx";
 import { QuestionModal } from "./components/QuestionModal.tsx";
 import { PlanModal } from "./components/PlanModal.tsx";
 import { PlanEditor } from "./components/PlanEditor.tsx";
@@ -122,10 +122,17 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
     const [qEditing, setQEditing] = useState(false);
     const [qDraft, setQDraft] = useState("");
     const [qDraftCursor, setQDraftCursor] = useState(0);
+    /** ★ #18 拒绝附指令：选中拒绝项 Enter 进入备注编辑态（denyNoteFocus，MultilineInput 接管打字，
+     *  同 QuestionModal Other 模式）；Esc 清空失焦回导航，模态开合即重置（effect 见下方）。 */
+    const [approvalEditing, setApprovalEditing] = useState(false);
+    const [approvalNote, setApprovalNote] = useState("");
+    const [approvalNoteCursor, setApprovalNoteCursor] = useState(0);
     const qCursorRef = useRef(0);
     const qCheckedRef = useRef<Set<number>>(new Set());
     const qEditingRef = useRef(false);
     const qDraftRef = useRef("");
+    const denyNoteFocusRef = useRef(false); // ★ #18：备注编辑态镜像 ref（useInput 闭包读）
+    const approvalNoteRef = useRef("");
 
     const inputRef = useRef(input);
     const selectIdxRef = useRef(selectIdx);
@@ -141,6 +148,8 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
     qCheckedRef.current = qChecked;
     qEditingRef.current = qEditing;
     qDraftRef.current = qDraft;
+    denyNoteFocusRef.current = approvalEditing;
+    approvalNoteRef.current = approvalNote;
 
     // ★ P2-16 statusline（对标 Claude Code）：加载用户 settings.json 的 statusLine.command，
     //   按轮次边界 + 5s 慢速轮询刷新底部状态栏；无配置则全程跳过（零开销）。出错保留上次好值防闪烁。
@@ -300,7 +309,7 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
     //   Tab 补全后输参数（如 /thinking max）。仅模态打开时才禁用输入。
     const inputActive = !menuActive;
 
-    useEffect(() => { setSelectIdx(0); setPlanEditing(false); setApprovalFull(false); }, [state.pendingApproval, state.pendingQuestion, state.pendingPlan, state.pendingSessions, state.pendingFork, state.pendingModel, state.pendingRewind, slashVisible, filteredCommands.length]);
+    useEffect(() => { setSelectIdx(0); setPlanEditing(false); setApprovalFull(false); setApprovalEditing(false); setApprovalNote(""); setApprovalNoteCursor(0); }, [state.pendingApproval, state.pendingQuestion, state.pendingPlan, state.pendingSessions, state.pendingFork, state.pendingModel, state.pendingRewind, slashVisible, filteredCommands.length]);
     // ★ 提问模态打开/切换时重置光标、已勾选与 Other 编辑态
     useEffect(() => { setQCursor(0); setQChecked(new Set()); setQEditing(false); setQDraft(""); setQDraftCursor(0); }, [state.pendingQuestion]);
     // ★ 模型选择器打开时初始定位到当前模型所在行（不在清单则落 0）；/plan-model 选择器以 current 差异化
@@ -569,15 +578,34 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
         state.resolveQuestion({ selected: sel, freeText: text });
     };
 
+    /** ★ #18 拒绝附指令提交（备注编辑态 Enter）：有内容→deny+note 对象形态回灌模型；空→纯拒绝。 */
+    const confirmApprovalNote = () => {
+        const note = approvalNoteRef.current.trim();
+        state.resolveApproval(note ? { decision: 'deny', message: note } : 'deny');
+    };
+
     // —— 全局按键分发（模态优先） ——
     useInput((ch, key) => {
         if (key.ctrl && ch === "c") { exit(); return; }
         if (state.pendingApproval) {
-            const APPROVAL_DECISIONS = ['allow-once', 'allow-session', 'allow-always', 'deny'] as const; // ★ I-4 四态
+            // ★ A1 场景化选项组（#18）：导航与 ApprovalModal 渲染共用 optionGroupFor(toolName) 同源结果，
+            //   防「键盘选到隐藏项 / 下标错位」（read_mcp_resource/get_mcp_prompt 收窄两档，其余全四项）。
+            const decisions = optionGroupFor(state.pendingApproval.toolName).map((o) => o.value);
+            // ★ #18 拒绝附指令：备注编辑态（denyNoteFocus）——MultilineInput 接管字符/↑↓/Enter，
+            //   本层只认 Esc（清空失焦回导航态）。Enter 由 MultilineInput onSubmit 进 confirmApprovalNote。
+            if (denyNoteFocusRef.current) {
+                if (key.escape || (key.ctrl && ch === "g")) { setApprovalEditing(false); setApprovalNote(""); setApprovalNoteCursor(0); }
+                return;
+            }
             if (ch === "f" || ch === "F") { setApprovalFull((v) => !v); return; } // ★ I-6：查看/收起完整内容
-            if (key.upArrow) setSelectIdx((i) => (i - 1 + APPROVAL_DECISIONS.length) % APPROVAL_DECISIONS.length);
-            else if (key.downArrow) setSelectIdx((i) => (i + 1) % APPROVAL_DECISIONS.length);
-            else if (key.return) state.resolveApproval(APPROVAL_DECISIONS[selectIdxRef.current] ?? 'deny');
+            if (key.upArrow) setSelectIdx((i) => (i - 1 + decisions.length) % decisions.length);
+            else if (key.downArrow) setSelectIdx((i) => (i + 1) % decisions.length);
+            else if (key.return) {
+                // ★ #18：Enter 在拒绝项上 = 进入备注编辑态（Esc 仍是纯拒绝一键，现状不变）；其余选项照旧直提
+                const d = decisions[selectIdxRef.current] ?? 'deny';
+                if (d === 'deny') { setApprovalEditing(true); }
+                else state.resolveApproval(d);
+            }
             else if (key.escape || (key.ctrl && ch === "g")) state.resolveApproval('deny');
             return;
         }
@@ -733,7 +761,9 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
 
                 <Box flexDirection="column" paddingX={1} flexShrink={0}>
                     {state.pendingApproval ? (
-                        <ApprovalModal toolName={state.pendingApproval.toolName} detail={state.pendingApproval.detail} fullDetail={state.pendingApproval.fullDetail} expanded={approvalFull} selectedIndex={selectIdx} wrapW={wrapW} />
+                        <ApprovalModal toolName={state.pendingApproval.toolName} detail={state.pendingApproval.detail} fullDetail={state.pendingApproval.fullDetail} expanded={approvalFull} selectedIndex={selectIdx} wrapW={wrapW}
+                            noteEditing={approvalEditing} noteDraft={approvalNote} noteDraftCursor={approvalNoteCursor}
+                            onNoteChange={(v, c) => { setApprovalNote(v); setApprovalNoteCursor(c); }} onNoteSubmit={confirmApprovalNote} />
                     ) : null}
                     {state.pendingQuestion ? (
                         <QuestionModal

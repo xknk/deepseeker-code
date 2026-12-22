@@ -22,6 +22,7 @@ import { createIdeActionHandler } from "./ideBridge";
 import { parseInboundSelection, withLabel, type EditorSelectionRef } from "./selection";
 import { makeT, setVscodeLanguage, envLocale } from "./i18n";
 import type { InboundImageAttachment } from "@/channels/unifiedMessage.ts";
+import type { ApprovalOutcome } from "@/host/type.ts";
 
 let engineDispose: (() => void) | null = null;
 
@@ -787,7 +788,13 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
     case "approval": {
       const decision = msg.decision as string;
       if (!["allow-once", "allow-session", "allow-always", "deny"].includes(decision)) return; // ★ I-4 四态
-      h.resolveApproval(String(msg.sessionId ?? ""), String(msg.toolsId ?? ""), decision as never);
+      // ★ #18 拒绝附指令（2026-12-22）：deny 且 message 为非空字符串 → 组装对象形态带用户原话；
+      //   否则原决策字符串（旧 webview / 纯拒绝路径零改动兼容）。note 只对 deny 有意义。
+      const note = typeof msg.message === "string" ? msg.message.trim() : "";
+      const outcome: ApprovalOutcome = decision === "deny" && note
+        ? { decision: "deny", message: note }
+        : (decision as ApprovalOutcome);
+      h.resolveApproval(String(msg.sessionId ?? ""), String(msg.toolsId ?? ""), outcome);
       break;
     }
     case "plan": {

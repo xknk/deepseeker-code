@@ -37,6 +37,7 @@ export const AGENT_STRINGS = {
         approvalOutsideFenceNote: (paths: string, dirs: string) => `\n📍 [工作区外写入] 目标路径：\n  ${paths}\n批准 = 允许写入上述路径；选「本会话不再询问 / 总是允许」会记住目录：${dirs}（之后这些目录下的写入不再询问；「总是允许」持久写入项目 settings.json）。`,
         approvalFlowException: (name: string, msg: string) => `❌ [审批流程异常]：${msg}。出于安全默认拒绝 [${name}] 的执行。`,
         approvalDeniedByUser: (name: string) => `❌ [安全熔断]：用户拒绝了 [${name}] 的执行申请。`,
+        approvalDeniedWithNote: (name: string, note: string) => `❌ [安全熔断]：用户拒绝了 [${name}] 的执行申请。用户指示：${note}`,
         undoBackupFail: (msg: string) => `❌ [Undo 备份失败·安全熔断]：${msg}。写入已阻止（凡改必可回退原则）。`,
         // —— 执行异常与隔离 ——
         toolExecConsoleError: (name: string) => `❌ 执行工具 ${name} 时发生错误:`,
@@ -109,6 +110,7 @@ export const AGENT_STRINGS = {
         approvalOutsideFenceNote: (paths: string, dirs: string) => `\n📍 [Write outside workspace] Target path(s):\n  ${paths}\nApproving allows this write. Choosing "don't ask again this session / always allow" memorizes the director${dirs.includes("、") ? "ies" : "y"}: ${dirs} (later writes under them will not ask; "always allow" persists to the project settings.json).`,
         approvalFlowException: (name: string, msg: string) => `❌ [Approval flow error]: ${msg}. Denied [${name}] by fail-closed security default.`,
         approvalDeniedByUser: (name: string) => `❌ [Circuit breaker]: the user denied the execution request for [${name}].`,
+        approvalDeniedWithNote: (name: string, note: string) => `❌ [Circuit breaker]: the user denied the execution request for [${name}]. User instruction: ${note}`,
         undoBackupFail: (msg: string) => `❌ [Undo backup failed — circuit breaker]: ${msg}. The write was blocked (everything mutable must be revertible).`,
         // —— execution errors & isolation ——
         toolExecConsoleError: (name: string) => `❌ Error executing tool ${name}:`,

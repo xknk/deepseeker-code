@@ -11,8 +11,9 @@ import path from "path";
 import ignore from "ignore"; // 需要安装: npm install ignore
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ToolContext, ToolSafetyLevel } from "./type.ts";
-import type { ApprovalMeta } from "@/host/type.ts";
+import type { ApprovalMeta, ApprovalOutcome } from "@/host/type.ts";
 import { truncateApprovalDetail } from "@/agent/truncate.ts";
+import { sliceHeadNoSplit } from "@/session/content.ts";   // note 截断防劈代理对（2026-11-13 事故类）
 import { toolT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 import { addPermissionRule, addSessionPermissionRule, buildScopedAllowRule, buildBareAllowRule, getExtraRoots, addExtraRoot } from "./permissions.ts";
 import { dispatch } from "./hooks.ts";
@@ -628,11 +629,19 @@ export const checkIsPathIgnored = (checkPath: string, base?: string): boolean =>
  * 💡 意识层高危行为数据化单向拦截网关
  */
 /**
+ * ★ #18 拒绝附指令（2026-12-22）：guard 审批结果三态——true=放行；false=纯拒绝（旧语义，调用方
+ *  `gate === true` 判负后落旧文案，逐字节不变）；{denied:true, note}=拒绝且附用户指示
+ *  （toolExecution 把 note 拼进拒绝文案回灌模型，模型下一轮按指示改法重试）。
+ */
+export type ApprovalGateResult = boolean | { denied: true; note?: string };
+
+/**
  * 🛂 执行层统一审批网关：在调度工具前由 runAgent 调用。
  * 工具自身不再调用此函数，只通过 CustomTool.function.requireApproval 声明风险。
- * 返回 true=放行，false=用户拒绝（对外仍是 boolean，runAgent 无需感知三态）。
+ * 返回 true=放行；false=纯拒绝；{denied:true, note}=拒绝附用户指示（见 ApprovalGateResult）。
  *
- * ★ 三态审批（对标 CC）：宿主回传 'allow-once' | 'allow-always' | 'deny'。
+ * ★ 三态审批（对标 CC）：宿主回传 'allow-once' | 'allow-always' | 'deny'（#18 起可回对象形态
+ *   {decision:'deny', message} 携带拒绝附指令，见 ApprovalOutcome）。
  *   - allow-always：放行 + 调 addPermissionRule 写持久 allow 规则（按工具名），下次 checkPermission 命中免审；
  *   - 项目级未信任时 addPermissionRule 内部降级（不落盘，仅本次生效），不产生无效规则。
  * 旧的 sessionApproved 会话记忆已被持久规则取代（跨会话、更干净）。
@@ -656,7 +665,7 @@ export const requestApproval = async (
         //   串恒 'escape' 不命中），改走围栏根注册：once=精确路径 / session=目录（运行期集）、
         //   always=目录（+ permissions.addExtraRoot 持久化）。非围栏外审批缺省 undefined，行为不变。
         fenceApproval?: { outsidePaths: string[]; rememberDirs: string[] },
-    ): Promise<boolean> => {
+    ): Promise<ApprovalGateResult> => {
     // 🔒 审批详情瘦身闸：大 diff（如上千行 edit_file 的 old_str/new_str）仅保留头尾，
     //   防止单条 SSE 帧过大与前端渲染卡顿；完整改动可经工具参数或 read_file 核对。
     const safeDetail = truncateApprovalDetail(detail);
@@ -676,16 +685,26 @@ export const requestApproval = async (
 
     // ★ 四态决策（I-4 扩会话级）：allow-once 仅本次 / allow-session 本会话内存规则 / allow-always 写持久规则 / deny 拒绝
     //   ★ I-6：meta 附截断前全文（fullDetail）——宿主「查看完整 diff」入口用；SSE 宿主可不透传。
-    const decision = await ctx.requestApproval(safeDetail, { toolName, toolCallId, sessionId: ctx.sessionId, fullDetail: detail, cause });
-    const approved = decision !== 'deny';
+    //   ★ #18 拒绝附指令（2026-12-22）：宿主可回对象形态 {decision:'deny', message}——B 双点其一：
+    //     旧写法 `outcome !== 'deny'` 对对象形态判真 = 用户点了拒绝工具照跑（最高危）。归一判 deny；
+    //     !!outcome 防 typeof null === 'object'。note 只对 deny 有意义；截断 500 字符防大帧
+    //     （对齐 truncateApprovalDetail 口径，sliceHeadNoSplit 防劈代理对）；空白 note 视同纯拒绝。
+    const outcome: ApprovalOutcome = await ctx.requestApproval(safeDetail, { toolName, toolCallId, sessionId: ctx.sessionId, fullDetail: detail, cause });
+    const isDeny = outcome === 'deny' || (!!outcome && typeof outcome === 'object' && outcome.decision === 'deny');
+    const denyNote = (typeof outcome === 'object' && !!outcome && outcome.decision === 'deny')
+        ? (sliceHeadNoSplit(outcome.message?.trim() ?? '', 500) || undefined)
+        : undefined;
+    const approved = !isDeny;
 
     if (!approved) {
         ctx.onUIEvent?.({ type: "tool.denied", toolsId: toolCallId, toolName });
+        // 拒绝返回值分流：有 note → 对象形态供 toolExecution 拼文案；裸 'deny'/空白 note → 恒 false（旧路径逐字节不变）
+        return denyNote ? { denied: true, note: denyNote } : false;
     } else if (fenceApproval) {
         // ★ 围栏外写入的记忆语义（2026-12-11）：批准 = 把目标并入围栏，本轮 execute 的
         //   resolveSafePath/assertWithinWorkspace 立即放行。与下方权限规则分支互斥（cause='outside-fence'
         //   的审批记忆是「根」不是「规则」）。
-        if (decision === 'allow-once') {
+        if (outcome === 'allow-once') {
             // 精确路径：仅本次目标可写（同路径后续调用同会话内也免再问——写类工具一次写入内部有
             //   多次围栏复查（resolveSafePath + TOCTOU assert），逐次消耗式放行会自锁，故取路径级集）。
             for (const p of fenceApproval.outsidePaths) addRuntimeApprovedRoot(p);
@@ -693,7 +712,7 @@ export const requestApproval = async (
         } else {
             // 目录级（session=运行期集 / always=运行期集+持久化）：对标 CC「记住此目录」。
             for (const d of fenceApproval.rememberDirs) addRuntimeApprovedRoot(d);
-            if (decision === 'allow-session') {
+            if (outcome === 'allow-session') {
                 console.log(toolT().fenceRootSessionRemembered(fenceApproval.rememberDirs.join("、")));
             } else {
                 for (const d of fenceApproval.rememberDirs) {
@@ -702,7 +721,7 @@ export const requestApproval = async (
                 }
             }
         }
-    } else if (decision === 'allow-session') {
+    } else if (outcome === 'allow-session') {
         // ★ I-4（内核审查报告第三批，2026-10-20；第四批 2026-10-21 真会话级）：会话级记忆——与 allow-always
         //   同一套保守作用域（buildScopedAllowRule），区别只在存储层：纯内存（addSessionPermissionRule
         //   入 ctx.sessionId 专属桶）不落盘，会话切换/进程退出即失效，且进程内其它会话不可见。
@@ -716,7 +735,7 @@ export const requestApproval = async (
         } else {
             console.log(toolT().approvalAllowedNoMemo(toolName, safetyLevel ?? ""));
         }
-    } else if (decision === 'allow-always') {
+    } else if (outcome === 'allow-always') {
         // ★ 持久化 allow 规则（M5 加固）：buildScopedAllowRule 返回保守作用域——命令类落精确串（run_command(npm test)）、
         //   路径类落顶层目录（edit_file(src/*)）；无法安全作用域（无主参数映射 / 缺值）时返回 null → 不持久化，
         //   降级为 allow-once（旧版回退裸工具名会把该工具所有后续调用静默放行）。
@@ -735,5 +754,5 @@ export const requestApproval = async (
             console.log(toolT().approvalAllowedUnsafeScope(toolName, safetyLevel ?? ""));
         }
     }
-    return approved;
+    return true;
 };
