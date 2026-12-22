@@ -2,13 +2,16 @@
 
 ## 1.0.89
 
-交互体验修复批 CLI 侧（#16，与 vsix 1.0.90 同批）：
+交互体验修复批 CLI 侧（#16，与 vsix 1.0.90 同批）+ 拒绝附指令（#18 审批第二批 CLI 载荷，首推 staged 票作废后同号重推）：
 
+- **拒绝附指令（#18）**：审批弹窗选中「拒绝」按 Enter 进入备注编辑态（自研 MultilineInput，QuestionModal 同款）——有内容提交 deny+用户原话回灌模型、空备注/纯 Esc 直接拒绝（现状不变）；模型下一轮按用户指示改法重试（真机端到端：拒绝 npm test 附「改用 echo」→ 模型改跑并明说按指示执行）。core 审批协议放宽 ApprovalOutcome（旧宿主裸 'deny' 零改动兼容），纯拒绝路径文案逐字节不变。
+- **场景化审批选项组（#18）**：read_mcp_resource / get_mcp_prompt 收窄「允许本次 / 拒绝」两档（原「本会话内允许 / 总是允许」是点了也不记忆的假按钮）；MCP 外部工具与其余工具维持全四项。
+- **顺修 MultilineInput stdin tap 快照单槽**：模态内嵌输入框编辑态下 composer inactive 快照覆盖 active 快照 → Windows Terminal 的 \x7f Backspace 在备注框/QuestionModal Other/PlanEditor 失灵——改 active 才占槽、失活让位。
 - **压缩进度残留根治**：core 新增 `compact.fail` 终结事件——手动/自动压缩失败（批间失败/中止/熔断/零释放）必配终结，进度瞬态行不再永挂；done/fail 互斥门保证每次压缩恰好一个终结事件。final/error 兜底清扫保留（双保险）。
 - **模型选择器候选并集**：`/model`、`/plan-model` picker 候选并入当前会话/计划期模型（`/model` 直输过的自定义 id 不在内置清单也能再选回、●标记匹配得到）。
 - **审批弹窗语义色**：四选项 allow 绿 / allow-session 绿 / always 黄 / deny 红，选中态白字加粗优先（焦点可读性 > 语义色）；四态语义与键盘交互零改动。
 - 同批 core 载荷：模型冻结断链（VSCode 专属坑，CLI 独立进程无此面）、任务锚/只读空转熔断等见 1.0.88。
-- 验收：npm test 三段全绿（core 1484 / cli 120 / vscode 8）+ typecheck 四包绿。
+- 验收：npm test 三段全绿（core 1491 / cli 125 / vscode 13）+ typecheck 四包绿 + CLI 真机端到端。
 
 ## 1.0.88
 
