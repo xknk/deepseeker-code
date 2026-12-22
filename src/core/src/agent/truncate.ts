@@ -1138,6 +1138,19 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
     let preCompactSent = false;
     await dispatch('PreCompact', { sessionId: event.sessionId, depth: event.depth, tokensBefore: Math.round(estReal(event.messageArr)), tokensThreshold });
     preCompactSent = true;
+    // ★ #16-①（2026-12-22）：compact.progress 必配终结——compact.done 只在确有尺寸释放时发，
+    //   失败/中止路径（catch-break / abort / 熔断 throw）此前零终结事件，前端进度行永挂
+    //   （手动压缩失败时无活跃 run，UI 侧 final/error 兜底也等不到）。三路退出统一经本助手补发
+    //   compact.fail（reason=短因，详因走既有 info/final 通道）；门禁与 progress 同口径
+    //   （depth 0 + 有出口 + PreCompact 已发——没发过 Pre 的入口 noop 早退无进度行可清）。
+    let compactFailSent = false;
+    const emitCompactFail = (reason: string): void => {
+        if (compactFailSent) return; // 去重：done 块兜底与循环内三路同跑一次压缩只发一次 fail
+        if (event.onUIEvent && event.depth === 0 && preCompactSent) {
+            compactFailSent = true;
+            event.onUIEvent({ type: 'compact.fail', reason: String(reason).slice(0, 200) });
+        }
+    };
     const systemMsg = event.messageArr[0]; // 获取系统提示词
     const summaryMsg: any = event.messageArr[1]; // 获取摘要信息
     let keep = event.keepRecentUnits;
@@ -1158,6 +1171,7 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
         while (forcedPass || lastSize > event.modelWindow * effectiveRatio) {
             forcedPass = false;
             if (event.signal?.aborted) {
+                emitCompactFail('已中止'); // #16-①：中止也是退出路径，进度行必配终结
                 return
             }; // 是否停止
             const active = event.messageArr.slice(2); // 截取系统提示词和摘要
@@ -1241,7 +1255,7 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
                 }
 
             } catch (error) {
-                if (event.signal?.aborted) return;
+                if (event.signal?.aborted) { emitCompactFail('已中止'); return; } // #16-①：中止退出必配终结
                 const err = error instanceof Error ? error : new Error(String(error));
                 console.warn('⚠️ 本轮压缩失败，跳过:', err.message);
                 // ==================== 🛠️ 核心熔断安全升级区 ====================
@@ -1281,6 +1295,7 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
                 })
                 // 4. 【终极物理断流闸门】：触线报警，保护钱包！
                 if (nextFailures >= 3) {
+                    emitCompactFail(`熔断：连续 ${nextFailures} 次压缩失败`); // #16-①：熔断 throw 前先终结进度行（详因经 throw→info 通道）
                     // ★ 熔断文案指真根因 + 自愈指引（压缩熔断单点治理，2026-09-16）：超长单元已由分批前
                     //   确定性预截断兜住（见 pretruncateOversizedUnit），仍连败多为辅助模型服务/网络异常；
                     //   旧文案误导性指向「网络/提供商崩溃」且无自愈指引，把可恢复问题演成会话死刑。
@@ -1297,6 +1312,7 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
                     );
                 }
                 // =============================================================
+                emitCompactFail(err.message); // #16-①：批间失败 break 退出必配终结（此前此处零终结→进度行永挂，当日 429 实锤）
                 break;
             }
             const newSize = estReal(event.messageArr);
@@ -1337,6 +1353,10 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
                 trigger: event.compactTrigger ?? 'auto',
                 summary,
             });
+        } else {
+            // ★ #16-① 不变量兜底：良性退出（无可压/零收缩 break）走到这里=无 done 也未走过循环内三路
+            //   fail——补发终结防「成功但零收缩」边缘残留进度行（catch 来的 fail 已被 compactFailSent 去重）。
+            emitCompactFail('压缩未产生尺寸释放');
         }
     }
 
