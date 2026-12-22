@@ -20,6 +20,7 @@ import { dirname, join } from "path";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const extensionSrc = readFileSync(join(HERE, "..", "src", "extension.ts"), "utf-8");
 const modalsSrc = readFileSync(join(HERE, "..", "src", "webview", "modals.js"), "utf-8");
+const eventsSrc = readFileSync(join(HERE, "..", "src", "webview", "events.js"), "utf-8");
 const stringsSrc = readFileSync(join(HERE, "..", "src", "webview", "strings.js"), "utf-8");
 
 test("守门：approval 帧组装 msg.message → 对象形态（#18-B2）", () => {
@@ -62,11 +63,22 @@ test("守门：草稿存 state.approvalNote 且重建回填、提交清空（#18
         "输入框须把实时内容存回 state.approvalNote（草稿随存随写）",
     );
     const sendApprovalBody = modalsSrc.slice(modalsSrc.indexOf("function sendApproval"), modalsSrc.indexOf("function renderApproval"));
-    assert.ok(
-        sendApprovalBody.includes('state.approvalNote = ""'),
-        "sendApproval 提交即清草稿（决策提交/取消清空点）",
-    );
-});
+        assert.ok(
+            sendApprovalBody.includes('state.approvalNote = ""'),
+            "sendApproval 提交即清草稿（决策提交/取消清空点）",
+        );
+        // 非提交路径关审批条（abort/新会话/下一张审批卡）也须清草稿，防残留带进下一次审批
+        const reqCase = eventsSrc.slice(eventsSrc.indexOf('case "approval_request"'), eventsSrc.indexOf('case "vision.downgraded"'));
+        assert.ok(
+            /state\.approvalNote = ""/.test(reqCase),
+            "approval_request 事件须清上轮草稿（防非提交路径残留）",
+        );
+        const closeFn = modalsSrc.slice(modalsSrc.indexOf("function closeAllModals"), modalsSrc.indexOf("export {"));
+        assert.ok(
+            /state\.approvalNote = ""/.test(closeFn),
+            "closeAllModals 须清拒绝备注草稿（清屏同时清草稿）",
+        );
+    });
 
 test("守门：mdDenyNotePh 词表串 zh/en 两表各存在（#18-B2）", () => {
     const zhIdx = stringsSrc.indexOf("const ZH = {");

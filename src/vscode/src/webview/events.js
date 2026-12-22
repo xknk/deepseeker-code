@@ -200,6 +200,7 @@ switch (evt.type) {
       case "approval_request": {
         closeStreaming();
         state.approvalSel = 0;
+        state.approvalNote = ""; // ★ #18：新审批先清上轮残留草稿（非提交路径关审批条时草稿可能未清）
         state.pendingApproval = {
           sessionId: String(evt.sessionId ?? ""),
           toolsId: String(evt.toolsId ?? ""),
