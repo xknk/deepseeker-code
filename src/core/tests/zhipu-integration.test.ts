@@ -83,7 +83,10 @@ describe("§1 收口：MODEL_NAME 泄漏点全量换 provider 字段（源码扫
 
     it("候选源：CLI useChatState / VSCode extension 均改 activeProvider.selectableModels", () => {
         const uc = readRepo("../../src/cli/src/useChatState.ts");
-        assert.match(uc, /models: activeProvider\.selectableModels, resolve \}/);
+        // #16-③（2026-12-22）：候选改并集口径（当前模型 ∪ provider 内置）——两个 picker 均须仍以
+        // activeProvider.selectableModels 为内置源（防回退硬编码 SELECTABLE_MODELS 常量）。
+        assert.match(uc, /\[modelRef\.current, \.\.\.activeProvider\.selectableModels\]/, "/model picker 并集候选");
+        assert.match(uc, /\[followLabel, \.\.\.new Set\(\[planModelRef\.current, \.\.\.activeProvider\.selectableModels\]/, "/plan-model picker 并集候选");
         assert.match(uc, /\.\.\.activeProvider\.selectableModels\]/);
         const ex = readRepo("../../src/vscode/src/extension.ts");
         assert.match(ex, /selectableModels = activeProvider\.selectableModels;/);
