@@ -137,6 +137,12 @@ export type UIEvent =
      *  （整轮压缩白做 + 上下文原样超限）。批压缩启动前发 {done:0,total:N}，各批完成时按完成序递增；
      *  完成后由 compact.done 行收敛替换（前端删瞬态进度行）。门禁与 compact.done 一致：仅主 agent 且有出口。 */
     | { type: 'compact.progress'; done: number; total: number }
+    /** 上下文压缩失败终结事件（#16-①，2026-12-22）：compact.progress 必配终结——失败/中止路径无 compact.done
+     *  （它只在确有尺寸释放时发），进度行会永挂（手动压缩失败时无活跃 run，等不到 final/error 的兜底清扫，
+     *  2026-12-21 用户实测 18/25 批 429 失败残留实锤）。三路退出（批间异常 catch-break / abort / 连败熔断
+     *  throw）均发本事件，reason=失败原因（短文案，详因走既有 info/final 通道）；前端消费后清进度行。
+     *  门禁与 compact.progress 一致：仅主 agent（depth 0）且 PreCompact 已发（有进度行才有清理语义）。 */
+    | { type: 'compact.fail'; reason: string }
     /** 任务结算单（成本信任链第一环 D2）：run 收尾向用户展示本次花费（对标 CC /cost 的每 run 实时行版）。
      *  只用 usage 真实回传数字按当时单价折算（官网价可对账）；无价模型 costYuan=null（前端只显 token 不显钱）。
      *  门禁照 compact.done：仅主 agent（depth 0）且有 onUIEvent 出口；未产生推理的空 run（无 usageSum）不发零单。 */

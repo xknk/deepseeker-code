@@ -1682,6 +1682,39 @@ body {
   box-shadow: 0 0 0 1px var(--vscode-focusBorder, var(--fg-dim));
 }
 
+/* ———————— 审批卡片化（#16-④，2026-12-22 纯样式对标 CC 弹出式审批卡） ————————
+   居中定宽卡片 + 选项纵向堆叠主次分明：主操作（允许本次）强调描边淡底；拒绝红调描边；
+   两个记忆档保持中性。只作用 .modal.approval——提问/计划/模型选择器共用 .modal/.modal-actions
+   零波及。键盘 ↑↓/Enter/Esc 与四态语义不动（JS 零改动）；:not(.selected) 让选中高亮恒赢主次配色。 */
+.modal.approval {
+  max-width: 520px;
+  margin: 0 auto;
+}
+
+.modal.approval .modal-actions {
+  flex-direction: column;
+  gap: 6px;
+}
+
+.modal.approval .modal-actions .btn {
+  flex: none;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  padding: 7px 12px;
+}
+
+.modal.approval .modal-actions .btn[data-d="allow-once"]:not(.selected) {
+  border-color: var(--vscode-focusBorder, var(--focus));
+  background: color-mix(in srgb, var(--focus) 10%, transparent);
+}
+
+.modal.approval .modal-actions .btn[data-d="deny"]:not(.selected) {
+  /* :not(.selected)（复核补 2026-12-22）：本规则特异性高于 .btn.selected，缺守卫时键盘选中「拒绝」
+     边框仍被红调钉住、与「选中高亮恒赢」注释相悖——补齐后选中态描边回落焦点色，与 allow-once 同款。 */
+  border-color: color-mix(in srgb, var(--error) 45%, var(--border));
+}
+
 /* 审批操作提示行 */
 .modal-hint {
   margin-top: 8px;
@@ -2290,12 +2323,13 @@ body {
   line-height: 1;
 }
 
-/* 图片预览 chip 区：composer-shell 内、输入行下方；无附件时不占位 */
+/* 图片预览 chip 区（#16-⑤，2026-12-22 移到输入框上方）：composer-shell 首个子节点；无附件时不占位。
+   引用 chip（.ref-chip）/选区 chip（.sel-chip）与贴图同住此容器、样式共用。 */
 .composer-attachments {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 8px;
+  margin-bottom: 8px;
 }
 
 .composer-attachments:empty {
@@ -2314,9 +2348,16 @@ body {
   font-size: 11px;
 }
 
+/* 贴图 chip（#16-⑤）：只显缩略图不显文件名（名在 title 悬浮），缩略图放大到 40px 方形圆角；
+   仅贴图 chip 含 img（引用/选区 chip 是 codicon 图标），故 40px 规则可安全放在基类 img 上 */
+.attach-img-chip {
+  padding: 3px;
+  max-width: none;
+}
+
 .attach-chip img {
-  width: 22px;
-  height: 22px;
+  width: 40px;
+  height: 40px;
   object-fit: cover;
   border-radius: 4px;
 }

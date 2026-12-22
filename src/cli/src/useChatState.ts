@@ -398,6 +398,13 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
                 }]);
                 break;
             }
+            case "compact.fail": {
+                // 压缩失败/中止终结（#16-①，2026-12-22）：core 三路失败（catch-break/abort/熔断）补发的
+                // 终结事件——清进度瞬态行即止（静默，人话失败说明走既有 info/final 通道）。
+                // 手动压缩失败时无活跃 run，等不到 final 兜底，没有本事件进度行会永挂。
+                dropCompactProgressRow();
+                break;
+            }
             case "run.receipt": {
                 // 任务结算单（成本信任链第一环）：run 收尾淡色一行（风格贴 compact/task.exit 行），
                 // 累计本会话花费供 statusline（D3）。无价模型只显 token（null 语义，绝不编数）。
@@ -916,7 +923,11 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
      *  → 模态选择 → 选定即 setModelOverride（切换 + 持久化）。返回所选 id（null=取消），
      *  调用方据此同步展示态（modelDisplay），否则状态栏与下次打开的高亮/「当前」标记停留在旧模型。 */
     const openModelPicker = useCallback(async (): Promise<string | null> => {
-        const picked = await new Promise<string | null>((resolve) => setPendingModel({ models: activeProvider.selectableModels, resolve }));   // ★ 候选随 provider（方案 §1 收口 5，2026-12-21）
+        // ★ 候选随 provider（方案 §1 收口 5，2026-12-21）∪ 当前会话模型（#16-③，2026-12-22）：
+        //   /model 直输过的自定义 id 不在内置清单时仍可在选择器里再选回（VSCode 并集修复同口径；
+        //   CLI 无 models 自定义清单，无替换语义问题）。
+        const models = [...new Set([modelRef.current, ...activeProvider.selectableModels].filter((m): m is string => !!m))];
+        const picked = await new Promise<string | null>((resolve) => setPendingModel({ models, resolve }));
         if (picked) {
             setModelOverride(picked);
             pushInfo(S.modelSwitched(picked));
@@ -928,7 +939,8 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
      *  结果文案就地 pushInfo；计划期模型不进状态栏（/model 语义零污染），无需回传展示态。 */
     const openPlanModelPicker = useCallback(async (): Promise<void> => {
         const followLabel = S.planModelFollowOption;
-        const models = [followLabel, ...activeProvider.selectableModels];
+        // 候选 ∪ 当前计划期模型（#16-③ 同口径）：直输过的自定义 id 不在内置清单时 ●标记/再选回仍可用
+        const models = [followLabel, ...new Set([planModelRef.current, ...activeProvider.selectableModels].filter((m): m is string => !!m))];
         const picked = await new Promise<string | null>((resolve) =>
             setPendingModel({ models, resolve, current: planModelRef.current || followLabel, title: S.planModelPickerTitle(planModelRef.current || followLabel), prompt: S.planModelPickerPrompt }));
         if (picked == null) return; // Esc 取消，不动现状

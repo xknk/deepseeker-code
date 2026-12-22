@@ -122,10 +122,12 @@ export interface DirectAnswerResult {
 }
 
 /** 直答模型档：flash（成本定位 ¥0.001~0.003/次；env 可换档）。
- *  ★ 智谱接入（2026-12-21）：未设 DEEP_SEEK_DA_MODEL 时按 provider 给默认——deepseek 保持
- *    "deepseek-flash" 不变，zhipu 用辅助模型（ZHIPU_AUX_MODEL，glm-5.3-flash 轻量档）——
- *    此前硬编码 deepseek 模型 id 在 zhipu 模式会 400/1211。惰性求值：不触发模块加载期 provider 解析。 */
-const daModel = (): string => process.env.DEEP_SEEK_DA_MODEL || (activeProvider.id === "zhipu" ? activeProvider.auxModel : "deepseek-flash");
+ *  ★ 智谱接入（2026-12-21）：按 provider 辅助模型给默认（zhipu=glm-5.3-flash 轻量档）——
+ *    此前硬编码 deepseek 模型 id 在 zhipu 模式会 400/1211。惰性求值：不触发模块加载期 provider 解析。
+ *  ★ #16-② 同口径（2026-12-22）：deepseek 分支原硬编码 "deepseek-flash"，不吃 DEEP_SEEK_AUX_MODEL——
+ *    改统一走 activeProvider.auxModel（=AUX_MODEL_NAME，env 未设时缺省仍是 "deepseek-flash"，
+ *    三家 provider 均非空），与压缩摘要/风险分类器的 aux 解析口径对齐（auxModel 设置一并生效）。 */
+const daModel = (): string => process.env.DEEP_SEEK_DA_MODEL || activeProvider.auxModel;
 /** 直答预算硬帽（元）：预算信任链 E2 在 120% 处轮边界截断，失控也烧不穿。 */
 const DA_BUDGET_YUAN = 0.02;
 /** 直答超时：问答 60 秒验收腿的内部硬上限（含工具往返），超时即中止报失败，绝不挂长。 */

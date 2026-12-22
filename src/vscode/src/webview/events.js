@@ -329,6 +329,14 @@ switch (evt.type) {
         appendRow({ key: nextKey(), kind: "compact", text: S.evCompactDone(trigger, freedText), summary: String(evt.summary ?? "") });
         break;
       }
+      case "compact.fail": {
+        // ★ 压缩失败/中止终结（#16-①，2026-12-22）：core 三路失败（catch-break/abort/熔断）补发的终结
+        //   事件——清进度瞬态行即止（静默；人话失败说明走既有 info/final 通道）。手动压缩失败时
+        //   无活跃 run，等不到 final/error 的兜底清扫，没有本事件进度行会永挂（12-21 用户实测残留）。
+        closeStreaming();
+        if (state.compactProgressKey != null) { removeRow(state.compactProgressKey); state.compactProgressKey = null; }
+        break;
+      }
       default:
         break;
     }

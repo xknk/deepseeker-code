@@ -21,7 +21,6 @@ import type { ChatHost, ChatHostCallbacks } from "./host";
 import { createIdeActionHandler } from "./ideBridge";
 import { parseInboundSelection, withLabel, type EditorSelectionRef } from "./selection";
 import { makeT, setVscodeLanguage, envLocale } from "./i18n";
-import { isVisionEnabled } from "@/session/contentParts.ts";
 import type { InboundImageAttachment } from "@/channels/unifiedMessage.ts";
 
 let engineDispose: (() => void) | null = null;
@@ -48,6 +47,12 @@ let selectableModels: string[] = ["deepseek-flash", "deepseek-v4-pro"];
 /** 全局默认模型名快照（activate 动态 import 后赋值 = activeProvider.fallbackModel；状态快照下发
  *  「生效模型」用。模块级缺省仅覆盖 activate 前窗口——扩展宿主无法提前感知 provider env）。 */
 let modelName = "deepseek-flash";
+/** 视觉开关判定器（activate 第 4 步动态 import 后赋值 = contentParts.isVisionEnabled；状态快照下发 vision 用）。
+ *  ★ #16-②（2026-12-22）：**勿改回顶层静态 import**——那会在模块加载期（env 注入前）经
+ *  contentParts → llm/model → deepseek/client 链把 MODEL_NAME/AUX_MODEL_NAME 冻结为 "deepseek-flash"
+ *  （auxModel 设置从此永不生效）。守门测试 tests/extension-import-guard.test.ts 钉此红线。
+ *  缺省 true 仅覆盖 activate 前窗口（彼时无 tab，postState 不可达，防御值）。 */
+let isVisionEnabledFn: (modelId?: string) => boolean = () => true;
 /** per-workspace 持久化（模型选择等）；activate 赋值。 */
 let workspaceState: vscode.Memento | null = null;
 /** 全局状态栏 busy 指示（懒建）：任一页签执行中即显示旋转图标，面板被编辑器盖住时仍可见。 */
@@ -339,30 +344,39 @@ const postState = (tab: ChatTab): void => {
       model: tab.host.currentModel || modelName,
       // ★ 计划期模型覆盖随快照下发（方案 A）：裸覆盖值（""=未设），选择器「当前」定位与清除态判定用
       planModel: tab.host.currentPlanModel,
-      // ★ 候选清单随快照下发：webview /switch 面板内选择器无需往返即可渲染
-      models: modelCandidates(),
+      // ★ 候选清单随快照下发：webview /switch 面板内选择器无需往返即可渲染；
+      //   当前生效模型并进候选（#16-③ 同口径），●标记才匹配得到
+      models: modelCandidates(tab.host.currentModel || modelName),
       initError: initError ?? "",
       projectRoot: workspaceRoot ?? "",
       // ★ 多模态：视觉开关下发 webview——决定贴图走原生附件（true）还是 MCP 中转兜底（false）。
       //   按当前生效模型自动判定（env DEEP_SEEK_VISION 仍可显式强开/强关）：切 vision 模型即原生贴图，无感。
-      vision: isVisionEnabled(tab.host.currentModel || undefined),
+      vision: isVisionEnabledFn(tab.host.currentModel || undefined),
     },
   });
   syncBusyStatusBar();
 };
 
 /**
- * 模型候选清单（现读设置即生效）：设置项 deepseekerCode.models **非空 = 全量自定义候选**
- * （替换内置——配了什么选择器就只有什么）；留空/未配 = activeProvider.selectableModels。
- * 脏条目防护：设置 UI 里容易把整个 JSON 数组文本当成一个条目粘进来（含 [ ] " , 等字符），
- * 这类字符串不可能是合法模型 id，直接跳过；剔完为空回退内置，防选择器开天窗。
+ * 模型候选清单（现读设置即生效；#16-③ 2026-12-22 改**并集**口径）：候选 = `models` ∪ `model` 设置值
+ * ∪ 调用方传入的当前生效模型 ∪ activeProvider.selectableModels。旧语义「models 非空 = 全量替换内置」
+ * 废除——默认模型/当前模型免重复登记即可被选到（自定义清单只追加，不再隐藏内置候选）。
+ * 脏条目防护沿用：设置 UI 里容易把整个 JSON 数组文本当成一个条目粘进来（含 [ ] " , 等字符），
+ * 这类字符串不可能是合法模型 id，直接跳过；`current`（会话/计划期当前值）同样过防护再并入，
+ * 选择器「当前」●标记才能匹配到候选（空串不并入）。剔完为空回退内置，防选择器开天窗。
  */
-function modelCandidates(): string[] {
-  const extra = vscode.workspace.getConfiguration("deepseekerCode").get<unknown[]>("models") ?? [];
+function modelCandidates(current?: string): string[] {
+  const cfg = vscode.workspace.getConfiguration("deepseekerCode");
   const list: string[] = [];
-  for (const m of extra) {
-    if (typeof m === "string" && m.trim() && !/[[\]",]/.test(m) && !list.includes(m)) list.push(m.trim());
-  }
+  const push = (m: unknown): void => {
+    if (typeof m !== "string") return;
+    const t = m.trim();
+    if (t && !/[[\]",]/.test(t) && !list.includes(t)) list.push(t);
+  };
+  for (const m of cfg.get<unknown[]>("models") ?? []) push(m);
+  push(cfg.get<string>("model"));
+  push(current);
+  for (const m of selectableModels) push(m);
   return list.length ? list : [...selectableModels];
 }
 
@@ -373,7 +387,8 @@ function modelCandidates(): string[] {
  * （setModel 分支统一做 host.setModel + workspaceState 持久化）。`/model <id>` 是另一条路：直输切换。
  */
 const pickModel = (tab: ChatTab): void => {
-  deliverTo(tab, { type: "openModelPicker", models: modelCandidates() });
+  // 当前生效模型并进候选（#16-③ 同口径）：直输过的自定义 id 不在清单里也能再选回
+  deliverTo(tab, { type: "openModelPicker", models: modelCandidates(tab.host.currentModel || modelName) });
 };
 
 // —— 面板 HTML ——
@@ -1012,8 +1027,9 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
       break;
     }
     case "pickPlanModel":
-      // /plan-model 无参 → 面板内计划期模型选择器（首项「跟随会话模型」由 webview 以本地化文案补入）
-      deliverTo(tab, { type: "openPlanModelPicker", models: modelCandidates() });
+      // /plan-model 无参 → 面板内计划期模型选择器（首项「跟随会话模型」由 webview 以本地化文案补入）；
+      // 当前计划期模型并进候选（#16-③ 同口径），●标记才匹配得到
+      deliverTo(tab, { type: "openPlanModelPicker", models: modelCandidates(tab.host.currentPlanModel || undefined) });
       break;
     case "setPlanMode":
       h.setPlanMode(!!msg.on);
@@ -1183,17 +1199,24 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
     import("@/config/index.ts"),
     import("@/session/store.ts"),
   ]);
+  // ★ #16-②（2026-12-22）：isVisionEnabled 惰性加载——原顶部静态 import（→ contentParts →
+  //   llm/model → deepseek/client）会在扩展模块加载期（上一节 env 注入**之前**）把 client.ts 的
+  //   MODEL_NAME/AUX_MODEL_NAME 冻结为 "deepseek-flash"（auxModel 设置从此永不生效）。
+  //   此处求值已在 env 注入后，函数本身运行时现读 env，行为正确。红线由
+  //   tests/extension-import-guard.test.ts 钉死；访问器缺省值说明见模块级 isVisionEnabledFn。
+  isVisionEnabledFn = (await import("@/session/contentParts.ts")).isVisionEnabled;
   // ★ 存储隔离键重导钩子注入（applyProjectRoot 切根时把分桶键跟随新主根，见该函数注释）
   rekeyWorkspaceStorage = (root: string) => {
     coreAppConfig.userWorkspaceDir = deriveWorkspaceKey(root);
   };
-  // ★ 首次挂载也必须重导（2026-11-03 修）：本文件顶部有 core 的**运行时静态 import 链**
+  // ★ 首次挂载也必须重导（2026-11-03 修）：当年本文件顶部有 core 的**运行时静态 import 链**
   //   （extension.ts → session/contentParts.ts → llm/visionCapability.ts → config/index.ts），
   //   config 在扩展模块加载期（chdir 之前）即被求值，userWorkspaceDir 钉死扩展宿主 cwd
   //   （实测 = VSCode 安装目录 → 「App-Microsoft VS Code」桶，VSCode 端会话/trace/undo/usage
-  //   全部错落）。下方 await import("@/config/index.ts") 拿到的是缓存实例，cwd 已无关；
-  //   故注入钩子后无条件按已解析主根重导一次（幂等：CLI 形态下 deriveWorkspaceKey(root)
-  //   与模块初值同键，赋值零行为差异）。workspace-key.test.ts 源码扫描钉此调用。
+  //   全部错落）。#16-② 已把该静态链断掉（contentParts 改上方动态 import），但 rekey 兜底
+  //   **必须保留**：① 2026-10 真实错桶数据的存量修复依赖它；② applyProjectRoot 切根路径全靠
+  //   此钩子；③ workspace-key.test.ts 源码扫描钉死这三处调用。幂等：CLI 形态下
+  //   deriveWorkspaceKey(root) 与模块初值同键，赋值零行为差异。
   //   （workspaceRoot 此时必非空——activate 对无根/切根失败已提前 return，守卫仅满足 TS 收窄）
   if (workspaceRoot) rekeyWorkspaceStorage(workspaceRoot);
   // 观测/命令目录函数提升为模块级（handleMessage 是模块级函数，webview 的 /usage 等命令要用）

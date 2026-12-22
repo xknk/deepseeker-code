@@ -31,7 +31,7 @@ const WHITELIST: Record<string, number> = {
     "src/core/src/agent/backgroundTool.ts": 0,
     "src/core/src/agent/agentWake.ts": 5,
     "src/core/src/agent/subagent.ts": 15,  // 残留=续跑说明/身份/汇报要求等模型面提示词块（§二不动）
-    "src/core/src/agent/truncate.ts": 41,   // 卡 A 任务锚（2026-12-21）：HEAD 基线实测 38（旧白名单 40 过时）+ 新增 4 行模型面串（TASK_HEADER / TASK_LABELS / directiveTextOf 标签防护正则行 / clipDirective recall 尾注）− mergeSummarySlot 手拼改走 assembleSlot 删 1 行索引头串 = 41
+    "src/core/src/agent/truncate.ts": 45,   // 卡 A 任务锚（2026-12-21）：HEAD 基线实测 38（旧白名单 40 过时）+ 新增 4 行模型面串（TASK_HEADER / TASK_LABELS / directiveTextOf 标签防护正则行 / clipDirective recall 尾注）− mergeSummarySlot 手拼改走 assembleSlot 删 1 行索引头串 = 41；#16-①（2026-12-22）compact.fail payload 诊断串 +4（'已中止'×2 / 熔断计数模板 / '压缩未产生尺寸释放'——fail reason 仅诊断用，UI 消费端静默清行不显示，人话失败文案走既有 info/final 中文通道）= 45
     "src/core/src/agent/systemPrompt.ts": 8,
     "src/core/src/agent/agentNudges.ts": 14,   // 13→14（2026-12-21 卡 C 只读空转熔断）：BARREN_TEXT 强提醒文案 1 行（模型面提示词，指到 ⟦DSC:TASK⟧ 任务锚）
     "src/core/src/agent/streamInference.ts": 11,   // 9→11（2026-12-14 连接类重试分流）：新增 1 处连接类退避日志（累计等待 x/120s）+ attemptLabel 变量从 console.warn 行拆出，均为 console.warn 终端日志（非上屏文本，与同行既有 9 处同性质）
