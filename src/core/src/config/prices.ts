@@ -94,7 +94,7 @@ export const MODEL_PRICES: Record<string, TieredPrice> = {
  *  ★ 核对口径（2026-12-21 刷新）：deepseek 三条经 scripts/check-prices.ts 对官网逐项核对（12 项一致）
  *    后刷戳；glm 五条对 docs.bigmodel.cn 定价页/模型概览人工核对（12-18 探针日首核、12-21 复核同值）。
  *    全表单一日期戳的语义 = 两家都在当日核过；后续调价须同口径双核再刷。 */
-export const PRICES_VERIFIED_AT = "2026-12-21";
+export const PRICES_VERIFIED_AT = "2026-12-22";
 
 /** 过期提示门槛（天）：超过即 /usage 显「价格表 N 天未复核」——过期必须可见，不静默错钱。 */
 export const PRICES_STALE_DAYS = 30;
