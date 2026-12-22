@@ -1691,6 +1691,15 @@ body {
   margin: 0 auto;
 }
 
+/* 预览区限高内滚（装机复核 12-22：run_command 长输出把卡片撑爆、按钮被顶出屏幕外，
+   拒绝键要滚动才能看到）——标题/按钮/提示恒可见，预览内部自行滚动
+   （对标 CC 审批卡「代码框定高」形态；完整内容仍可经 diff-zoom overlay 查看）。 */
+.modal.approval .modal-detail,
+.modal.approval .approval-diff {
+  max-height: 200px;
+  overflow-y: auto;
+}
+
 .modal.approval .modal-actions {
   flex-direction: column;
   gap: 6px;
