@@ -1,5 +1,5 @@
 {
-  "desc": "Terminal-grade AI coding assistant powered by DeepSeek (VS Code extension entry). Reuses the core agent engine; feature-identical with the CLI.",
+  "desc": "Terminal-grade AI agent — DeepSeek by default, pluggable models (VS Code extension entry). Reuses the core agent engine; feature-identical with the CLI.",
   "cmd.openChat": "DeepSeeker-Code: Open chat",
   "cmd.newSession": "DeepSeeker-Code: New chat",
   "cmd.abort": "DeepSeeker-Code: Stop generating",

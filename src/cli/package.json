@@ -1,7 +1,7 @@
 {
     "name": "deepseeker-code",
     "version": "1.0.89",
-    "description": "Terminal-native AI coding agent powered by DeepSeek — React Ink CLI driving the in-process agent engine (tools, approvals, plan mode, undo, MCP/Hooks/Skills). 终端 AI 编程助手",
+    "description": "Terminal-native AI agent — DeepSeek by default, pluggable models (Zhipu GLM included). React Ink CLI driving the in-process agent engine (tools, approvals, plan mode, undo, MCP/Hooks/Skills). 终端 agent",
     "homepage": "https://github.com/xknk/deepSeekCode#readme",
     "repository": {
         "type": "git",

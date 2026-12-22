@@ -1,5 +1,5 @@
 {
-  "desc": "DeepSeek 驱动的终端级 AI 编程助手（VS Code 插件入口）。复用 core agent 引擎，与 CLI 功能一致。",
+  "desc": "DeepSeek 优先、多模型可插拔的终端级 agent（VS Code 插件入口）。复用 core agent 引擎，与 CLI 功能一致。",
   "cmd.openChat": "DeepSeeker-Code: 打开聊天",
   "cmd.newSession": "DeepSeeker-Code: 新会话",
   "cmd.abort": "DeepSeeker-Code: 中止生成",

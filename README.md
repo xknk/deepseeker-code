@@ -4,7 +4,7 @@
 
 [![npm version](https://img.shields.io/npm/v/deepseeker-code)](https://www.npmjs.com/package/deepseeker-code) [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/deepseeker-code.deepseeker-code)](https://marketplace.visualstudio.com/items?itemName=deepseeker-code.deepseeker-code) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE) ![Node](https://img.shields.io/badge/node-%E2%89%A520-green)
 
-> A DeepSeek-powered AI coding assistant built on a fully self-developed agentic architecture: agent loop + tool system + MCP + Hooks + Skills + declarative sub-agents + plan mode + undo.
+> A local-first AI agent built on a fully self-developed agentic architecture — DeepSeek by default, pluggable models (Zhipu GLM included): agent loop + tool system + MCP + Hooks + Skills + declarative sub-agents + plan mode + undo.
 
 DeepSeeker-Code is a self-built agentic coding engine with three entry points sharing one core. The core is a streaming agent loop equipped with a complete toolchain (read/write files, run commands, search, web fetch), an approval gateway, context compaction, and session persistence — plus four extension mechanisms (MCP / Hooks / Skills / sub-agents). The three entry points — VS Code extension, terminal CLI, and HTTP server — share the same engine and the same `~/.deepseeker-code/` data directory; sessions can be resumed across entry points within the same project.
 
