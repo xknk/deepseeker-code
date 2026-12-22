@@ -1,5 +1,13 @@
 ## 1.0.91
 
+**拒绝附指令 + 场景化审批选项组（#18 审批第二批，2026-12-22 当日立项评审施工验收闭环）**：
+
+- **拒绝附指令（deny 带用户一句话回灌模型）**：键盘选中「拒绝」时审批卡下方出现备注输入框（placeholder「告诉 agent 怎么改（留空=直接拒绝）」）——输入框内 Enter 提交 deny+用户原话、Esc 失焦清空回导航；框外 Esc 仍是纯拒绝一键（现状不变）；模型下一轮按用户指示改法重试（真机端到端：拒绝 npm test 附「改用 echo」→ 模型改跑 echo 并明说按指示执行）。core 审批协议放宽为 ApprovalOutcome（deny 可携带用户原话对象形态，旧宿主裸 'deny' 零改动兼容）；纯拒绝路径文案逐字节不变。
+- **场景化选项组（导航/渲染同源 optionGroupFor）**：read_mcp_resource / get_mcp_prompt 审批选项收窄至「允许本次 / 拒绝」——此前的「本会话内允许 / 总是允许」是点了也不记忆的假按钮（外部内容注入面刻意逐次审批）；MCP 外部工具与其余工具维持全四项（A0 盘点拍板：MCP「总是允许」落 per-tool 裸名规则、与手写规则等价，不裁）。
+- **CLI 同款**：拒绝项 Enter 进入备注编辑态（自研 MultilineInput，QuestionModal 同款，无新依赖）；顺修 MultilineInput stdin tap 快照单槽 bug（模态内嵌输入框在 Windows Terminal 下 Backspace 失灵，QuestionModal Other/PlanEditor 同病）。
+- **红线全不动**：审批无 TTL、三档记忆语义、锁 check-then-act、↑↓/Enter/Esc 主路径、飞书/batch 无人值守恒拒。
+- 验收：npm test 三段全绿（core 1491 / cli 125 / vscode 13）+ typecheck 四包 + i18n 三道守门 + 守门测试含「对象形态 deny 不得放行」（评审抓出的最高危双点）+ CLI 真机端到端 + VSCode 无头浏览器真渲染截图四态。
+
 **审批卡与贴图 chip 装机复核三连（#16 尾批，纯样式；市场 1.0.90 包未含，本版补齐）**：
 
 - **审批预览区限高 200px 内滚**：run_command 长命令把审批卡撑爆、按钮被顶出屏幕须滚动才见拒绝键——现标题/按钮/提示恒可见，预览框内自行滚动，完整内容走「查看完整 diff」overlay（对标 CC 审批卡代码框定高形态）。

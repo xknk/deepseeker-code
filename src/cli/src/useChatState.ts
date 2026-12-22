@@ -19,7 +19,7 @@ import { estimateTokens } from "@/session/contextCore.ts";
 import { runBashDirect, formatBashEntry, recordBashEntry } from "@/commands/bashDirect.ts";
 import { getActiveWorkspaceRoot } from "@/tool/guard.ts";
 import type { TraceBase, Todo } from "@/observability/type.ts";
-import type { ApprovalDecision, ApprovalMeta, QuestionRequest, QuestionAnswer } from "@/host/type.ts";
+import type { ApprovalOutcome, ApprovalMeta, QuestionRequest, QuestionAnswer } from "@/host/type.ts";
 import { MODEL_THINKING_ENABLED, MODEL_REASONING_EFFORT } from "@/llm/createModel.ts";
 import { activeProvider } from "@/llm/model.ts";
 import type { ThinkingLevel } from "@/agent/type.ts";
@@ -37,8 +37,9 @@ import { buildReplayRows, type ChatRow } from "./replay.ts";
 /** 一行转录（线性消息流）。定义在纯模块 replay.ts（便于脱离 React/Ink 单测）。 */
 export type { ChatRow } from "./replay.ts";
 
-/** 待审批请求（模态驱动）。★ I-6 第四批：fullDetail=截断前全文（core guard meta 透传），供「查看完整内容」展开。 */
-export type PendingApproval = { detail: string; toolName: string; fullDetail?: string; resolve: (v: ApprovalDecision) => void };
+/** 待审批请求（模态驱动）。★ I-6 第四批：fullDetail=截断前全文（core guard meta 透传），供「查看完整内容」展开。
+ *  ★ #18 拒绝附指令：resolve 值放宽为 ApprovalOutcome（deny 可携带用户原话对象形态回灌模型）。 */
+export type PendingApproval = { detail: string; toolName: string; fullDetail?: string; resolve: (v: ApprovalOutcome) => void };
 /** P2-12 待答提问：ask_question 工具 → requestQuestion → 弹模态 → resolveQuestion 回传选择。 */
 export type PendingQuestion = { req: QuestionRequest; resolve: (a: QuestionAnswer) => void };
 /** 计划审批决策：accept=执行（plan 缺省=原方案，带 plan=编辑后方案；autoExecute=实现阶段免审批）；
@@ -581,15 +582,15 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
 
     // —— 工具审批（RequestApprovalFn → Ink 模态） ——
     // ★ I-6 第四批：fullDetail（截断前全文）随 meta 透传进模态，「查看完整内容」展开用
-    const askApproval = useCallback((detail: string, toolName: string, fullDetail?: string): Promise<ApprovalDecision> =>
-        new Promise<ApprovalDecision>((resolve) => setPendingApproval({ detail, toolName, fullDetail, resolve })), []);
-    const resolveApproval = useCallback((v: ApprovalDecision) => {
+    const askApproval = useCallback((detail: string, toolName: string, fullDetail?: string): Promise<ApprovalOutcome> =>
+        new Promise<ApprovalOutcome>((resolve) => setPendingApproval({ detail, toolName, fullDetail, resolve })), []);
+    const resolveApproval = useCallback((v: ApprovalOutcome) => {
         setPendingApproval((prev) => { prev?.resolve(v); return null; });
     }, []);
     /** 自动执行审批钩子（计划「接受并自动执行」）：仅自动放行 SAFE/MUTATION；
      *  DANGER 工具（run_command/delete_path/web_fetch/MCP 等）与未知工具仍走真实人工审批，
      *  防 prompt 注入借道自动执行跑任意命令。deny 规则/环境断言/verifyResult/受保护路径均先于此生效。 */
-    const autoRequestApproval = useCallback(async (_detail: string, meta: ApprovalMeta): Promise<ApprovalDecision> => {
+    const autoRequestApproval = useCallback(async (_detail: string, meta: ApprovalMeta): Promise<ApprovalOutcome> => {
         const t = findTool(meta.toolName);
         if (!t || t.function.safetyLevel === ToolSafetyLevel.DANGER) return askApproval(_detail, meta.toolName, meta.fullDetail);
         return 'allow-once';

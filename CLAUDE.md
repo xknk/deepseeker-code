@@ -1,10 +1,10 @@
 # DeepSeeker-Code
 
-基于 DeepSeek 的 AI 编码助手（自研 agentic 架构）：agent 主循环 + 工具系统 + MCP + Hooks + Skills。
+DeepSeek 优先的本地 agent（自研 agentic 架构，多模型可插拔——智谱 GLM 已接入，更多可扩展）：agent 主循环 + 工具系统 + MCP + Hooks + Skills。
 
 ## 产品定位（评估 / 规划基准）
 
-DeepSeeker-Code 的定位是 **单人本地 AI coding 工具**，由 DeepSeek 大模型驱动，供开发者在自己的机器上完成编码工作。
+DeepSeeker-Code 的定位是 **单人本地 AI coding 工具**——DeepSeek 优先、多模型可插拔（智谱 GLM 已接入），供开发者在自己的机器上完成编码工作。
 
 **明确不做**（非本项目范围，评估/对标时勿当缺口）：
 - 不做公网部署 / 多租户 / SaaS / 团队协作服务端。

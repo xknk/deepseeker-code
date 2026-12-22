@@ -1735,6 +1735,42 @@ body {
   color: var(--vscode-errorForeground, var(--error));
 }
 
+/* ★ #18 拒绝附指令（2026-12-22）：键盘选中「拒绝」时按钮组下方的备注输入行——与 .modal-hint
+   同层淡色（弱于主按钮、不抢视觉）；输入框不撑破限高卡（anchor 45vh 内滚不受影响）。 */
+.modal.approval .deny-note-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  align-items: center;
+}
+
+.modal.approval .deny-note-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-family: inherit;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg-dim) 6%, transparent);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  outline: none;
+}
+
+.modal.approval .deny-note-row input:focus {
+  border-color: var(--vscode-focusBorder, var(--focus));
+}
+
+.modal.approval .deny-note-row input::placeholder {
+  color: var(--fg-faint);
+}
+
+.modal.approval .deny-note-row .deny-note-submit {
+  flex: none;
+  font-size: 11px;
+  padding: 5px 10px;
+}
+
 .modal.approval .modal-title .codicon {
   font-size: 13px;
   vertical-align: -2px;

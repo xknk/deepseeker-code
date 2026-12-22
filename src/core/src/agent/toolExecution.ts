@@ -13,7 +13,7 @@ import { collectToolResult } from "./toolResultCollect.ts";
 import { agentT } from "./strings.ts";
 import { ToolContext, ToolSafetyLevel, ToolExecutionResultStatus, ToolExecuteResult } from "@/tool/index.ts";
 import { validateToolArgs } from "@/tool/argsValidator.ts";
-import { requestApproval, isProtectedWrite, getActiveWorkspaceRoot, isOutsideBoundaryRoots } from "@/tool/guard.ts";
+import { requestApproval, isProtectedWrite, getActiveWorkspaceRoot, isOutsideBoundaryRoots, type ApprovalGateResult } from "@/tool/guard.ts";
 import { checkPermission } from "@/tool/permissions.ts";
 import { markExternalContent } from "@/tool/provenance.ts";
 import { runPreHooks, runPostHooks } from "@/tool/hooks.ts";
@@ -537,16 +537,24 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
         // ★ 围栏外写入说明（2026-12-11）：列目标路径 + 各档记忆语义（once=仅此路径 / session·always=目录）。
         if (fenceApproval) detail += agentT().approvalOutsideFenceNote(fenceApproval.outsidePaths.join("\n  "), fenceApproval.rememberDirs.join("、"));
         if (!state.denied) {
-            let approved = false;
+            // ★ B 拒绝附指令（2026-12-22 双点其二）：guard 返回三态 true | false | {denied, note}（ApprovalGateResult）。
+            //   统一 `gate !== true` 判拒绝——对象形态 deny 在 guard 已归一，此处不可能被旧写法 `!== 'deny'` 放跑。
+            //   note 非空 → 用户原话拼进拒绝文案回灌模型（模型下一轮按指示改法重试）；纯拒绝恒落旧串（逐字节不变）。
+            let gate: ApprovalGateResult = false;
             // ★ 审批也用合成名（2026-11-10 y38a 实锤）：mcp_call 分发器模式下 hooks/权限规则/分类器
             //   都按 resolveMcpPermissionName 收到 mcp__<server>__<tool>，唯独这里曾传裸 calledName
             //   （"mcp_call"）——宿主审批的解锁名单（batch 工单 tools: 逐名/通配条目）永远匹配不上，
             //   每次调用都落人工卡（浏览器票真机 15 卡实锤）。补齐后逐名解锁、mcp__server__* 通配、
             //   审批记忆键粒度全部恢复语义；detail 文案与 UI 展示同步拿到具体工具名。
             const approvalName = resolveMcpPermissionName(calledName, state.calledArgs);
-            try { approved = await requestApproval(approvalName, toolCall.id, detail, toolCtx, level, state.calledArgs, matchedTool.function.primaryArg, state.approvalCause, fenceApproval); }
+            try { gate = await requestApproval(approvalName, toolCall.id, detail, toolCtx, level, state.calledArgs, matchedTool.function.primaryArg, state.approvalCause, fenceApproval); }
             catch (e: any) { state.denied = true; failResult(state, agentT().approvalFlowException(calledName, e?.message ?? String(e)), 'permission'); }
-            if (!approved && !state.denied) { state.denied = true; failResult(state, agentT().approvalDeniedByUser(calledName), 'permission'); }
+            if (gate !== true && !state.denied) {
+                state.denied = true;
+                failResult(state, (typeof gate === 'object' && gate.note)
+                    ? agentT().approvalDeniedWithNote(calledName, gate.note)
+                    : agentT().approvalDeniedByUser(calledName), 'permission');
+            }
         }
     }
     // ★ pre-hooks（旧位兜底）：开关关时保持改造前行为（审批后、仅 deny，改写字段已被 dispatch 忽略）；

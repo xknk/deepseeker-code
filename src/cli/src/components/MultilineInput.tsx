@@ -5,7 +5,7 @@
  *  active=false 时（模态打开）忽略编辑键；斜杠菜单时 active=true 配合 suppressSubmit
  *  （字符/Backspace 仍可输入以过滤命令、补全后输参数，仅 Enter 交 App 执行选中命令）。
  */
-import React from "react";
+import React, { useRef } from "react";
 import { Box, Text, useInput } from "ink";
 import { THEME } from "../theme.ts";
 
@@ -81,7 +81,14 @@ const offsetOf = (value: string, lineIdx: number, col: number): number => {
 };
 
 export const MultilineInput = ({ value, cursor, onChange, onSubmit, active, suppressSubmit, placeholder }: Props): React.ReactElement => {
-    latestEdit = { value, cursor, onChange, active }; // stdin tap 用最新快照（tap 自身无 React 生命周期）
+    // ★ stdin tap 快照占槽（#18-B3 修，2026-12-22）：模块级单槽原先是「后渲染者赢」——模态内嵌输入
+    //   （审批备注 / QuestionModal Other / PlanEditor）在前、composer 在后，模态编辑态下 composer 的
+    //   inactive 快照覆盖 active 快照 → Windows Terminal 的 \x7f Backspace（走 tap 复合删）在模态输入框里失灵。
+    //   改为：active 才占槽；本实例失活且仍占槽才让位（防失活残影吃键）。
+    const selfSnapRef = useRef<EditSnapshot | null>(null);
+    selfSnapRef.current = { value, cursor, onChange, active };
+    if (active) latestEdit = selfSnapRef.current;
+    else if (latestEdit === selfSnapRef.current) latestEdit = null;
     useInput((ch, key) => {
         if (!active) return;
         // 提交（无 Shift）。suppressSubmit 时交由 App 处理（斜杠菜单执行选中命令），本组件不提交。

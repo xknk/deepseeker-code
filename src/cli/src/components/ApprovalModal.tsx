@@ -13,10 +13,21 @@ import { THEME } from "../theme.ts";
 import { S } from "../strings.ts";
 import { truncateMiddle, wrapText } from "../util.ts";
 import { parseApprovalDiff, pairsToDisplayRows } from "../diffView.ts";
+import { MultilineInput } from "./MultilineInput.tsx";
+import type { ApprovalDecision } from "@/host/type.ts";
 
-type Props = { toolName: string; detail: string; fullDetail?: string; expanded: boolean; selectedIndex: number; wrapW: number };
+type Props = {
+    toolName: string; detail: string; fullDetail?: string; expanded: boolean; selectedIndex: number; wrapW: number;
+    /** ★ #18 拒绝附指令：备注输入（选中拒绝项时渲染；editing=true 时 MultilineInput 接管打字）。 */
+    noteEditing: boolean;
+    noteDraft: string;
+    noteDraftCursor: number;
+    onNoteChange: (value: string, cursor: number) => void;
+    onNoteSubmit: () => void;
+};
 
-const OPTIONS = [
+type ApprovalOption = { label: string; value: ApprovalDecision; color: string };
+const OPTIONS: ApprovalOption[] = [
     { label: S.approvalAllow, value: 'allow-once', color: THEME.ok },
     // ★ I-4：会话级记忆（对标 CC「本会话不再询问」）——纯内存，会话结束失效
     { label: S.approvalAllowSession, value: 'allow-session', color: THEME.ok },
@@ -24,13 +35,31 @@ const OPTIONS = [
     { label: S.approvalDeny, value: 'deny', color: THEME.danger },
 ];
 
+/**
+ * ★ A1 场景化选项组（#18，2026-12-22，前端静态映射——协议不发 decisions 数组）：
+ *  - read_mcp_resource / get_mcp_prompt：session/always 两档是「点了也不记忆」的假按钮
+ *    （core permissions.ts 审批记忆白名单 buildBareAllowRule 注释原文「刻意不收录」——外部内容注入面
+ *    逐次审批是对的设计）→ 收窄至
+ *    「允许本次 / 拒绝」（用户 12-22 已拍板）；
+ *  - MCP 外部工具（mcp__ 前缀）：A0 拍板不裁（per-tool 裸名规则与用户手写等价、无越权放大）→ 全四项；
+ *  - 其余工具全四项。
+ *  导航（App useInput）与渲染（本组件）共用同一结果，防「键盘选到隐藏项 / 下标错位」。
+ */
+export const optionGroupFor = (toolName: string): ApprovalOption[] =>
+    (toolName === "read_mcp_resource" || toolName === "get_mcp_prompt")
+        ? [OPTIONS[0], OPTIONS[3]]
+        : OPTIONS;
+
 /** 审批 diff 展示行数封顶（每处修改独立折叠上下文，总量再截断防超长 old_str 糊满屏）。 */
 const MAX_DIFF_LINES = 18;
 /** 展开完整内容时的绝对上限（截断前全文可能是上千行 diff；仍有界，只是宽绰得多）。 */
 const MAX_FULL_LINES = 400;
 
-export const ApprovalModal = ({ toolName, detail, fullDetail, expanded, selectedIndex, wrapW }: Props): React.ReactElement => {
+export const ApprovalModal = ({ toolName, detail, fullDetail, expanded, selectedIndex, wrapW, noteEditing, noteDraft, noteDraftCursor, onNoteChange, onNoteSubmit }: Props): React.ReactElement => {
     const contentW = Math.max(16, wrapW);
+    // ★ A1：渲染与导航同源——选项组按 toolName 场景化（拒绝项下标也随组取，防收窄组下标错位）
+    const group = optionGroupFor(toolName);
+    const denyIdx = group.findIndex((o) => o.value === 'deny');
     // ★ I-6 展开态优先：有 fullDetail 且按 f 展开时渲染截断前全文（同一套解析/红绿管线，仅封顶不同）
     const showFull = expanded && !!fullDetail;
     const sourceText = showFull ? fullDetail! : detail;
@@ -69,7 +98,7 @@ export const ApprovalModal = ({ toolName, detail, fullDetail, expanded, selected
             </Box>
             {fullDetail ? <Text color={THEME.grayDim}>{S.approvalFullHint}</Text> : null}
             <Text color={THEME.grayDim}>{S.approvalPrompt}</Text>
-            {OPTIONS.map((opt, i) => {
+            {group.map((opt, i) => {
                 const active = i === selectedIndex;
                 return (
                     <Box key={opt.label} flexDirection="row">
@@ -80,6 +109,21 @@ export const ApprovalModal = ({ toolName, detail, fullDetail, expanded, selected
                     </Box>
                 );
             })}
+            {/* ★ #18 拒绝附指令（2026-12-22，对标 CC「Tell Claude what to do instead」）：选中拒绝项时
+                渲染备注输入框（自研 MultilineInput，QuestionModal Other 自由输入同款）。
+                editing=false 仅占位示意（active=false 不按键）；App 层 Enter 进入编辑态。 */}
+            {selectedIndex === denyIdx ? (
+                <Box flexDirection="row" marginLeft={2} marginTop={0.5}>
+                    <MultilineInput
+                        value={noteDraft}
+                        cursor={noteDraftCursor}
+                        onChange={onNoteChange}
+                        onSubmit={onNoteSubmit}
+                        active={noteEditing}
+                        placeholder={S.approvalDenyNotePh}
+                    />
+                </Box>
+            ) : null}
         </Box>
     );
 };

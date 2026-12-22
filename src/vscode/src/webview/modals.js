@@ -14,34 +14,68 @@ import { syncToolbar } from "./toolbar.js";
 
 // ———————— 审批条 ————————
 // ★ I-4 四态：allow-session=会话级记忆（core 纯内存规则，不落盘，对标 CC「本会话不再询问」）
-const APPROVAL_DECISIONS = ["allow-once", "allow-session", "allow-always", "deny"];
+// ★ A1 场景化选项组（#18，2026-12-22，前端静态映射——协议不发 decisions 数组）：
+//   - read_mcp_resource / get_mcp_prompt：session/always 两档是「点了也不记忆」的假按钮
+//     （core permissions.ts 审批记忆白名单 buildBareAllowRule 注释「刻意不收录」——外部内容注入面
+//     逐次审批）→ 收窄「允许本次/拒绝」（已拍板）；
+//   - MCP 外部工具（mcp__ 前缀）：A0 拍板不裁（per-tool 裸名规则与手写等价）→ 全四项；其余全四项。
+//   键盘导航（bindApprovalKeydown）与渲染（renderApproval opts）共用同一结果，防「选到隐藏项/下标错位」。
+const FULL_DECISIONS = ["allow-once", "allow-session", "allow-always", "deny"];
+const NARROW_DECISIONS = ["allow-once", "deny"];
+const optionGroupFor = (toolName) =>
+    (toolName === "read_mcp_resource" || toolName === "get_mcp_prompt") ? NARROW_DECISIONS : FULL_DECISIONS;
+const DENY_NOTE_ID = "approval-deny-note"; // ★ #18 拒绝附指令：备注输入框 id（键盘路由分流锚点）
 let approvalKeydownBound = false;
-/** 注册一次审批键盘导航（↑↓ 切换 / Enter 确认 / Esc 拒绝），首次渲染审批条时绑定。 */
+/** 注册一次审批键盘导航（↑↓ 切换 / Enter 确认 / Esc 拒绝），首次渲染审批条时绑定。
+ *  ★ #18 拒绝附指令（2026-12-22，对标 CC「Tell Claude what to do instead」）交互矩阵：
+ *  - 焦点在备注输入框内：按键不驱动选项（对 e.target 早退）——Enter=提交 deny+note、
+ *    Esc=失焦清空回导航态、方向键归光标；
+ *  - 未聚焦输入框：Esc=纯拒绝一键（现状不变）；Enter 在拒绝项上=输入框有内容带 note 提交、否则纯拒绝。 */
 function bindApprovalKeydown() {
   if (approvalKeydownBound) return;
   approvalKeydownBound = true;
   document.addEventListener("keydown", (e) => {
     if (!state.pendingApproval) return;
+    if (e.target && e.target.id === DENY_NOTE_ID) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        sendApproval("deny", e.target.value);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        state.approvalNote = "";
+        e.target.value = "";
+        e.target.blur();
+      }
+      return; // 其余按键（含 ↑↓）归输入框自理
+    }
+    // ★ A1：导航与渲染同源——每次按键现场取组（同一 pendingApproval 的 toolName 恒定 → 组稳定）
+    const decisions = optionGroupFor(state.pendingApproval.toolName);
     if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       e.preventDefault();
-      const n = APPROVAL_DECISIONS.length;
+      const n = decisions.length;
       state.approvalSel = e.key === "ArrowUp"
         ? ((state.approvalSel ?? 0) <= 0 ? n - 1 : (state.approvalSel ?? 0) - 1)
         : ((state.approvalSel ?? 0) + 1) % n;
+      if (decisions[state.approvalSel ?? 0] !== "deny") state.approvalNote = ""; // 切换选项清草稿
       renderApproval();
     } else if (e.key === "Enter") {
       e.preventDefault();
-      sendApproval(APPROVAL_DECISIONS[state.approvalSel ?? 0]);
+      const d = decisions[state.approvalSel ?? 0] ?? "allow-once";
+      sendApproval(d, d === "deny" ? ($("#approval-deny-note")?.value ?? "") : undefined);
     } else if (e.key === "Escape") {
       e.preventDefault();
-      sendApproval("deny");
+      sendApproval("deny"); // 纯拒绝一键：草稿有内容也不带（现状行为）
     }
   });
 }
-function sendApproval(decision) {
+function sendApproval(decision, note) {
   const p = state.pendingApproval;
   if (!p) return;
-  vscode.postMessage({ type: "approval", sessionId: p.sessionId, toolsId: p.toolsId, decision });
+  // ★ #18：note 只对 deny 有意义；空白草稿视同纯拒绝（不带 message 字段，协议对旧宿主兼容）。
+  //   提交即清草稿（决策提交/取消均不清空下轮残留）。
+  const hasNote = decision === "deny" && typeof note === "string" && !!note.trim();
+  vscode.postMessage({ type: "approval", sessionId: p.sessionId, toolsId: p.toolsId, decision, ...(hasNote ? { message: note } : {}) });
+  state.approvalNote = "";
   state.pendingApproval = null;
   renderApproval();
 }
@@ -54,15 +88,24 @@ function renderApproval() {
   }
   const p = state.pendingApproval;
   const sel = state.approvalSel ?? 0;
-  const opts = [
-    { d: "allow-once", cls: "ok", label: S.mdAllowOnce },
-    { d: "allow-session", cls: "ok", label: S.mdAllowSession },
-    { d: "allow-always", cls: "warn", label: S.mdAllowAlways },
-    { d: "deny", cls: "danger", label: S.mdDeny },
-  ];
+  // ★ A1：渲染与导航同源——组内下标与键序一致（read_mcp_resource/get_mcp_prompt 只剩两档）
+  const decisions = optionGroupFor(p.toolName);
+  const OPT_META = {
+    "allow-once": { cls: "ok", label: S.mdAllowOnce },
+    "allow-session": { cls: "ok", label: S.mdAllowSession },
+    "allow-always": { cls: "warn", label: S.mdAllowAlways },
+    "deny": { cls: "danger", label: S.mdDeny },
+  };
+  const opts = decisions.map((d) => ({ d, ...OPT_META[d] }));
   const buttons = opts.map((o, i) =>
     `<button class="btn ${o.cls}${i === sel ? " selected" : ""}" data-d="${o.d}">${o.label}</button>`
   ).join("");
+  // ★ #18 拒绝附指令：键盘选中「拒绝」时按钮组下方渲染备注输入框（草稿存 state.approvalNote
+  //   —— renderApproval 每次重建 innerHTML，重建后经 value 回填）；切换到其它选项时不渲染。
+  const showDenyNote = opts[sel]?.d === "deny";
+  const denyNoteRow = showDenyNote
+    ? `<div class="deny-note-row"><input id="${DENY_NOTE_ID}" type="text" placeholder="${escapeHtml(S.mdDenyNotePh)}" value="${escapeHtml(state.approvalNote)}" /><button class="btn danger deny-note-submit">${S.mdDeny}</button></div>`
+    : "";
   // ★ edit_file：detail 含【减少】/【增加】结构 → 左右对比（红删绿增），其余工具维持纯文本
   const diffHtml = buildApprovalDiffHtml(p.detail, p.toolName);
   setApprovalDiffSource(diffHtml ? { detail: p.fullDetail ?? p.detail, toolName: p.toolName } : null); // ★ I-6：overlay 优先全文
@@ -71,11 +114,17 @@ function renderApproval() {
       <div class="modal-title">${S.mdApprovalTitle(escapeHtml(p.toolName))}</div>
       ${diffHtml || `<pre class="modal-detail">${escapeHtml(p.detail || S.mdNoDetail)}</pre>`}
       <div class="modal-actions">${buttons}</div>
+      ${denyNoteRow}
       <div class="modal-hint">${S.mdApprovalHint}</div>
     </div>`;
   anchor.querySelectorAll(".modal-actions .btn").forEach((b) => {
-    b.addEventListener("click", () => sendApproval(b.dataset.d));
+    b.addEventListener("click", () => sendApproval(b.dataset.d)); // 鼠标拒绝按钮=纯拒绝（不带草稿）
   });
+  if (showDenyNote) {
+    const noteInput = anchor.querySelector(`#${DENY_NOTE_ID}`);
+    noteInput?.addEventListener("input", () => { state.approvalNote = noteInput.value; }); // 草稿实时存 state，重渲染不丢
+    anchor.querySelector(".deny-note-submit")?.addEventListener("click", () => sendApproval("deny", state.approvalNote));
+  }
   bindApprovalKeydown();
 }
 

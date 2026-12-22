@@ -27,7 +27,7 @@ import { recordCheckpoint, listCheckpoints as listCheckpointsCore, rewindToCheck
 import { compactSessionNow } from "@/agent/truncate.ts";
 import { createWebRequestApproval } from "@/host/webHost.ts";
 import { resolveUserApprovalLock } from "@/tool/approvalGate.ts";
-import type { ApprovalDecision, QuestionRequest, QuestionAnswer, IdeActionRequest, IdeActionResult } from "@/host/type.ts";
+import type { ApprovalDecision, ApprovalOutcome, QuestionRequest, QuestionAnswer, IdeActionRequest, IdeActionResult } from "@/host/type.ts";
 import { MODEL_THINKING_ENABLED, MODEL_REASONING_EFFORT } from "@/llm/createModel.ts";
 import type { ThinkingLevel } from "@/agent/type.ts";
 import { makeT } from "./i18n";
@@ -767,8 +767,9 @@ export class ChatHost {
 
   // —— 决策回传（panel → host） ——
 
-  /** 审批决策：core approvalGate 按 toolsId 定位挂起的审批锁并解锁。 */
-  resolveApproval(sessionId: string, toolsId: string, decision: ApprovalDecision): void {
+  /** 审批决策：core approvalGate 按 toolsId 定位挂起的审批锁并解锁。
+   *  ★ #18 拒绝附指令：decision 放宽为 ApprovalOutcome（deny 可携带用户原话对象形态）。 */
+  resolveApproval(sessionId: string, toolsId: string, decision: ApprovalOutcome): void {
     this.lastApprovalEvt = null; // 已决策，不再重广播
     this.shadow?.setPaused(false); // 审批解锁，恢复判定
     resolveUserApprovalLock(sessionId, toolsId, decision);

@@ -32,6 +32,7 @@ planModel: "", // 计划期模型覆盖（/plan-model，host 经 state 快照下
 planPickerItems: [], // /plan-model 选择器候选（首项=本地化「跟随会话模型」标签 + state.models，打开时组装）
 pendingApproval: null,
 approvalSel: 0,
+approvalNote: "", // ★ #18 拒绝附指令：拒绝备注输入框草稿（renderApproval 每次重建 innerHTML，不存必丢）
 pendingQuestion: null,
 questionSel: 0,
 questionPicked: [],
