@@ -1605,9 +1605,11 @@ body {
   color: var(--fg-dim);
 }
 
-/* ★ 计划条放大阅读钮（标题行右端，hover 显形）：替代旧版「点正文任意处弹全屏浮层」——
-   放大是显式动作，读正文/选词复制与点击解耦 */
-.modal-title .plan-zoom {
+/* ★ 放大阅读钮（标题行右端）：审批卡（.title-zoom，#18 复核五轮——纯文本命令类此前无放大
+   手段）与计划卡（.plan-zoom）同构同显形度。替代旧版「点正文任意处弹全屏浮层」——放大是
+   显式动作，读正文/选词复制与点击解耦。opacity 0.75（原 0.55 用户反馈找不到入口）。 */
+.modal-title .plan-zoom,
+.modal-title .title-zoom {
   margin-left: auto;
   float: right;
   border: none;
@@ -1618,12 +1620,23 @@ body {
   padding: 2px 4px;
   border-radius: 4px;
   cursor: pointer;
-  opacity: 0.55;
+  opacity: 0.75;
   transition: opacity 0.12s ease, color 0.12s ease;
 }
 
-.modal-title .plan-zoom:hover {
+.modal-title .plan-zoom:hover,
+.modal-title .title-zoom:hover {
   opacity: 1;
+  color: var(--fg);
+}
+
+/* 放大 overlay 里的纯文本全文（run_command 等）：无 200px 限高，随 overlay-body 滚动 */
+.diff-overlay-body .overlay-plain {
+  margin: 0;
+  padding: 12px 14px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12.5px;
   color: var(--fg);
 }
 

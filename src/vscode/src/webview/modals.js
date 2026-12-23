@@ -8,7 +8,7 @@
 import { vscode, $, state } from "./state.js";
 import { S } from "./strings.js";
 import { escapeHtml, mdToHtml } from "./markdown.js";
-import { buildApprovalDiffHtml, setApprovalDiffSource, openDiffOverlay } from "./diff.js";
+import { buildApprovalDiffHtml, setApprovalDiffSource, openDiffOverlay, closeDiffOverlay } from "./diff.js";
 import { addInfo } from "./rows.js";
 import { syncToolbar } from "./toolbar.js";
 
@@ -111,7 +111,7 @@ function renderApproval() {
   setApprovalDiffSource(diffHtml ? { detail: p.fullDetail ?? p.detail, toolName: p.toolName } : null); // ★ I-6：overlay 优先全文
   anchor.innerHTML = `
     <div class="modal approval">
-      <div class="modal-title">${S.mdApprovalTitle(escapeHtml(p.toolName))}</div>
+      <div class="modal-title">${S.mdApprovalTitle(escapeHtml(p.toolName))}<button type="button" class="title-zoom" title="${S.dfZoomTitle}"><span class="codicon codicon-screen-full"></span></button></div>
       ${diffHtml || `<pre class="modal-detail">${escapeHtml(p.detail || S.mdNoDetail)}</pre>`}
       <div class="modal-actions">${buttons}</div>
       ${denyNoteRow}
@@ -119,6 +119,16 @@ function renderApproval() {
     </div>`;
   anchor.querySelectorAll(".modal-actions .btn").forEach((b) => {
     b.addEventListener("click", () => sendApproval(b.dataset.d)); // 鼠标拒绝按钮=纯拒绝（不带草稿）
+  });
+  // ★ 放大阅读（#18 复核五轮，2026-12-23）：标题行显式钮 → 全屏 overlay（对标 plan-zoom 同构）。
+  //   覆盖纯文本命令类审批——此前 zoom 数据源只登记 edit diff 类，run_command 等挤在 200px 预览里
+  //   无放大手段（用户装机反馈）。overlay 里 Esc/✕/点空白关闭，审批键盘导航不受影响。
+  anchor.querySelector(".title-zoom")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    // diff 类给全量左右对比；纯文本类（run_command 等）给全文 pre——都走同一 overlay
+    const src = buildApprovalDiffHtml(p.fullDetail ?? p.detail, p.toolName, true)
+      || `<pre class="overlay-plain">${escapeHtml(p.fullDetail ?? p.detail ?? "")}</pre>`;
+    openDiffOverlay(S.dfApprovalTitle(escapeHtml(p.toolName)), src);
   });
   // ★ 高度约束纯 CSS：#approval-anchor 与 .modal.approval 同用 calc(100vh - 190px) 帽（见 style.css）。
   //   勿用 JS 按 innerHeight 设 inline 帽——预留量靠估，换视口/换 composer 高度就失准。
