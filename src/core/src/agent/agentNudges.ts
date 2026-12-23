@@ -166,8 +166,17 @@ const REVIEW_CHECKLIST_TEXT = `本次任务像是复核/验收类工作。开始
 //   优先级插在 REPEAT pending 之前（压缩刚发生时的定向提醒优先于通用重复提醒）；与卡 C 同批全量启用。
 const POSTCOMPACT_FENCE = "⟦DSC:POSTCOMPACT_TODO⟧";
 const POSTCOMPACT_TODOS_TEXT = (todos: Array<{ content: string; status: string }>): string => {
-    const lines = todos.slice(0, 8).map((t) => `${t.status === "completed" ? "✅" : "⏳"}${t.content}`).join("；");
-    return `压缩刚发生。当前任务清单：${lines}${todos.length > 8 ? "；…（其余见清单）" : ""}。已核项不要重查，需要原文用 recall 取回；继续未完成项。`;
+    // ★ 未完成项前置（12-23 影子期前复核修正）：清单自上而下勾选时前 8 条常是 ✅，裸 slice(0,8) 会把
+    //   「接下来要干的」恰好截掉——快照的存在意义反转。排序 in_progress → pending → completed 后取 8 条；
+    //   截断尾巴只数未完成（另有 N 项），不写「见清单」——无 todo_read 工具，无处可查。
+    //   状态符 ✅/🔄/⏳ 对齐 todo.ts 回执惯例（🔄=in_progress，模型能看出哪项正在干）。
+    const rank = (s: string) => (s === "in_progress" ? 0 : s === "pending" ? 1 : 2);
+    const sorted = [...todos].sort((a, b) => rank(a.status) - rank(b.status));
+    const shown = sorted.slice(0, 8);
+    const openRest = sorted.slice(8).filter((t) => t.status !== "completed").length;
+    const mark = (t: { status: string }) => (t.status === "completed" ? "✅" : t.status === "in_progress" ? "🔄" : "⏳");
+    const lines = shown.map((t) => `${mark(t)}${t.content}`).join("；");
+    return `压缩刚发生。当前任务清单：${lines}${openRest > 0 ? `；另有 ${openRest} 项未完成` : ""}。已核项不要重查，需要原文用 recall 取回；继续未完成项。`;
 };
 const POSTCOMPACT_FALLBACK_TEXT = "压缩刚发生：已完成的检索结论保留在摘要里，勿重跑相同检索；需要原文用 recall。";
 
