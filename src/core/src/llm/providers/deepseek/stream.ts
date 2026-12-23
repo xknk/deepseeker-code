@@ -10,7 +10,7 @@
 import { Msg } from "@/session/contextCore.ts";
 import { toolMsg, MsgParams } from "../../type.ts";
 import { ProviderStreamChunk, ProviderStreamOpts } from "../../provider.ts";
-import { getModel, MODEL_NAME, MODEL_REASONING_EFFORT, MODEL_THINKING_ENABLED } from "./client.ts";
+import { getModel, MODEL_NAME, MODEL_REASONING_EFFORT, MODEL_THINKING_ENABLED, SAMPLING_PIN_PARAMS } from "./client.ts";
 import { sanitizeChatMessages } from "@/llm/surrogateGuard.ts";
 
 /** 流式 idle 超时阈值（ms）：两 chunk 间隔超过此值即判定为 stall（连接保持但不吐 chunk），
@@ -105,6 +105,7 @@ export const streamChat = async function* (
     const requestBody = {
         messages: sanitizeChatMessages(stripHistoricalReasoning(messages)),   // ★ 出口剥离历史思考记录（见函数注释；默认开）+ 孤立代理守门（2026-11-13 事故终防线，surrogateGuard.ts）
         model: opts.model ?? MODEL_NAME, // per-agent 覆盖（声明式子 Agent）；缺省回退全局
+        ...SAMPLING_PIN_PARAMS,   // ★ 实验 0（复核空转治理 §11.2）：显式钉采样，绕开网关默认差异（client.ts 有说明与回退）
         tool_choice: "auto", // 让模型自动选择工具
         tools: tools,
         thinking: { type: thinkingType },   // 始终显式（enabled/disabled），修原「关闭=漏传=仍开」bug

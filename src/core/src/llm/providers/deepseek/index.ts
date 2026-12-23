@@ -10,7 +10,7 @@
 import { LLMProvider, AssistantParts } from "../../provider.ts";
 import { Msg } from "@/session/contextCore.ts";
 import { outMsg, toolMsg, MsgParams } from "../../type.ts";
-import { getModel, AUX_MODEL_NAME, MODEL_NAME } from "./client.ts";
+import { getModel, AUX_MODEL_NAME, MODEL_NAME, SAMPLING_PIN_PARAMS } from "./client.ts";
 import { streamChat, stripHistoricalReasoning } from "./stream.ts";
 import { sanitizeChatMessages } from "@/llm/surrogateGuard.ts";
 import { sliceHeadNoSplit } from "@/session/content.ts";
@@ -32,6 +32,7 @@ const summarize = async (
         const requestBody = {
             messages: sanitizeChatMessages(stripHistoricalReasoning(messages)),   // ★ 出口剥离历史思考记录（压缩输入全价计费，省得最实）+ 孤立代理守门（2026-11-13 事故终防线）
             model: AUX_MODEL_NAME,
+            ...SAMPLING_PIN_PARAMS,   // ★ 实验 0（复核空转治理 §11.2）：显式钉采样，绕开网关默认差异（摘要链路同钉，client.ts 有说明与回退）
             tool_choice: "auto",
             tools: tools,
             // 摘要/归并是直白的文本压缩任务，走轻量辅助模型（AUX_MODEL_NAME）+ 显式关闭思考，控成本。
@@ -76,6 +77,7 @@ const classifyRisk = async (
                 { role: 'user', content: `工具:${toolName}\n参数:${sliceHeadNoSplit(JSON.stringify(args), 800)}\n说明:${detail || ''}` },
             ]),
             model: AUX_MODEL_NAME,
+            ...SAMPLING_PIN_PARAMS,   // ★ 实验 0（复核空转治理 §11.2）：分类器链路同钉采样（官网默认即 1.0，仅隔离网关差异）
             thinking: { type: 'disabled' },
             stream: false,
         } as MsgParams, { signal: ac.signal });

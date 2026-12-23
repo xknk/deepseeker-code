@@ -35,6 +35,21 @@ export const getModel = (): OpenAI =>
         timeout: 120_000, // 单次请求 120s 兜底（长上下文 / 长生成场景）
     }));
 
+/**
+ * ★ 实验 0（复核空转治理方案 §11.2，2026-12-22）：钉采样参数——harness 此前不发 temperature/top_p
+ * （src/core/src 全库无此二词），纯吃服务端默认；官方 API 默认 temperature=1.0/top_p=1.0，
+ * 蚂蚁 MaaS 网关默认未知。12-21 换蚂蚁 key 后复核空转 4 起（官网 key 时代 trace 可查为 0 起），
+ * 显式带 temperature=1.0/top_p=1.0 复刻官网 key 时代的服务端默认采样，隔离网关默认差异（H1 判别实验）。
+ * 跨厂可插拔架构下本就该显式（智谱及后续厂默认各异）。仅 deepseek provider，zhipu 不动。
+ * 回退方法：设 DEEP_SEEK_SAMPLING_PIN=0 关闭（请求体恢复不带采样参数 = 改造前行为），作对照实验。
+ */
+export const SAMPLING_PIN = process.env.DEEP_SEEK_SAMPLING_PIN !== "0";
+// ★ 固定形状（非三元联合）：spread 进 requestBody 后仍走既有的 as MsgParams 断言（联合形状会让 TS 判
+//   「重叠不足」打红，2026-12-22 实锤）。off 分支空对象 = 请求体恢复不带采样参数（改造前行为）。
+export const SAMPLING_PIN_PARAMS: { temperature: number; top_p: number } = SAMPLING_PIN
+    ? { temperature: 1.0, top_p: 1.0 }
+    : {} as { temperature: number; top_p: number };
+
 // Q-4：模型参数外置到环境变量（换模型 / 关 reasoning 不必改源码）。
 export const MODEL_NAME = process.env.DEEP_SEEK_MODEL || "deepseek-flash";
 /**
