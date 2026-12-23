@@ -1483,19 +1483,13 @@ body {
 }
 
 #approval-anchor {
-  /* ★ #18 复核三轮终解（2026-12-23）：45vh 死限是弹层小浮层时代老规则——审批卡卡片化后
-     （~280-630px）超 45vh≈192@426 视口 → anchor 自身成滚动容器、卡片底（拒绝键）被 overflow
-     裁掉须滚动才见（用户装机实锤）。改**显式 height 视口帽**：calc(100vh-190px)（composer 高
-     ~101 + 顶栏 ~36 + 锚隙 6 + 余量）。**必须 height 而非 max-height**——absolute 容器无显式
-     height 时，子项百分比 max-height:100% 按 CSS 规范解析为 none（历轮「帽写了没钳住」的总根源），
-     显式 height 后卡片百分比帽才可解析。overflow-y:auto 仅兜底。 */
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 12px;
-  right: 12px;
-  height: calc(100vh - 190px);
+  /* ★ 审批/提问/方案浮层的锚点（2026-12-23 定稿）：**高度自适应**（= 内容高，贴着 composer 上沿），
+     max-height 帽到视口可用空间 calc(100vh - 170px)。前身 45vh 是小浮层时代的死限——审批卡卡片化
+     后装不下，锚点自己成了滚动容器，卡片底（拒绝键）被裁须滚动才见。
+     勿给本锚点设固定 height：内容矮于锚点时卡片会悬在锚点顶端、离输入框一大截，且透明锚点区
+     会挡住下方消息流的滚轮（12-23 对照实验实测 171px 悬空）。 */
+  max-height: calc(100vh - 170px);
   overflow-y: auto;
-  z-index: 40;
 }
 
 .modal {
@@ -1701,27 +1695,35 @@ body {
   display: flex;
   flex-direction: column;
   max-width: 520px;
-  width: 100%;
-  margin: 0 0 0 auto;
-  /* ★ 高度帽 = anchor 高（top+bottom 拉伸出的确定可用空间，见 #approval-anchor）——结构解，
-     零视口计算，任何 DSF/缩放/视口下卡片 ≤ 可用空间、按钮区恒在屏内（12-23 装机复核三轮）。 */
-  max-height: 100%;
+  margin: 0 auto;
+  /* ★ 高度帽（2026-12-23 定稿，与 #approval-anchor 同式）：calc(100vh - 170px) = 视口减
+     composer（实测 74~101）+ 顶栏（28~36）+ 锚隙 6 + 附件 chip/多行草稿余量。必须是**确定长度**，
+     不能写百分比——锚点高度自适应（无确定 height），子项 max-height:100% 会被解析为 none。
+     卡片 ≤ 锚点帽 → 锚点永不出现滚动条；卡片内 flex 列压缩预览保按钮。 */
+  max-height: calc(100vh - 170px);
   overflow-y: auto;
 }
 
-/* 预览区弹性内滚：卡片内 flex 分配，预览吃剩余空间、固定件（标题/按钮/提示）flex-shrink:0
-   恒可见；完整内容仍可经 diff-zoom overlay 查看。 */
+/* 预览区：限高 200px 内滚（命令预览与 edit diff 同口径），完整内容走 diff-zoom overlay。
+     视口不够高时被卡片 flex 列压缩（min-height:0），把高度让给按钮。 */
 .modal.approval .modal-detail,
 .modal.approval .approval-diff {
   flex: 1 1 auto;
-  min-height: 0;   /* 极端小视口下 flex 全权压缩预览保按钮（内滚仍可看），勿设保底高度 */
+  min-height: 0;
+  max-height: 200px;
   overflow-y: auto;
 }
 
 .modal.approval .modal-title,
-.modal.approval .modal-actions,
+.modal.approval .modal-actions {
+  flex-shrink: 0;   /* 标题与按钮区永不压缩——四按钮恒可见是硬要求 */
+}
+
+/* 提示行是辅助信息：窗口极矮时宁可被裁，也不逼卡片出滚动条把按钮顶走 */
 .modal.approval .modal-hint {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .modal.approval .modal-actions {
