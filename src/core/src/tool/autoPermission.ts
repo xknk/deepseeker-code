@@ -260,6 +260,31 @@ export const isInterpreterRepoScript = (cmd: string): boolean => {
     return rest.split(/\s+/).filter(Boolean).some(t => !t.startsWith("-") && REPO_SCRIPT_TOKEN.test(t));
 };
 
+// ★ 复核空转治理（EVIDENCE_SCOPE 碎步信号，§12.5-⑤ 对齐口径，2026-12-22）：解释器解析形态头。
+//   复用 N5 闸门的 INTERP_EXE 家族正则（单一数据源，不另起第三套命令分类），补 jq（纯解析无执行面）。
+//   仅供 nudge 层「碎步只读解析命令」计数对齐口径——本判定不放行任何审批，与安全语义无关。
+const INTERP_PARSE_HEADS: RegExp[] = [new RegExp(`^${INTERP_EXE}`, 'i'), /^jq\b/];
+
+/**
+ * ★ 复核空转治理（EVIDENCE_SCOPE 信号 2 用的「碎步只读解析命令」判定，§12.5-⑤：复用现成基建勿新写）：
+ *  供应链闸门只读口径（isReadOnlyCommand：只读头 + 无写选项 + 无敏感 token + 不出工作区，引号感知分段）
+ *  或解释器解析形态（python/node/jq… 单条解析 / cd 前缀 + heredoc，§12.2 信号 2 原文形态）。
+ *  刻意排除含 git 段的命令——评估会话里 git status/log/diff 是常规动作，不算碎步试探（§12.3 测试 5）。
+ *  消费方仅 agentNudges 碎步计数（软提醒），不放行任何审批。
+ */
+export const isReadonlyParseCommand = (cmd: string, cwd?: string): boolean => {
+    const c = (cmd || "").trim();
+    if (!c) return false;
+    const segs = splitShellSegments(c);
+    if (segs.some(seg => /^git\b/i.test(seg.trim()))) return false;   // 含 git 段不算碎步（git 只读是常规动作）
+    if (isReadOnlyCommand(c, cwd)) return true;
+    // 解释器解析形态（含「以 cd 开头 + heredoc」形态）：每段都是 cd 段或解释器头
+    return segs.every(seg => {
+        const s = seg.trim();
+        return /^cd(\s|$)/.test(s) || INTERP_PARSE_HEADS.some(re => re.test(s));
+    });
+};
+
 /**
  * 只读命令的写选项检测：sed 的 -i（原地写）、find 的 -delete/-exec/-ok（销毁/执行子句）是写操作，命中即不免审。
  * ★ A1 分段判定后按【段】调用：段内已无 `;`/`|` 分隔符（拆段时已切走），`$(`/反引号在整串前置已拒，

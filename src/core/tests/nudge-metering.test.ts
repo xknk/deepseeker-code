@@ -88,7 +88,9 @@ describe("nudge.injected 计量（runAgent 端到端）", () => {
     it("PHANTOM：injected:true 只在 :334 出现——空响应轮拦截恰发一条事件，无双计数", async () => {
         // 步骤1 = 仅 usage 无正文无工具（模型层空回复 → emptyAssistant 防御跳过 → PHANTOM 拦截 continue）；
         // 步骤2 = 正常文本收尾。若 :424 也发 injected:true，本用例会数出 2 条 → 红。
-        const { captured, yielded } = await drive(makeScriptedProvider([{ usageOnly: true } as any, { content: "已完成验证" }]), "验证任务");
+        // ★ prompt 刻意不含复核词（评估/验收/检查/验证/看看…）：卡 C REVIEW_LEAD（2026-12-22）非锚定匹配，
+        //   原「验证任务」会在首轮多注入一条 REVIEW_CHECKLIST 事件污染本用例的事件计数。
+        const { captured, yielded } = await drive(makeScriptedProvider([{ usageOnly: true } as any, { content: "已完成验证" }]), "处理这个任务");
         const evts = nudgeEvents(captured);
         assert.equal(evts.length, 1, `PHANTOM 一次拦截必须恰发一条 nudge.injected，实际 ${evts.length}`);
         assert.equal(evts[0]!.metadata.fence, "PHANTOM");

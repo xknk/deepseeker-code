@@ -144,8 +144,10 @@ const readRepo = (rel: string): string => fs.readFileSync(path.join(CORE_ROOT, r
 describe("BARREN 结构扫描（照 kernel-audit P1-7 写法）", () => {
     it("runAgent.ts：compact.done 分支调用 noteCompaction；轮边界 barrenForceDue → stopReason=limit + barrenForceFinal", () => {
         const ra = readRepo("src/agent/runAgent.ts");
-        assert.match(ra, /runCompactCount\+\+; nudges\.noteCompaction\(\)/,
-            "compact.done 分支须同步回报调度器（零进展压缩计数）");
+        // 卡 B（2026-12-22）：noteCompaction 带轮号（post-compact「恰好下一轮消费」计时）+ 同回调异步预取清单快照
+        assert.match(ra, /runCompactCount\+\+; nudges\.noteCompaction\(round\)/,
+            "compact.done 分支须同步回报调度器（零进展压缩计数，卡 B 起带轮号）");
+        assert.match(ra, /void prefetchPostCompactTodos\(\)/, "compact.done 须异步预取卡 B 清单快照");
         assert.match(ra, /nudges\.barrenForceDue\(round\)/, "轮边界须有强制交还判定");
         assert.match(ra, /barrenForceDue\(round\)\) \{[\s\S]{0,200}stopReason = 'limit';[\s\S]{0,200}barrenForceFinal/,
             "强制交还走 stopReason='limit' 且文案带任务锚");
@@ -255,10 +257,14 @@ describe("BARREN 端到端（runAgent 真压缩驱动）", () => {
 
         const compacts = uiEvents.filter((e) => e?.type === "compact.done");
         assert.ok(compacts.length >= 2, `零进展下应至少压缩 2 次（实压 ${compacts.length} 次）`);
+        // ★ 卡 B（2026-12-22）起新增 POSTCOMPACT_TODO nudge（每次压缩下一轮一条）——本用例改按 fence 过滤
+        //   断言 BARREN 恰 1 条；POSTCOMPACT 的注入时机/退化分支归 nudge-scheduler.test.ts 专测。
         const nudgeEvts = captured.filter((e) => e?.eventType === "nudge.injected");
-        assert.equal(nudgeEvts.length, 1, `应恰发 1 条 nudge（BARREN 强提醒），实际 ${nudgeEvts.length}`);
-        assert.equal(nudgeEvts[0]!.metadata.fence, "BARREN");
-        assert.equal(nudgeEvts[0]!.metadata.injected, true);
+        const barrenEvts = nudgeEvts.filter((e) => e?.metadata?.fence === "BARREN");
+        assert.equal(barrenEvts.length, 1, `BARREN 强提醒应恰发 1 条，实际 ${barrenEvts.length}`);
+        assert.equal(barrenEvts[0]!.metadata.injected, true);
+        assert.ok(nudgeEvts.every((e) => e?.metadata?.fence === "BARREN" || e?.metadata?.fence === "POSTCOMPACT_TODO"),
+            `本场景只应出现 BARREN/POSTCOMPACT 两类 fence，实际：${nudgeEvts.map((e) => e?.metadata?.fence).join(",")}`);
         const final = yielded.filter((e) => e?.type === "final").pop();
         assert.ok(final, "应有 final");
         assert.ok(String(final.text).includes("⏸️"), `强制交还文案应含 ⏸️：${String(final.text).slice(0, 120)}`);
