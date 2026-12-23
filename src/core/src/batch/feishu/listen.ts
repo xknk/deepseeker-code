@@ -57,7 +57,7 @@ const LISTEN_MSG: Record<SyncLocale, Record<string, any>> = {
         started: "🟢 飞书长连接已建立（Ctrl+C 退出）；建票与审批卡日志同步写入 feishu-listen.log",
         stopped: "🔴 飞书监听已退出",
         wsFail: (e: string) => `❌ 长连接建立失败：${e}（检查凭证与网络；飞书国内直连，不需要代理）`,
-        gatekeeperNoKey: "gatekeeper 已开启但模型 API Key 未设置（DEEP_SEEK_API_KEY；zhipu 为 ZHIPU_API_KEY）：LLM 判定不可用，消息将仅过规则闸后放行（如需 LLM 过滤请先设 key）。",
+        gatekeeperNoKey: (keyName: string) => `gatekeeper 已开启但当前默认厂所需的模型 API Key 未设置（${keyName}）：LLM 判定不可用，消息将仅过规则闸后放行（如需 LLM 过滤请先设 key）。`,
         usersEmpty: "users 白名单为空：卡片审批无推送目标——高危审批将维持本地自动应答（deny + 记录）。要手机点审批请在 feishu.json 配 users。",
         botInfoFail: (e: string) => `⚠️ 获取机器人 open_id 失败（${e}）：mentionOnlyInGroup=true 下群消息将全部拒收，请检查应用权限或把 mentionOnlyInGroup 配为 false。`,
         msgSkip: (why: string) => `⏭️ [feishu] 跳过消息：${why}`,
@@ -78,7 +78,7 @@ const LISTEN_MSG: Record<SyncLocale, Record<string, any>> = {
         started: "🟢 Feishu long connection established (Ctrl+C to exit); ticket & approval-card logs also go to feishu-listen.log",
         stopped: "🔴 Feishu listener stopped",
         wsFail: (e: string) => `❌ Failed to establish the long connection: ${e} (check credentials and network; Feishu CN connects directly — no proxy needed)`,
-        gatekeeperNoKey: "gatekeeper is on but the model API key (DEEP_SEEK_API_KEY; ZHIPU_API_KEY for zhipu) is unset: LLM judging unavailable, messages will pass the rule gate only (set the key if you want LLM filtering).",
+        gatekeeperNoKey: (keyName: string) => `gatekeeper is on but the current default provider's model API key is unset (${keyName}): LLM judging unavailable, messages will pass the rule gate only (set the key if you want LLM filtering).`,
         usersEmpty: "users whitelist is empty: card approval has no push target — high-risk approvals fall back to local auto-reply (deny + record). Configure users in feishu.json to approve from your phone.",
         botInfoFail: (e: string) => `⚠️ Failed to fetch bot open_id (${e}): with mentionOnlyInGroup=true all group messages will be rejected — check app permissions or set mentionOnlyInGroup=false.`,
         msgSkip: (why: string) => `⏭️ [feishu] message skipped: ${why}`,
@@ -482,12 +482,15 @@ export const runFeishuListen = async (deps?: FeishuListenDeps): Promise<FeishuLi
         log(msg(locale, "badConfig", cfg.error));
         return { code: 1 };
     }
-    // 缺 key 判断按 provider 认 key（zhipu 只配 ZHIPU_API_KEY 时不应误报 gatekeeperNoKey）
-    const hasLlmKey = process.env.DEEP_SEEK_PROVIDER === "zhipu"
-        ? !!process.env.ZHIPU_API_KEY
-        : !!process.env.DEEP_SEEK_API_KEY;
+    // 缺 key 判断按 provider 认 key（zhipu 只配 ZHIPU_API_KEY 时不应误报 gatekeeperNoKey）。
+    // ★ #17 跨厂路由（方案 §3，2026-12-23 评估补）：维持【按默认厂认 key，不改两 key 并集】——
+    //   只配 DS key 却设 PROVIDER=zhipu 时，gatekeeper 的 classifyRisk 属 aux、跟默认厂 zhipu 走，
+    //   调用期真会因缺 ZHIPU_API_KEY 报错：警告说的是实情，改并集反而掩盖错配。
+    //   微调仅文案：按当前 provider 点名缺哪把 key（原文案两把都列未点名）。
+    const isZhipuDefault = process.env.DEEP_SEEK_PROVIDER === "zhipu";
+    const hasLlmKey = isZhipuDefault ? !!process.env.ZHIPU_API_KEY : !!process.env.DEEP_SEEK_API_KEY;
     if (cfg.config.gatekeeper && !deps?.gatekeeperJudge && !hasLlmKey) {
-        log(msg(locale, "gatekeeperNoKey"));
+        log(msg(locale, "gatekeeperNoKey", isZhipuDefault ? "ZHIPU_API_KEY" : "DEEP_SEEK_API_KEY"));
     }
     if (cfg.config.users.length === 0) {
         log(msg(locale, "usersEmpty"));

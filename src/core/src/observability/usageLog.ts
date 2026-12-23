@@ -28,6 +28,9 @@ export type UsageRunRecord = {
     agentId?: string;
     depth: number;                 // 0=主 agent run，>0=子 agent run（run 数/轮数口径在展示层拆分，token 恒全量）
     model: string;                 // 生效模型 id（options.model 覆盖优先，回退全局 MODEL_NAME）
+    /** 实际路由厂 id（#17 跨厂路由，2026-12-23）：对 run 的 effectiveModel 跑 resolveProviderForModel
+     *  得出（run 内模型同质；aux 仍按默认厂 activeProvider 记）。附加字段，历史行缺省（读侧容错）。 */
+    provider?: string;
     stopReason: UsageStopReason;
     rounds: number;                // 本 run 推理轮数（与 transcript run.end 同源）
     durationMs: number;

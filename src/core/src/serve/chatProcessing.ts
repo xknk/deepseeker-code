@@ -34,6 +34,7 @@ import fs from "fs";
 import { buildSystemPrompt } from "@/agent/systemPrompt.ts";
 import { appendBatchBoundary } from "@/batch/sync/boundary.ts";
 import { activeProvider } from "@/llm/model.ts";
+import { resolveProviderForModel } from "@/llm/providerRoute.ts";   // ★ #17 跨厂路由：身份段按主循环路由厂（2026-12-23）
 import { markRunStart, markRunEnd, registerWakeDriverIfAbsent, AGENT_DONE_SENTINEL } from "@/agent/agentWake.ts";
 import { clearMemorySnapshot } from "@/memory/inject.ts";
 
@@ -202,9 +203,13 @@ const handleUnifiedChatRun = async (
 
     // ★ SYSTEM_PROMPT 已抽取为共享模块（@/agent/systemPrompt.ts），Web/CLI 宿主复用，避免双处维护。
     //   身份段（agent 名 / 模型族）由 activeProvider 注入——厂商中立，换 provider 即换身份（Step 10）。
+    //   ★ #17 跨厂路由（方案 §3，2026-12-23）：身份段改按【主循环路由厂】——主循环实际跑 GLM 时
+    //     身份不再错说 DeepSeek（plan/会话模型覆盖产生的跨厂 id 经同一 resolver 解析）。同厂解析
+    //     返回 activeProvider 本体，零回归。v1 只修主循环段（子代理身份段暂不动，与 i18n 不纳入
+    //     清单同口径，方案 §9 决策记录）。
     //   多根工作区感知：注册了 >1 个项目根时（如前端+后端），把全部根注入系统提示，让 agent 开局就知道
     //   有多个项目、可用绝对路径跨项目读写——无需切换项目。单根（CLI/单文件夹）不注入，零回归。
-    let sysPrompt = buildSystemPrompt(activeProvider);
+    let sysPrompt = buildSystemPrompt(resolveProviderForModel(effectiveModel));
     const roots = getAllowedWorkspaceRoots();
     if (roots.length > 1) {
         let activeReal = getActiveWorkspaceRoot();

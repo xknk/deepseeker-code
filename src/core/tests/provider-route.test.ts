@@ -83,6 +83,10 @@ const { streamChat: dsStreamChat } = await import("@/llm/providers/deepseek/stre
 const { createReplayProvider } = await import("@/llm/providers/replay/index.ts");
 const { streamInference } = await import("@/agent/streamInference.ts");
 const { resolveSubagentModel } = await import("@/agent/subagent.ts");
+const { createRunLedger, roundYuan6 } = await import("@/agent/runLedger.ts");
+const { calcCostYuan } = await import("@/config/prices.ts");
+const { recordUsageRun, readUsageRecords } = await import("@/observability/usageLog.ts");
+const { buildSystemPrompt } = await import("@/agent/systemPrompt.ts");
 
 after(() => {
     globalThis.fetch = realFetch;
@@ -409,6 +413,87 @@ describe("跨厂双模型分流（主 deepseek-* / 子 glm-*）与双懒加载�
         // 第二份 provider 对象，热切换/setActiveProvider 语义静默失效——identity 即证据）
         assert.equal(resolveProviderForModel("glm-5.4"), zhipuProvider);
         assert.equal(resolveProviderForModel("deepseek-flash"), activeProvider);
+    });
+});
+
+// ============ ⑤′ 账与身份（#17 第二笔：S6 混合 run 计价守门 + usageLog provider 字段 + 身份段按路由）============
+
+describe("混合 run 计价分列（方案 §3 守门：glm 主模型 + DS aux）", () => {
+    it("costYuan 按 glm-5.4 价、auxCostYuan 按 activeProvider.auxModel(deepseek-flash) 价，receipt 分列正确", () => {
+        const l = createRunLedger({ model: "glm-5.4" });
+        // glm-5.4 平价 8/28/2（元/M）：80K miss 输入 + 20K cacheHit + 10K 输出 = (80K×8+20K×2+10K×28)/1e6
+        l.addUsage({ prompt_tokens: 100_000, completion_tokens: 10_000, total_tokens: 110_000, cached_tokens: 20_000 });
+        // aux 跟默认厂（本文件默认厂 deepseek → deepseek-flash）：50K 输入按 flash 价折算
+        l.reportAuxUsage({ prompt_tokens: 50_000, completion_tokens: 0, total_tokens: 50_000, cached_tokens: 0 }, "compact");
+        const r = l.receiptFields();
+        assert.equal(r.costYuan, roundYuan6((80_000 * 8 + 20_000 * 2 + 10_000 * 28) / 1e6), "主模型按 glm 价（主链 calcCostYuan 按模型名查表自动正确）");
+        const auxExpect = calcCostYuan(activeProvider.auxModel, { promptTokens: 50_000, completionTokens: 0, cachedTokens: 0 });
+        assert.ok(auxExpect != null && auxExpect > 0, "deepseek-flash 有价（calcCostYuan 非 null）");
+        assert.equal(r.auxCostYuan, roundYuan6(auxExpect), "aux 按默认厂 auxModel 价（#16-② 口径不变）");
+        assert.notEqual(r.costYuan, r.auxCostYuan, "glm 主价 ≠ flash aux 价——数值判别防误接单一价表");
+        const f = l.usageLogFields();
+        assert.equal(f.costYuan, r.costYuan, "usageLog 与 receipt 同分列");
+        assert.equal(f.auxCostYuan, r.auxCostYuan);
+    });
+});
+
+describe("usageLog provider 字段（#17 第二笔：run 级实际路由厂）", () => {
+    it("recordUsageRun 落盘 provider 字段、readUsageRecords 读回（附加字段历史行缺省容错）", async () => {
+        const ok = await recordUsageRun({
+            v: 1, ts: new Date().toISOString(),
+            sessionId: "route-usage-check-1", runId: "r1", depth: 0,
+            model: "glm-5.4", provider: "zhipu",
+            stopReason: "normal", rounds: 1, durationMs: 1, tools: {},
+        });
+        assert.equal(ok, true);
+        const recs = await readUsageRecords();
+        const hit = recs.find((r) => r.sessionId === "route-usage-check-1");
+        assert.ok(hit, "记录落盘可读回");
+        assert.equal((hit as any).provider, "zhipu");
+        assert.equal((hit as any).model, "glm-5.4");
+    });
+
+    it("runAgent 落盘接线源码扫描：provider=resolveProviderForModel(effectiveModel).id（对 run 的 effectiveModel 同一 resolver）", async () => {
+        const CORE_ROOT2 = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+        const ra = await fs.readFile(path.join(CORE_ROOT2, "src/agent/runAgent.ts"), "utf-8");
+        assert.match(ra, /provider: resolveProviderForModel\(effectiveModel\)\.id/);
+        const ul = await fs.readFile(path.join(CORE_ROOT2, "src/observability/usageLog.ts"), "utf-8");
+        assert.match(ul, /provider\?: string/, "UsageRunRecord 类型含 provider 附加字段");
+    });
+});
+
+describe("身份段按主循环路由厂（#17 第二笔：v1 只修主循环段）", () => {
+    it("行为级：路由厂 zhipu → 身份说智谱 GLM；默认厂 deepseek → 身份说 DeepSeek（buildSystemPrompt 纯函数）", () => {
+        assert.match(buildSystemPrompt(resolveProviderForModel("glm-5.4")), /智谱 GLM/, "主循环跑 GLM 时身份不再错说 DeepSeek");
+        assert.match(buildSystemPrompt(resolveProviderForModel("deepseek-flash")), /DeepSeek/);
+        assert.doesNotMatch(buildSystemPrompt(resolveProviderForModel("glm-5.4")), /基于 DeepSeek/);
+    });
+
+    it("接线源码扫描：chatProcessing 身份段吃 resolver 产物（effectiveModel 同源）", async () => {
+        const CORE_ROOT2 = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+        const cp = await fs.readFile(path.join(CORE_ROOT2, "src/serve/chatProcessing.ts"), "utf-8");
+        assert.match(cp, /buildSystemPrompt\(resolveProviderForModel\(effectiveModel\)\)/);
+        assert.doesNotMatch(cp, /buildSystemPrompt\(activeProvider\)/, "身份段不得残留 activeProvider 直调");
+    });
+});
+
+describe("旁路与可见性（#17 第二笔：listen 警告点名 + /debug 可达厂商）", () => {
+    it("listen.ts hasLlmKey 维持按默认厂认 key（不改并集红线）+ 警告文案点名缺哪把 key", async () => {
+        const CORE_ROOT2 = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+        const s = await fs.readFile(path.join(CORE_ROOT2, "src/batch/feishu/listen.ts"), "utf-8");
+        assert.match(s, /isZhipuDefault \? !!process\.env\.ZHIPU_API_KEY : !!process\.env\.DEEP_SEEK_API_KEY/, "按默认厂认 key——不改两 key 并集（并集会掩盖 PROVIDER=zhipu 缺 ZHIPU key 的真错配）");
+        assert.doesNotMatch(s, /!!process\.env\.ZHIPU_API_KEY\s*\|\|\s*!!process\.env\.DEEP_SEEK_API_KEY/);
+        assert.match(s, /gatekeeperNoKey", isZhipuDefault \? "ZHIPU_API_KEY" : "DEEP_SEEK_API_KEY/, "警告按当前 provider 点名缺哪把 key");
+    });
+
+    it("/debug 可达厂商行：按对方 key 在场列出另一家族（i18n 双语键齐）", async () => {
+        const CORE_ROOT2 = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+        const s = await fs.readFile(path.join(CORE_ROOT2, "src/observability/inspect.ts"), "utf-8");
+        assert.match(s, /reachableOtherFamily/);
+        assert.match(s, /dbgReachable/, "i18n 键");
+        assert.match(s, /dbgReachableNone/, "i18n 缺省键");
+        const zhCount = (s.match(/dbgReachable/g) ?? []).length;
+        assert.equal(zhCount >= 3, true, "zh 词表 + en 词表 + 调用点三处齐（i18n-parity 闸门兜底键集一致）");
     });
 });
 
