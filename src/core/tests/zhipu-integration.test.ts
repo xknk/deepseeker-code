@@ -66,7 +66,8 @@ describe("§1 收口：MODEL_NAME 泄漏点全量换 provider 字段（源码扫
         assert.match(tr, /getCalibration\(opts\.sessionId, activeProvider\.fallbackModel\)/);
         assert.match(tr, /modelWindow: resolveModelWindow\(activeProvider\.fallbackModel\)/);
         const si = readRepo("src/agent/streamInference.ts");
-        assert.match(si, /model: model\?\.trim\(\) \|\| activeProvider\.fallbackModel, round,/);
+        // ★ #17 跨厂路由（2026-12-23）：span 兜底口径跟 routed（同厂解析=activeProvider 本体，值不变）
+        assert.match(si, /model: model\?\.trim\(\) \|\| routed\.fallbackModel, round,/);
         assert.match(si, /const effModel = \(typeof model === "string" && model\.trim\(\)\) \? model\.trim\(\) : activeProvider\.fallbackModel;/);
         const cp = readRepo("src/session/contentParts.ts");
         assert.match(cp, /\? modelId\.trim\(\) : activeProvider\.fallbackModel;/);
