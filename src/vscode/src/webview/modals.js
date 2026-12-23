@@ -120,6 +120,20 @@ function renderApproval() {
   anchor.querySelectorAll(".modal-actions .btn").forEach((b) => {
     b.addEventListener("click", () => sendApproval(b.dataset.d)); // 鼠标拒绝按钮=纯拒绝（不带草稿）
   });
+  // ★ #18-B2 复核二轮（2026-12-23）：**JS 显式帽**——装机反馈 2x 缩放小视口下四按钮被 composer
+  //   压住出屏（CSS 视口帽在弹层/文档流两种形态下表现不一致，inline 特异性最高、形态无关）。
+  //   卡片帽=视口减 toolbar+composer 预留（下限 240 保按钮区），预览帽=卡片帽减固定件
+  //   （标题+按钮+提示+padding ≈ 200）。reflow 后设 inline style，任何 CSS 环境生效。
+  try {
+    const cardEl = anchor.querySelector(".modal.approval");
+    const detailEl = cardEl?.querySelector(".modal-detail, .approval-diff");
+    if (cardEl && detailEl) {
+      // 预留 150 = composer 实高 ~101 + 顶栏 ~36 + 锚点间隙 6 + 余量（426 视口实测反推）
+      const avail = Math.max(240, window.innerHeight - 150);
+      cardEl.style.maxHeight = `${avail}px`;
+      detailEl.style.maxHeight = `${Math.max(60, avail - 200)}px`;
+    }
+  } catch { /* 帽失败退回 CSS 规则，不阻断审批 */ }
   if (showDenyNote) {
     const noteInput = anchor.querySelector(`#${DENY_NOTE_ID}`);
     noteInput?.addEventListener("input", () => { state.approvalNote = noteInput.value; }); // 草稿实时存 state，重渲染不丢

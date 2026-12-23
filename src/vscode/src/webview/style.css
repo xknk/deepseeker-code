@@ -1483,7 +1483,11 @@ body {
 }
 
 #approval-anchor {
-  max-height: 45vh;
+  /* ★ #18 复核二轮（2026-12-23）：45vh 死限是弹层小浮层时代的老规则——审批卡卡片化后卡片高
+     ~280px，426 视口下 45vh≈192 装不下 → anchor 自己成了滚动容器、卡片底部（拒绝键）被 overflow
+     裁掉须滚动才见（用户装机实锤）。放宽到与卡片视口帽同式（calc(100vh-150px)），overflow-y:auto
+     仅作超极端兜底；卡片自身另有 JS 帽 + CSS 帽双层限高，正常情况 anchor 内不出现滚动。 */
+  max-height: calc(100vh - 150px);
   overflow-y: auto;
 }
 
@@ -1687,17 +1691,34 @@ body {
    两个记忆档保持中性。只作用 .modal.approval——提问/计划/模型选择器共用 .modal/.modal-actions
    零波及。键盘 ↑↓/Enter/Esc 与四态语义不动（JS 零改动）；:not(.selected) 让选中高亮恒赢主次配色。 */
 .modal.approval {
+  display: flex;
+  flex-direction: column;
   max-width: 520px;
   margin: 0 auto;
+  /* ★ 视口帽（12-23 装机复核二轮：2x 缩放小视口下卡片总高 > 弹层可用高度，absolute 弹层向上
+     溢出视口顶、按钮被 composer 压住出屏——200px 预览死限救不了整体）。卡片整体帽到视口内
+     （100vh 减 toolbar+composer 预留 140）+ overflow-y:auto 兜底——flex 极端压不下的场景
+     （视口矮过 固定件+预览保底）卡片内滚把按钮滚进来，弹层永不越过 composer。
+     内部 flex 分配：标题/按钮/提示 flex-shrink:0 恒可见，预览弹性行吃剩余空间内滚
+     （min-height 40）。 */
+  max-height: calc(100vh - 150px);
+  overflow-y: auto;
 }
 
-/* 预览区限高内滚（装机复核 12-22：run_command 长输出把卡片撑爆、按钮被顶出屏幕外，
-   拒绝键要滚动才能看到）——标题/按钮/提示恒可见，预览内部自行滚动
-   （对标 CC 审批卡「代码框定高」形态；完整内容仍可经 diff-zoom overlay 查看）。 */
+/* 预览区弹性内滚（原 200px 死限在卡片帽下放开为 flex 分配；完整内容仍可经 diff-zoom overlay
+   查看）。 */
 .modal.approval .modal-detail,
 .modal.approval .approval-diff {
-  max-height: 200px;
+  flex: 1 1 auto;
+  min-height: 40px;
+  max-height: none;
   overflow-y: auto;
+}
+
+.modal.approval .modal-title,
+.modal.approval .modal-actions,
+.modal.approval .modal-hint {
+  flex-shrink: 0;
 }
 
 .modal.approval .modal-actions {

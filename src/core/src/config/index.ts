@@ -133,6 +133,13 @@ export const appConfig = {
      *  轮边界强制交还（stopReason='limit'）。仅主循环（depth=0）、非计划模式生效。
      *  反向语义（默认开）：设 DEEP_SEEK_BARREN_BREAKER=0 关闭。 */
     barrenBreaker: process.env.DEEP_SEEK_BARREN_BREAKER !== "0",
+    /** ★ 卡 A v2 REPEAT 升级梯四态（复核空转治理 §二/§11.3-3，2026-12-22；照 verifyFenceMode 解析范式扩展）：
+     *  off=不判定 / dry=只记 would_fire（不动作，影子期数据）/ strong=STRONG 强提醒生效、FORCE 仍只记 /
+     *  on=STRONG + FORCE 轮边界强制交还全生效。默认 dry（影子期），K1/K2 影子期后按 §九-1 预注册规则定值。
+     *  仅主循环（depth=0）、非计划模式生效（与 BARREN 一致；计划模式空转归 PLAN_REJECT）。 */
+    repeatBreaker: (process.env.DEEP_SEEK_REPEAT_BREAKER === 'off' ? 'off'
+        : process.env.DEEP_SEEK_REPEAT_BREAKER === 'strong' ? 'strong'
+        : process.env.DEEP_SEEK_REPEAT_BREAKER === 'on' ? 'on' : 'dry') as 'off' | 'dry' | 'strong' | 'on',
 };
 
 // —— P1-4 按模型的上下文窗口（内核审查报告第二批） ——
@@ -187,6 +194,7 @@ export const ENV_SOURCES: Record<string, string> = {
     hookRewrite: "DEEP_SEEK_HOOK_REWRITE",
     verifyFenceMode: "DEEP_SEEK_VERIFY_FENCE",
     barrenBreaker: "DEEP_SEEK_BARREN_BREAKER",
+    repeatBreaker: "DEEP_SEEK_REPEAT_BREAKER",
 };
 
 /** 配置值来源标签：内置默认 / 环境变量 / 全局 settings.json / 项目 settings.json（后者覆盖前者）。 */

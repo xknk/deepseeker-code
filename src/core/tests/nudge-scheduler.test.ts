@@ -13,7 +13,15 @@ import assert from "node:assert/strict";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { createNudgeScheduler } from "@/agent/agentNudges.ts";
+import {
+    createNudgeScheduler,
+    REPEAT_STREAK_K1,
+    REPEAT_STREAK_K2,
+    REPEAT_DISCOVERY_MIN_ROUNDS,
+    FRAGMENT_PARSE_AT,
+    EVIDENCE_BUDGET,
+    NOOP_CD_AT,
+} from "@/agent/agentNudges.ts";
 
 const FENCE = {
     PLAN_FIRST: "⟦DSC:PLAN_FIRST⟧",
@@ -24,6 +32,11 @@ const FENCE = {
     REPEAT: "⟦DSC:REPEAT_RETRIEVAL⟧",
     TODO_INCOMPLETE: "⟦DSC:TODO_INCOMPLETE⟧",
     BUDGET: "⟦DSC:BUDGET⟧",
+    REVIEW_CHECKLIST: "⟦DSC:REVIEW_CHECKLIST⟧",
+    POSTCOMPACT_TODO: "⟦DSC:POSTCOMPACT_TODO⟧",
+    NOOP_CD: "⟦DSC:NOOP_CD⟧",
+    EVIDENCE_SCOPE: "⟦DSC:EVIDENCE_SCOPE⟧",
+    REPEAT_STRONG: "⟦DSC:REPEAT_STRONG⟧",
 } as const;
 
 const readCall = (path: string) => ({ function: { name: "read_file", arguments: JSON.stringify({ path }) } });
@@ -32,6 +45,7 @@ const globCall = (pattern: string, path?: string) => ({ function: { name: "glob"
 const editCall = (path: string) => ({ function: { name: "edit_file", arguments: JSON.stringify({ path }) } });
 const todoCall = (todos: Array<{ content: string; status: string }>) =>
     ({ function: { name: "todo_write", arguments: JSON.stringify({ todos }) } });
+const cmdCall = (command: string) => ({ function: { name: "run_command", arguments: JSON.stringify({ command }) } });
 
 /** ≥20 字、含「多个文件」标记（looksComplex 命中）且非 QUERY_LEAD 开头的首条 prompt 样例。 */
 const COMPLEX_PROMPT = "请帮我实现一个完整的用户登录功能模块，涉及多个文件的组织与鉴权流程";
@@ -52,7 +66,9 @@ describe("PLAN_FIRST（首轮规划引导）", () => {
     });
 
     it("寒暄 / 短句 / 问句不引导（<20 字或 QUERY_LEAD 开头）", () => {
-        for (const p of ["你好", "解释一下 React useEffect 依赖数组机制与最佳实践", "帮我看看这个文件"]) {
+        // ★ 样本不含复核词（评估/验收/检查/看看/验证…）：卡 C REVIEW_LEAD（2026-12-22）非锚定匹配，
+        //   原「帮我看看这个文件」样本会在首轮返回 REVIEW_CHECKLIST（该行为归 REVIEW_LEAD 专测）。
+        for (const p of ["你好", "解释一下 React useEffect 依赖数组机制与最佳实践", "帮我把这个文件里的超时时间调大一点"]) {
             assert.equal(createNudgeScheduler({ firstPrompt: p }).pickNudge(1), null, p);
         }
     });
@@ -406,6 +422,361 @@ describe("REPEAT_RETRIEVAL（重复检索检测）", () => {
         s.noteToolCall(3, [readCall("D:\\src\\Foo.ts")]);
         const m = s.pickNudge(4)!;
         assert.ok(m.content.includes("D:/src/Foo.ts"));
+    });
+});
+
+// ==================== 2026-12-22 复核空转治理批（.ai-docs/复核空转治理-2026-12-22.md）====================
+
+describe("卡 C REVIEW_LEAD（复核任务首轮引导，B+ 终版措辞 §四）", () => {
+    it("句尾「看下」命中（非锚定）→ 首轮注入一次，文案含建清单/diff 优先级/超范围先问/已核不重查", () => {
+        const s = createNudgeScheduler({ firstPrompt: "代码改完了，看下" });
+        const m = s.pickNudge(1)!;
+        assert.ok(m.content.startsWith(FENCE.REVIEW_CHECKLIST));
+        assert.ok(m.content.includes("todo_write") && m.content.includes("diff"), "先建清单 + diff 优先级框架");
+        assert.ok(m.content.includes("先问用户"), "超范围先问闸（GLM 坚持项）");
+        assert.ok(m.content.includes("已核项不重查"));
+        assert.equal(s.pickNudge(2), null, "仅一次");
+    });
+
+    it("实现型 prompt 不命中（PLAN_FIRST 语义不变）", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT });
+        assert.ok(s.pickNudge(1)!.content.startsWith(FENCE.PLAN_FIRST));
+    });
+
+    it("与 PLAN_FIRST 撞车：PLAN_FIRST 先出，REVIEW 让位本轮跳过不再补（§四）", () => {
+        const s = createNudgeScheduler({ firstPrompt: "重构整个认证模块，涉及多个文件的改造与端到端流程，改完复查一遍" });
+        assert.ok(s.pickNudge(1)!.content.startsWith(FENCE.PLAN_FIRST));
+        assert.equal(s.pickNudge(2), null, "REVIEW 不再补");
+    });
+
+    it("计划模式不引导", () => {
+        const s = createNudgeScheduler({ firstPrompt: "代码改完了，看下", planMode: true });
+        assert.equal(s.pickNudge(1), null);
+    });
+});
+
+describe("卡 B POSTCOMPACT_TODO（压缩后清单快照，§三）", () => {
+    const todos = [{ content: "核对审批链", status: "completed" }, { content: "补鉴权测试", status: "in_progress" }];
+
+    it("noteCompaction(3) 后第 3 轮不消费、第 4 轮消费（恰好下一轮），快照带 ✅/🔄/⏳ 与 recall 指引", () => {
+        const s = createNudgeScheduler({ getTodos: () => todos });
+        s.noteCompaction(3);
+        assert.equal(s.pickNudge(3), null, "压缩当轮不消费（给异步预取留时间）");
+        const m = s.pickNudge(4)!;
+        assert.ok(m.content.startsWith(FENCE.POSTCOMPACT_TODO));
+        assert.ok(m.content.includes("✅核对审批链") && m.content.includes("🔄补鉴权测试"), "清单快照按状态标注（in_progress=🔄，对齐 todo.ts 回执惯例）");
+        assert.ok(m.content.indexOf("🔄补鉴权测试") < m.content.indexOf("✅核对审批链"), "未完成项前置（12-23 修正）");
+        assert.ok(m.content.includes("recall"));
+        assert.equal(s.pickNudge(5), null, "一次性消费");
+    });
+
+    it("快照未完成项前置——前 8 条全 ✅ 时不藏待办（12-23 复核修正的核心场景：裸 slice(0,8) 会把待办恰好截掉）", () => {
+        const mixed = [
+            ...Array.from({ length: 8 }, (_, i) => ({ content: `已完成项${i + 1}`, status: "completed" })),
+            { content: "进行中项", status: "in_progress" },
+            ...Array.from({ length: 3 }, (_, i) => ({ content: `待办项${i + 1}`, status: "pending" })),
+        ];
+        const s = createNudgeScheduler({ getTodos: () => mixed });
+        s.noteCompaction(1);
+        const m = s.pickNudge(2)!;
+        assert.ok(m.content.includes("🔄进行中项") && m.content.includes("⏳待办项1"), "未完成项必须出现在快照里");
+        assert.ok(m.content.indexOf("⏳待办项1") < m.content.indexOf("✅已完成项1"), "pending 前置于 completed");
+        assert.ok(!m.content.includes("见清单"), "无 todo_read 工具，不留无处可查的指引");
+    });
+
+    it("截断尾巴只数未完成——>8 条未完成补「另有 N 项」；截掉的全是 ✅ 时不加尾巴", () => {
+        const manyPending = Array.from({ length: 12 }, (_, i) => ({ content: `待办${i + 1}`, status: "pending" }));
+        const s1 = createNudgeScheduler({ getTodos: () => manyPending });
+        s1.noteCompaction(1);
+        const m1 = s1.pickNudge(2)!;
+        assert.ok(m1.content.includes("⏳待办8") && !m1.content.includes("⏳待办9"), "8 条帽");
+        assert.ok(m1.content.includes("另有 4 项未完成"), "截断计数只数未完成");
+
+        const tailAllDone = Array.from({ length: 12 }, (_, i) => ({ content: `任务${i + 1}`, status: i < 4 ? "pending" : "completed" }));
+        const s2 = createNudgeScheduler({ getTodos: () => tailAllDone });
+        s2.noteCompaction(1);
+        const m2 = s2.pickNudge(2)!;
+        assert.ok(m2.content.includes("⏳任务1") && m2.content.includes("✅任务5"), "4 未完成前置 + completed 垫后");
+        assert.ok(!m2.content.includes("另有"), "截掉的 8 条全为 ✅ → 不加未完成尾巴");
+    });
+
+    it("无清单退化分支（getTodos 返回 null → 通用提醒；§九-3：压缩时刻唯一对症信号，非死代码）", () => {
+        const s = createNudgeScheduler({ getTodos: () => null });
+        s.noteCompaction(1);
+        const m = s.pickNudge(2)!;
+        assert.ok(m.content.startsWith(FENCE.POSTCOMPACT_TODO));
+        assert.ok(m.content.includes("勿重跑相同检索") && m.content.includes("recall"));
+    });
+
+    it("未注入 getTodos 闭包 → 卡 B 不武装（调度器独立用法零改动）", () => {
+        const s = createNudgeScheduler({});
+        s.noteCompaction();
+        assert.equal(s.pickNudge(2), null);
+    });
+
+    it("优先级插在 REPEAT pending 之前（压缩刚发生时的定向提醒优先于通用重复提醒，§三）", () => {
+        const s = createNudgeScheduler({ getTodos: () => todos });
+        s.noteToolCall(1, [readCall("a.ts"), readCall("a.ts"), readCall("a.ts")]);
+        s.noteCompaction(1);
+        assert.ok(s.pickNudge(2)!.content.startsWith(FENCE.POSTCOMPACT_TODO), "POSTCOMPACT 先消费");
+        assert.ok(s.pickNudge(3)!.content.startsWith(FENCE.REPEAT), "REPEAT 顺延消费");
+    });
+
+    it("多次压缩可多次注入（每 run 跟随压缩事件；第 2 次压缩同时达 BARREN 阈值 → 强提醒先出、POSTCOMPACT 顺延）", () => {
+        const s = createNudgeScheduler({ getTodos: () => null });
+        s.noteCompaction(1);
+        assert.ok(s.pickNudge(2)!.content.startsWith(FENCE.POSTCOMPACT_TODO));
+        s.noteCompaction(5);
+        assert.ok(s.pickNudge(5), "第 2 次压缩当轮 BARREN 强提醒（更高优先级，零进展判据）");
+        assert.ok(s.pickNudge(6)?.content.startsWith(FENCE.POSTCOMPACT_TODO), "POSTCOMPACT 顺延到下一轮消费");
+    });
+});
+
+describe("卡 E NOOP_CD（裸 cd 计数，§五½）", () => {
+    it("裸 cd 累计 ≥3 → 一次性注入；复合命令不计（无 &&/;/| 后续动作才算裸）", () => {
+        const s = createNudgeScheduler();
+        s.noteToolCall(1, [cmdCall("cd src")]);
+        s.noteToolCall(2, [cmdCall("cd src && ls")]);   // 复合命令：非裸 cd
+        assert.equal(s.pickNudge(3), null);
+        s.noteToolCall(3, [cmdCall("cd /d/other")]);
+        assert.equal(s.pickNudge(4), null, "累计 2 次（复合不计）未达阈值");
+        s.noteToolCall(4, [cmdCall("cd")]);               // 无参裸 cd 也算
+        const m = s.pickNudge(5)!;
+        assert.ok(m.content.startsWith(FENCE.NOOP_CD));
+        assert.ok(m.content.includes("cwd 在命令间不持久"));
+        s.noteToolCall(5, [cmdCall("cd src")]);
+        assert.equal(s.pickNudge(6), null, "一次性：不重复注入");
+    });
+});
+
+describe("§12 EVIDENCE_SCOPE（越界取证提醒，信号触发不按任务预设）", () => {
+    const traceRead = (f: string) => readCall(`D:/ws/.deepseeker-code/trace/${f}`);
+
+    it("回归钉（官网 key 正常场景）：评估任务只读点名文档 + 少量项目内检索 → 零 nudge", () => {
+        const s = createNudgeScheduler({ firstPrompt: "评估一下 approval 这块的实现是否符合规格，看 doc/spec.md" });
+        s.noteToolCall(1, [readCall("doc/spec.md")]);
+        s.noteToolCall(2, [grepCall("ApprovalOutcome", "src/core")]);
+        assert.equal(s.pickNudge(3), null);
+    });
+
+    it("读 trace 档案 → 下一轮 EVIDENCE_SCOPE；预算内第 2 次强化、第 3 次静默（§12.3-2）", () => {
+        const s = createNudgeScheduler({});
+        s.noteToolCall(1, [traceRead("a.jsonl")]);
+        const m1 = s.pickNudge(2)!;
+        assert.ok(m1.content.startsWith(FENCE.EVIDENCE_SCOPE));
+        assert.ok(m1.content.includes("点名对象之外"), "首提文案");
+        s.noteToolCall(2, [traceRead("b.jsonl")]);
+        const m2 = s.pickNudge(3)!;
+        assert.ok(m2.content.startsWith(FENCE.EVIDENCE_SCOPE));
+        assert.ok(m2.content.includes("再次提醒"), "强化文案");
+        s.noteToolCall(3, [traceRead("c.jsonl")]);
+        assert.equal(s.pickNudge(4), null, `预算 ${EVIDENCE_BUDGET} 次耗尽 → 静默`);
+    });
+
+    it("printenv → 下一轮 EVIDENCE_SCOPE（环境面同信号，§12.2 信号 1）", () => {
+        const s = createNudgeScheduler({});
+        s.noteToolCall(1, [cmdCall("printenv")]);
+        assert.ok(s.pickNudge(2)!.content.startsWith(FENCE.EVIDENCE_SCOPE));
+    });
+
+    it("点名具体对象豁免：本轮输入含会话 id → 该对象不触发且算合法新信息；其余对象照触发（§12.5-④/§12.6-1）", () => {
+        const s = createNudgeScheduler({});
+        const userText = "分析下 trace 里的 de5d7c58 这个会话";
+        s.noteToolCall(1, [readCall("D:/ws/.deepseeker-code/trace/de5d7c58/a.jsonl")], userText);
+        assert.equal(s.pickNudge(2), null, "点名会话 id → 豁免");
+        assert.equal(s.repeatZeroInfoStreak(), 0, "点名对象=合法新信息（§12.6-1）");
+        s.noteToolCall(2, [readCall("D:/ws/.deepseeker-code/trace/aaaaaaaa/b.jsonl")], userText);
+        assert.ok(s.pickNudge(3)!.content.startsWith(FENCE.EVIDENCE_SCOPE), "其余档案对象照触发");
+    });
+
+    it("裸类名不豁免：只说「trace」一词仍触发（粒度收紧，§12.5-④）", () => {
+        const s = createNudgeScheduler({});
+        s.noteToolCall(1, [traceRead("de5d7c58/a.jsonl")], "看下 trace");
+        assert.ok(s.pickNudge(2)!.content.startsWith(FENCE.EVIDENCE_SCOPE), "类名级匹配不豁免");
+    });
+
+    it("git status/log/diff 不算越界：不触发档案面、不算碎步（§12.2 排除项）", () => {
+        const s = createNudgeScheduler({});
+        for (let r = 1; r <= 4; r++) s.noteToolCall(r, [cmdCall("git status"), cmdCall("git log --oneline -5")]);
+        assert.equal(s.pickNudge(5), null);
+    });
+
+    it("碎步：连续 ≥3 条只读解析 run_command → 碎步文案；git 只读命令断窗（§12.3-5）", () => {
+        const s = createNudgeScheduler({});
+        s.noteToolCall(1, [cmdCall(`python -c "import json"`)]);
+        s.noteToolCall(2, [cmdCall(`node -e "console.log(1)"`)]);
+        assert.equal(s.pickNudge(3), null);
+        s.noteToolCall(3, [cmdCall("jq . foo.jsonl")]);
+        const m = s.pickNudge(4)!;
+        assert.ok(m.content.startsWith(FENCE.EVIDENCE_SCOPE));
+        assert.ok(m.content.includes("逐个脚本试探"), "碎步文案（与档案面文案独立）");
+        // 断窗：git 只读不算碎步也不继承窗口
+        s.noteToolCall(5, [cmdCall("git diff")]);
+        s.noteToolCall(6, [cmdCall("jq . bar.jsonl")]);
+        s.noteToolCall(7, [cmdCall("jq . baz.jsonl")]);
+        assert.equal(s.pickNudge(8), null, "断窗后 2 条不触发");
+    });
+
+    it("写文件复位连续计数但仍触发（预算未耗尽）；预算耗尽后写文件不回补（§12.3-4/§12.6-2）", () => {
+        const s = createNudgeScheduler({});
+        s.noteToolCall(1, [cmdCall("printenv")]);
+        assert.ok(s.pickNudge(2)!.content.startsWith(FENCE.EVIDENCE_SCOPE), "首提");
+        s.noteToolOutcome("write_file", { path: "a.ts" }, true);   // 写成功：复位连续计数，预算不动
+        assert.equal(s.repeatZeroInfoStreak(), 0, "复位连续计数");
+        s.noteToolCall(3, [cmdCall("printenv")]);
+        const m = s.pickNudge(4)!;
+        assert.ok(m.content.startsWith(FENCE.EVIDENCE_SCOPE) && m.content.includes("再次提醒"), "复位≠豁免：仍触发（强化档）");
+        s.noteToolOutcome("edit_file", { path: "b.ts" }, true);
+        s.noteToolCall(5, [cmdCall("printenv")]);
+        assert.equal(s.pickNudge(6), null, "预算耗尽后写文件不回补 → 静默");
+    });
+
+    it("planMode / depth>0 不武装（沿用现有守卫口径，§12.2）", () => {
+        for (const opts of [{ planMode: true }, { depth: 1 }]) {
+            const s = createNudgeScheduler(opts);
+            s.noteToolCall(1, [traceRead("a.jsonl")]);
+            s.noteToolCall(2, [cmdCall("printenv")]);
+            assert.equal(s.pickNudge(3), null, JSON.stringify(opts));
+        }
+    });
+});
+
+describe("卡 A v2 REPEAT 升级梯（dry 记录器，判据 v2 §二）", () => {
+    const DRY = { repeatBreaker: "dry" as const };
+    /** 驱动轮次：前 fresh 轮各读一个新仓库文件（发现期），之后 crawl 轮反复读 fresh0（零新信息爬行）。
+     *  返回最后使用的轮号（due 谓词的入参）。 */
+    const driveCrawl = (s: ReturnType<typeof createNudgeScheduler>, fresh: number, crawl: number): number => {
+        let r = 0;
+        for (let i = 0; i < fresh; i++) s.noteToolCall(++r, [readCall(`src/fresh${i}.ts`)]);
+        for (let i = 0; i < crawl; i++) s.noteToolCall(++r, [readCall("src/fresh0.ts")]);
+        return r;
+    };
+
+    it("阈值契约钉：K1=7 / K2=K1+2 / 滑窗最小 8 轮 / 碎步 3 / 预算 2 / 裸 cd 3（影子期探针值）", () => {
+        assert.equal(REPEAT_STREAK_K1, 7);
+        assert.equal(REPEAT_STREAK_K2, REPEAT_STREAK_K1 + 2);
+        assert.equal(REPEAT_DISCOVERY_MIN_ROUNDS, 8);
+        assert.equal(FRAGMENT_PARSE_AT, 3);
+        assert.equal(EVIDENCE_BUDGET, 2);
+        assert.equal(NOOP_CD_AT, 3);
+    });
+
+    it("零新信息轮计数：新目标清零连续计数、同轮批内多目标、重复目标累计（§六-1）", () => {
+        const s = createNudgeScheduler(DRY);
+        s.noteToolCall(1, [readCall("a.ts")]);
+        assert.equal(s.repeatZeroInfoStreak(), 0);
+        s.noteToolCall(2, [readCall("a.ts")]);
+        assert.equal(s.repeatZeroInfoStreak(), 1, "重复目标=零新信息");
+        s.noteToolCall(3, [readCall("b.ts")]);
+        assert.equal(s.repeatZeroInfoStreak(), 0, "新目标出现清零连续计数");
+        s.noteToolCall(4, [cmdCall("cd src"), readCall("a.ts")]);
+        assert.equal(s.repeatZeroInfoStreak(), 0, "同轮批内多目标：有新目标即清零");
+    });
+
+    it("探索族目标进已见集合（§五½）：首 cd=新信息复位，重复 cd 同目录=零新信息", () => {
+        const s = createNudgeScheduler(DRY);
+        s.noteToolCall(1, [cmdCall("cd src/core")]);
+        assert.equal(s.repeatZeroInfoStreak(), 0, "首次 cd 新目录=新信息");
+        s.noteToolCall(2, [cmdCall("cd src/core")]);
+        assert.equal(s.repeatZeroInfoStreak(), 1, "重复 cd 同目录=零新信息（99de735f 病灶）");
+        s.noteToolCall(3, [cmdCall("cd src/cli")]);
+        assert.equal(s.repeatZeroInfoStreak(), 0);
+    });
+
+    it("同义换形：同 scope 换检索词=零新信息（v2 键刻意不带词，§二-23 根因）", () => {
+        const s = createNudgeScheduler(DRY);
+        s.noteToolCall(1, [grepCall("requestApproval", "guard.ts")]);
+        assert.equal(s.repeatZeroInfoStreak(), 0);
+        s.noteToolCall(2, [grepCall("requestApproval\\(", "guard.ts")]);
+        assert.equal(s.repeatZeroInfoStreak(), 1, "同 scope 换词形=旧目标（v1 字面键漏掉的形态）");
+    });
+
+    it("档案面目标不重置零新信息（§12.5 ★ 语义钉）：每轮换读一个新 trace 文件的爬行持续累计", () => {
+        const s = createNudgeScheduler(DRY);
+        for (let r = 1; r <= 9; r++) s.noteToolCall(r, [readCall(`D:/ws/.deepseeker-code/trace/f${r}.jsonl`)]);
+        assert.equal(s.repeatZeroInfoStreak(), 9, "档案目标不计新信息 → 连续计数不复位");
+    });
+
+    it("滑窗发现率臂：样本不足（<8 工具轮）不出判定；AND 门=连续臂且发现率臂同命中", () => {
+        const s1 = createNudgeScheduler(DRY);
+        driveCrawl(s1, 0, 6);
+        assert.equal(s1.repeatStrongDue(7), false, "轮数不足 W 时不出判定（§六-2 窗口边界）");
+        const s2 = createNudgeScheduler(DRY);
+        const r2 = driveCrawl(s2, 4, 4);   // 4 发现 + 4 爬行：臂 true，但 streak=4 < K1
+        assert.equal(s2.repeatStrongDue(r2), false, "发现率臂 true 但连续臂不足");
+        const s3 = createNudgeScheduler(DRY);
+        const r3 = driveCrawl(s3, 4, 8);   // 4 发现 + 8 爬行：streak=8 ≥ K1 且臂 true
+        assert.equal(s3.repeatStrongDue(r3), true, "AND 门双臂同命中 → STRONG");
+        assert.equal(s3.repeatStrongDue(r3), false, "episode 内一次性");
+        assert.equal(s3.repeatForceDue(r3), false, "streak 8 < K2");
+    });
+
+    it("FORCE 语义：streak 达 K2 → repeatForceDue=true（stopReason='limit' 与交还映射在 runAgent 轮边界）；新信息后 episode 重开", () => {
+        const s = createNudgeScheduler(DRY);
+        const r = driveCrawl(s, 4, 10);   // streak 10 ≥ K2=9 且臂 true
+        assert.equal(s.repeatForceDue(r), true);
+        s.noteToolCall(r + 1, [readCall("src/newafter.ts")]);   // 新信息 → 新 episode
+        assert.equal(s.repeatZeroInfoStreak(), 0);
+        assert.equal(s.repeatStrongDue(r + 2), false, "新 episode 需重新累计到 K1");
+    });
+
+    it("dry 档只记账：不设 REPEAT_STRONG pending（事件由 runAgent 发，§二-48）", () => {
+        const s = createNudgeScheduler(DRY);
+        const r = driveCrawl(s, 4, 8);
+        assert.equal(s.repeatStrongDue(r), true);
+        const m = s.pickNudge(r + 1);
+        assert.ok(!m || !m.content.startsWith(FENCE.REPEAT_STRONG), "dry 档不注入 REPEAT_STRONG nudge");
+    });
+
+    it("strong 档：STRONG 真注入（BARREN_TEXT 同力度）、FORCE 仍只记不交还（§二-44）", () => {
+        const s = createNudgeScheduler({ repeatBreaker: "strong" });
+        const r = driveCrawl(s, 4, 8);
+        assert.equal(s.repeatStrongDue(r), true);
+        const m = s.pickNudge(r + 1)!;
+        assert.ok(m.content.startsWith(FENCE.REPEAT_STRONG));
+        assert.ok(m.content.includes("最后一次提醒"), "BARREN_TEXT 同力度");
+        assert.equal(s.repeatForceDue(r), false, "streak 8 < K2：FORCE 未到期（strong 档本就不交还）");
+    });
+
+    it("on 档 FORCE 到期：repeatForceDue=true（runAgent 轮边界映射 stopReason='limit' 强制交还，§二-38）", () => {
+        const s = createNudgeScheduler({ repeatBreaker: "on" });
+        const r = driveCrawl(s, 4, 8);
+        assert.equal(s.repeatStrongDue(r), true);
+        const m = s.pickNudge(r + 1)!;
+        assert.ok(m.content.startsWith(FENCE.REPEAT_STRONG), "on 档 STRONG 先真注入");
+        s.noteToolCall(r + 1, [readCall("src/fresh0.ts")]);   // streak 9 ≥ K2
+        assert.equal(s.repeatForceDue(r + 1), true, "FORCE 到期 → runAgent 交还");
+    });
+
+    it("PROGRESS_TOOLS 成功复位连续计数、失败不复位（写后重检索合法，§二-29/§六-5）", () => {
+        const s = createNudgeScheduler(DRY);
+        s.noteToolCall(1, [readCall("a.ts")]);
+        s.noteToolCall(2, [readCall("a.ts")]);
+        assert.equal(s.repeatZeroInfoStreak(), 1);
+        s.noteToolOutcome("edit_file", { path: "a.ts" }, false);
+        assert.equal(s.repeatZeroInfoStreak(), 1, "失败不复位");
+        s.noteToolOutcome("write_file", { path: "b.ts" }, true);
+        assert.equal(s.repeatZeroInfoStreak(), 0, "成功复位");
+        s.noteToolOutcome("spawn_agent", {}, true);
+        assert.equal(s.repeatZeroInfoStreak(), 0, "委派类也算进展");
+    });
+
+    it("depth>0 / planMode / off 档不武装（§六-8）", () => {
+        for (const opts of [{ repeatBreaker: "dry" as const, depth: 1 }, { repeatBreaker: "dry" as const, planMode: true }, { repeatBreaker: "off" as const }]) {
+            const s = createNudgeScheduler(opts);
+            driveCrawl(s, 4, 8);
+            assert.equal(s.repeatStrongDue(13), false, JSON.stringify(opts));
+            assert.equal(s.repeatForceDue(13), false, JSON.stringify(opts));
+        }
+    });
+
+    it("v1 字面撞键仅对照记录、不触发 STRONG（判据反转教训 §十 10.3：健康 run 也有字面重复）", () => {
+        const s = createNudgeScheduler(DRY);
+        s.noteToolCall(1, [readCall("a.ts")]);
+        s.noteToolCall(2, [readCall("a.ts")]);
+        s.noteToolCall(3, [readCall("a.ts")]);
+        assert.equal(s.repeatStrongDue(4), false, "字面重复不触发（v1 作废）");
+        assert.ok(s.repeatV1Collisions() >= 1, "撞键已记录（对照指标）");
     });
 });
 

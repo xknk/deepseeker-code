@@ -14,6 +14,16 @@
 - **审批卡图标 emoji → codicon 单色**：✅🗓️♻️🚫🔐 → check/clock/pass/circle-slash/lock（拒绝图标恒红提辨识），与面板单色风一致。
 - **贴图 chip × 改角标**：删除钮从缩略图侧挂（撑宽 chip、悬空突兀）改为右上角 16px 小徽标（半压角、hover chip 显形、hover 本体红调反馈）。
 
+**复核空转治理批（12-22 立项、三方评审当日收敛、12-23 施工验收，dry 影子期随包开启）**：
+
+- **实验 0 钉采样**：deepseek provider 请求体显式 temperature=1.0/top_p=1.0——复刻官网 key 时代的服务端默认采样，隔离蚂蚁网关默认差异（换网关后复核空转 4 起 / 官网 key 时代 0 起的归因判别；env DEEP_SEEK_SAMPLING_PIN=0 可关对照）。
+- **REPEAT 升级梯（卡 A v2，默认 dry 只记 would_fire 不动作）**：进度型判据双臂 AND 门——连续零新信息轮（探针 K1=7）× 自相对滑窗发现率（后半程 < 前半程 50%），K2=K1+2；env DEEP_SEEK_REPEAT_BREAKER 四态（off/dry/strong/on），影子期一周回测定值后两步开闸（strong 一周误报为零再 on）。
+- **复核任务清单引导（卡 C，B+ 终版措辞）**：复核/验收类首条 prompt 首轮注入——先 todo_write 列清单、默认先核 diff 涉及点（优先级引导非硬边界，确需广搜仍可）、超范围核查注理由且核心项完成后先问用户；清单建立同时武装 TODO_INCOMPLETE 守卫。
+- **压缩后清单快照（卡 B）**：compact.done 预取 todos、下一轮 ephemeral 注入，未完成项前置（in_progress→pending→completed、🔄 对齐回执惯例）+ 8 条帽 + 截断只数未完成——治「压缩后原样重搜」实证（任务锚保住了「要干什么」，进度此前无人保「干过什么」）。
+- **EVIDENCE_SCOPE 越界取证提醒 + NOOP_CD（§12/卡 E）**：档案面（trace/sessions/usage/主目录配置/环境变量导出）访问与碎步只读脚本触发软提醒（预算各 2；本轮点名对象豁免、写文件复位计数不回补预算）；探索族命令目标经三卡共用「有效新信息」单点 helper 并入已见集合——「每轮换新 trace 文件」不再同时绕过两道防线。
+- **REPEAT_GREP 文案顺修（卡 D）**：重复检索引导从「改用 read_file 读完整文件」（复核爬行中火上浇油）改为「用 recall 取回早前结果，或基于已有结果推进」。
+- 验收：离线回放（scripts/repeat-breaker-replay.ts，与生产调度器同源）三真阳性全中——69 轮复核爬 STRONG@39（早于手动中止 18 分钟）、cd 连发 run EVIDENCE@5/6 + FORCE@13（早 10 分钟）、12-16 微信 GUI 历史案 STRONG@16 追认；健康语料零 STRONG（实现型 run 的 streak==rounds 由发现率臂挡住）；红线不动（压缩索引/摘要槽/fcc11c8 锚/BARREN/PLAN_REJECT/systemPrompt）。
+
 ## 1.0.90
 
 **交互体验修复批（#16，2026-12-21 用户实测反馈 5 项当日立项、12-22 五项落地 + 复核三连，三笔 0938257/3cb4907/5bc75ad + bf704f8）**：

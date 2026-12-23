@@ -18,9 +18,17 @@
  *
  *   死循环保险：EARLY_FINAL 预算全局计次、不随工具调用重置，推满上限后无论如何收尾都放行；PHANTOM 只计连续空包，
  *   有 tool_calls 即重置。两者互斥（空 content 走 PHANTOM，非空走 EARLY_FINAL）。
+ *
+ *   2026-12-22 复核空转治理批（.ai-docs/复核空转治理-2026-12-22.md，全走 ephemeral 尾部副本，不进 message 数组/
+ *   transcript/压缩）：REVIEW_CHECKLIST（卡 C 复核任务先建清单）/ POSTCOMPACT_TODO（卡 B 压缩后清单快照）/
+ *   NOOP_CD（卡 E 裸 cd 计数）/ EVIDENCE_SCOPE（§十二 越界取证，档案面+碎步两形态）/ REPEAT_STRONG（卡 A v2
+ *   升级梯强提醒，DEEP_SEEK_REPEAT_BREAKER strong/on 档才真注入，默认 dry 只记 would_fire）。
+ *   三卡共用的「有效新信息」判定是本文件的单点 helper（§12.6-3，禁止复制判定逻辑），语义见其注释块。
  */
 
+import os from "os";
 import { appConfig } from "@/config/index.ts";
+import { isReadonlyParseCommand } from "@/tool/autoPermission.ts";
 
 /** ephemeral nudge 消息（role=system，作为推理时尾部副本追加，不落盘）。
  *  disposition（T1 计量，2026-11-13）：仅 VERIFY_UNPROVEN pending 携带 'fired'，pickNudge 消费透传到
@@ -143,6 +151,168 @@ const BARREN_TEXT = (limit: number): string => `本轮自开始（或上次写�
 /** 进展工具：自家写工具 + 委派 / 后台启动类。只认成功回执（失败 / 被拒不算）。 */
 const PROGRESS_TOOLS = new Set(["edit_file", "write_file", "create_file", "move_file", "notebook_edit", "spawn_agent", "run_workflow", "run_in_background"]);
 
+// ============ 2026-12-22 复核空转治理批（.ai-docs/复核空转治理-2026-12-22.md）============
+
+// —— 卡 C：复核任务先建清单 + 默认范围=diff（REVIEW_CHECKLIST，§四 终版 B+ 措辞）——
+//   首轮启发式：firstPrompt 命中复核意图（非锚定——「看下」在句尾，QUERY_LEAD 的 ^ 锚定学不得）→ 注入一次引导。
+//   与 PLAN_FIRST 真撞时 PLAN_FIRST 先出（现有顺序），REVIEW 让位不再补（§四）。
+const REVIEW_FENCE = "⟦DSC:REVIEW_CHECKLIST⟧";
+const REVIEW_LEAD_RE = /(评估|验收|复核|复查|检查|看看|看下|验证|审阅|review)/i;
+const REVIEW_CHECKLIST_TEXT = `本次任务像是复核/验收类工作。开始核查前：①先调 todo_write 把要核的点写成清单（从规格锚点/用户指定范围提取）；②默认先核本次改动的 diff 涉及点——这是优先级引导不是硬边界，确需广搜（如跟随数据流找接线点）仍可做，但先列清单再动；③超出 diff 的核查列入清单并注明理由，核心项完成后若要继续超范围部分，先问用户要不要继续；④逐项核完即收尾，已核项不重查。`;
+
+// —— 卡 B：post-compact 清单快照注入（POSTCOMPACT_TODO，§三）——
+//   noteCompaction 置位后下一轮消费；清单快照经 opts.getTodos 闭包同步读 runAgent 局部变量（异步预取，
+//   不把 async 引入 pickNudge）。无清单退化分支在压缩时刻触发（07:28:42 重搜实证的最高危时刻），非死代码。
+//   优先级插在 REPEAT pending 之前（压缩刚发生时的定向提醒优先于通用重复提醒）；与卡 C 同批全量启用。
+const POSTCOMPACT_FENCE = "⟦DSC:POSTCOMPACT_TODO⟧";
+const POSTCOMPACT_TODOS_TEXT = (todos: Array<{ content: string; status: string }>): string => {
+    // ★ 未完成项前置（12-23 影子期前复核修正）：清单自上而下勾选时前 8 条常是 ✅，裸 slice(0,8) 会把
+    //   「接下来要干的」恰好截掉——快照的存在意义反转。排序 in_progress → pending → completed 后取 8 条；
+    //   截断尾巴只数未完成（另有 N 项），不写「见清单」——无 todo_read 工具，无处可查。
+    //   状态符 ✅/🔄/⏳ 对齐 todo.ts 回执惯例（🔄=in_progress，模型能看出哪项正在干）。
+    const rank = (s: string) => (s === "in_progress" ? 0 : s === "pending" ? 1 : 2);
+    const sorted = [...todos].sort((a, b) => rank(a.status) - rank(b.status));
+    const shown = sorted.slice(0, 8);
+    const openRest = sorted.slice(8).filter((t) => t.status !== "completed").length;
+    const mark = (t: { status: string }) => (t.status === "completed" ? "✅" : t.status === "in_progress" ? "🔄" : "⏳");
+    const lines = shown.map((t) => `${mark(t)}${t.content}`).join("；");
+    return `压缩刚发生。当前任务清单：${lines}${openRest > 0 ? `；另有 ${openRest} 项未完成` : ""}。已核项不要重查，需要原文用 recall 取回；继续未完成项。`;
+};
+const POSTCOMPACT_FALLBACK_TEXT = "压缩刚发生：已完成的检索结论保留在摘要里，勿重跑相同检索；需要原文用 recall。";
+
+// —— 卡 E：裸 cd 计数（NOOP_CD，§五½）——
+//   run_command 每次新 shell、cwd 不持久，裸 cd（无 &&/; 后续动作）是纯 no-op；同目录反复 cd 十几遍的
+//   标本 99de735f 现有防线全空。累计 ≥3 → 一次性定向 nudge。探索族命令目标（cd/ls/cat/dir）经共享 helper
+//   并入已见集合（§五½），探索打转由卡 A v2 的指标统一兜底，本卡只补「看得见」。
+const NOOP_CD_FENCE = "⟦DSC:NOOP_CD⟧";
+/** 裸 cd 累计达此次数 → 注入一次（每 run 一次性）。导出供测试钉。 */
+export const NOOP_CD_AT = 3;
+const NOOP_CD_TEXT = `cwd 在命令间不持久：run_command 每次都在新 shell 里执行，单独 cd 不会影响后续命令。请改用复合命令（cd 目标目录 && 实际命令）或直接用绝对路径，不要再发裸 cd。`;
+
+// —— §十二：越界取证提醒（EVIDENCE_SCOPE，信号触发不按任务预设、不按 provider 分叉）——
+//   信号 1 档案面访问 / 信号 2 碎步只读解析命令，两形态文案独立、预算各 2（首提 + 一次强化后静默，§12.5-④）。
+//   排除项按修订语义（§12.5-④/§12.6）：点名到具体对象仅豁免该对象（裸类名仍触发）；写文件=复位连续计数、
+//   不回补提醒预算（非永久豁免）；git status/log/diff 不算越界；planMode/depth>0 不触发。
+//   覆盖声明（§12.5-⑥）：本卡不覆盖仓库内同域打转（卡 A v2 域）与外网/跨项目读取（未来可选第三信号）。
+const EVIDENCE_FENCE = "⟦DSC:EVIDENCE_SCOPE⟧";
+/** 每形态预算：首提 + 一次强化后静默。导出供测试钉（预算不回补契约）。 */
+export const EVIDENCE_BUDGET = 2;
+/** 连续 ≥3 条只读解析 run_command → 碎步 strike。导出供测试钉。 */
+export const FRAGMENT_PARSE_AT = 3;
+const EVIDENCE_ARCHIVE_TEXT = `检测到取证访问了点名对象之外的会话档案 / 环境变量 / 全局配置——请确认它是否为回答结论所必需；不必要就回到用户点名的对象本身，必要时在最终答复里说明为何需要；只取能验证关键论断的最小数据，不要全量扫描。`;
+const EVIDENCE_ARCHIVE_STRONG_TEXT = `（再次提醒）仍在访问会话档案 / 环境变量 / 全局配置。请把取证范围收敛到验证关键论断所需的最小数据：回到用户点名的对象本身，停止翻阅其余档案；确属必需的，在最终答复里用一句话说明理由后即止，不要再扩大扫描面。`;
+const EVIDENCE_FRAGMENT_TEXT = `连续只读解析命令过多——请合并成少数几条，并先明确要验证哪几个数字，避免逐个脚本试探。`;
+
+// —— 卡 A v2：REPEAT 升级梯（REPEAT_STRONG / REPEAT_FORCE，§二 进度型判据）——
+//   v1「字面撞键」判据被双重证伪作废（§十 10.3 / §十一 11.1），v2 改进度型：连续零新信息轮（主候选）+
+//   滑动窗发现率（自相对口径）双臂 AND 门（§九-1 终裁），v1 字面撞键仅 dry 对照记录不触发。
+//   阶梯动作不变：未达 K1 现有 advisory；≥K1 一次性强提醒（BARREN_TEXT 同力度）；≥K2 runAgent 轮边界强制交还。
+//   env DEEP_SEEK_REPEAT_BREAKER=off|dry|strong|on 四态、默认 dry（config/index.ts 照 verifyFenceMode 范式）——
+//   dry 只记 would_fire 不动作；strong 仅 STRONG 生效（FORCE 不武装）；on 全生效。接线在 runAgent 轮边界
+//   （barrenForceDue 分支之后），本文件管判定与文案。仅主循环 depth=0、非 planMode（与 BARREN 一致）。
+const REPEAT_STRONG_FENCE = "⟦DSC:REPEAT_STRONG⟧";
+/** 滑动窗最小样本：前后半各 ≥4 工具轮，不足不出判定（§六 测试 2 窗口边界）。导出供测试钉。 */
+export const REPEAT_DISCOVERY_MIN_ROUNDS = 8;
+/** 影子期探针阈值——非 K1/K2 终值！K1/K2 按 §九-1 预注册规则（健康语料零 STRONG 一票否决 + AND 门 +
+ *  自相对发现率臂）影子期回测后定值；此处仅 dry 档 would_fire 数据生成与回放对照用。取值依据 §二-25 回放
+ *  基线（run 4 病灶最长连续 7 / run 1 健康最长 5），env DEEP_SEEK_REPEAT_STREAK_K1/K2 可临时覆盖做回放。
+ *  导出供测试钉（阈值契约）。 */
+export const REPEAT_STREAK_K1 = Number(process.env.DEEP_SEEK_REPEAT_STREAK_K1) || 7;
+export const REPEAT_STREAK_K2 = Number(process.env.DEEP_SEEK_REPEAT_STREAK_K2) || REPEAT_STREAK_K1 + 2;
+const REPEAT_STRONG_TEXT = `最后一次提醒：你已连续多轮没有产生任何新信息（反复读取/检索已看过的内容）。请立即停止新检索，基于已有信息收尾——用最终回复交代已查明什么、卡在哪里、建议下一步；确需用户决策就现在问。若确有必须补充的检索，只做一次最小范围的，然后立即收尾。`;
+
+// ============ §12 共享 helper：单点「有效新信息」判定（2026-12-22 终版语义）============
+// ★ 三处共用（卡 A v2 零新信息计数 / EVIDENCE_SCOPE 越界取证 / 卡 E 探索族计数），禁止复制判定逻辑
+//   （§12.6-3，防口径漂移）。语义（§12.5 ★ + §12.6 收敛终版）：
+//  - 档案面/环境面目标一律不算有效新信息、不进已见集合，只记独立 strike 台账（§12.5 ★：否则「每轮换读
+//    一个新 trace 文件」的爬行同时绕过卡 A v2 与 EVIDENCE_SCOPE 两道防线）；
+//  - 探索族命令（cd/ls/cat/dir）目标归一化后并入已见集合（§五½）：新目标=合法新信息（清零连续计数），
+//    重复目标=旧（喂零新信息指标）；探索命令本身不是进展动作（不在 PROGRESS_TOOLS）；
+//  - 本轮用户输入点名到具体对象（会话 id/文件名/路径前缀）→ 豁免：视为合法新信息、不触发 EVIDENCE_SCOPE
+//    （§12.6-1）；裸类名（只说「trace」一词）不豁免（§12.5-④）。点名只取本轮输入，不扫历史消息。
+
+/** 档案桶段：任意位置的 .deepseeker-code/{trace,sessions,usage}（项目级/用户级一视同仁，§12.2 信号 1）。 */
+const ARCHIVE_BUCKET_RE = /(^|\/)\.deepseeker-code\/(trace|sessions|usage)(\/|$)/i;
+/** 用户主目录档案面文件：配置/记忆/状态（settings.json、prefs.json、memory 等，§12.2 信号 1）。 */
+const HOME_ARCHIVE_FILES = new Set(["settings.json", "prefs.json", "model-capabilities.json"]);
+const isArchiveFacePath = (p: unknown): boolean => {
+    let n = normPath(p);
+    if (!n) return false;
+    if (n === "~" || n.startsWith("~/")) n = normPath(os.homedir()) + n.slice(1);   // ~ 展开（bash 形态）
+    n = n.toLowerCase();
+    if (ARCHIVE_BUCKET_RE.test(n)) return true;
+    const homeRoot = normPath(appConfig.dataDir).toLowerCase();   // dataDir=主目录档案根（DEEPSEEKER_CODE_DATA_DIR 覆盖同源）
+    if (homeRoot && n.startsWith(homeRoot + "/")) {
+        if (n.includes("/memory")) return true;
+        const base = n.split("/").pop() ?? "";
+        if (HOME_ARCHIVE_FILES.has(base)) return true;
+    }
+    return false;
+};
+/** 环境变量导出命令（§12.2 信号 1 第三形态）：printenv / 裸 env（含管道过滤）/ Get-ChildItem Env:。 */
+const ENV_EXPORT_RE = /^(printenv\b|env\s*(\||$)|get-childitem\s+env:|gci\s+env:)/i;
+const isEnvFaceCommand = (cmd: string): boolean => ENV_EXPORT_RE.test(String(cmd || "").trim());
+/** 类名级裸词：只出现这些词不构成点名豁免（§12.5-④ 收紧——「看下 trace」只授权那一份，不授权翻全部档案）。 */
+const ARCHIVE_CLASS_WORDS = new Set(["trace", "sessions", "usage", "settings", "settings.json", "prefs.json", "memory", "model-capabilities.json", "env", "printenv"]);
+/** 本轮用户输入点名到具体档案对象（会话 id / 文件名 / 路径前缀段）→ 豁免（§12.6-1）。
+ *  判据：目标路径里档案类段之后的段（≥4 字符、非类名词）被用户文本逐字包含。裸类名不豁免。 */
+const isNamedArchiveObject = (userText: string, target: string): boolean => {
+    const text = String(userText || "").toLowerCase();
+    if (!text.trim() || !target) return false;
+    const segs = normPath(target).toLowerCase().split("/");
+    const idx = segs.indexOf(".deepseeker-code");
+    const tail = idx >= 0 ? segs.slice(idx + 1) : segs;
+    for (const seg of tail) {
+        if (!seg || seg.length < 4 || ARCHIVE_CLASS_WORDS.has(seg)) continue;
+        if (text.includes(seg)) return true;
+    }
+    return false;
+};
+/** 相对路径按 cwd 补全（runAgent 传 toolCtx.cwd 同源），让 read_file 相对/绝对两种写法落同一已见键。 */
+const absish = (p: string, cwd?: string): string => {
+    const n = normPath(p);
+    if (!n || /^(?:[a-z]:\/|\/|\\\\)/i.test(n)) return n;
+    return cwd ? `${normPath(cwd)}/${n}` : n;
+};
+/** 探索族命令头（§五½/批 2 语义：cd/ls/cat/dir 的目标进已见集合）。 */
+const EXPLORE_HEAD_RE = /^(ls|dir|cat|cd)\b/i;
+/** 裸 cd 判定（卡 E）：cd 开头且无 &&/;/| 后续动作——run_command 每次新 shell，cwd 不持久，纯 no-op。 */
+const isBareCd = (cmd: string): boolean => {
+    const c = cmd.trim();
+    return /^cd(?:\s|$)/.test(c) && !/[;|&]/.test(c);
+};
+/** run_command 探测（单点分类，§12 信号 1/2 + 卡 E 三形态共用）：环境面 / 档案面 token / 探索族目标 /
+ *  裸 cd / 碎步只读解析。全部是静态字符串判定，零 IO。 */
+const classifyRunCommand = (cmd: string, cwd?: string): {
+    envFace: boolean; bareCd: boolean; readonlyParse: boolean; exploreTargets: string[]; archiveTargets: string[];
+} => {
+    const out = { envFace: false, bareCd: false, readonlyParse: false, exploreTargets: [] as string[], archiveTargets: [] as string[] };
+    const c = String(cmd || "").trim();
+    if (!c) return out;
+    out.bareCd = isBareCd(c);
+    out.readonlyParse = isReadonlyParseCommand(c, cwd);
+    if (isEnvFaceCommand(c)) { out.envFace = true; return out; }
+    // 探索族目标：逐段取 cd/ls/cat/dir 头后的非 flag token（引号剥离）
+    for (const seg of c.split(/&&|\|\||;|\|/)) {
+        const s = seg.trim().replace(/^["']|["']$/g, "");
+        if (!EXPLORE_HEAD_RE.test(s)) continue;
+        const rest = s.replace(EXPLORE_HEAD_RE, "").trim();
+        for (const tok of rest.split(/\s+/)) {
+            const t = tok.replace(/^["']+|["']+$/g, "");
+            if (!t || t.startsWith("-")) continue;
+            const n = absish(t, cwd);
+            if (n && !out.exploreTargets.includes(n)) out.exploreTargets.push(n);
+        }
+    }
+    // 档案面 token 扫描（覆盖解释器/非探索命令的路径参数，如 node x.js trace/x.jsonl）
+    for (const tok of c.split(/\s+/)) {
+        const t = tok.replace(/^["']+|["']+$/g, "");
+        if (t.length < 4 || t.startsWith("-")) continue;
+        if (isArchiveFacePath(t) && !out.archiveTargets.includes(t)) out.archiveTargets.push(t);
+    }
+    return out;
+};
+
 // —— 文案（集中于此，调措辞不动控制流）——
 const PHANTOM_TEXT = "你的上一条回复没有任何内容、也没有调用任何工具，但任务尚未完成。请继续推进（调用工具或给出实质回答）；若确实受阻、需要用户决策，用 ask_question 说明具体阻塞点。不要返回空回复。";
 const EARLY_FINAL_TEXT = (round: number): string =>
@@ -201,7 +371,7 @@ const normQuery = (q: unknown): string => String(q ?? "").trim().toLowerCase().r
 const REPEAT_READ_TEXT = (p: string, n: number): string =>
     `你已第 ${n} 次读取「${p}」——该文件内容你早已拥有，无需整文件重读。如需某处细节请回看之前的工具结果（早前读取可能已被归档，可用 recall 工具检索取回原文）；若该文件刚被改动、确需确认，只读改动附近几行即可，不要整文件重读。`;
 const REPEAT_GREP_TEXT = (q: string, n: number): string =>
-    `你已第 ${n} 次检索「${q}」——之前的结果你已拥有。请改用 read_file 读完整目标文件理解上下文，或缩小/调整检索范围，不要重复同一检索。`;
+    `你已第 ${n} 次检索「${q}」——之前的结果你已拥有。请用 recall 取回早前检索结果，或基于已有结果推进；确需新信息才换检索词或范围，不要重复同一检索。`;   // ★ 卡 D（2026-12-22）：原「改用 read_file 读完整目标文件」把模型往读更多文件推，改为引导 recall/基于已有结果
 /** todo 完成度守卫文案：openItems 为清单里未完成项的内容（最多取 3 条做提示）。 */
 const TODO_INCOMPLETE_TEXT = (openItems: string[]): string =>
     `你的任务清单仍有 ${openItems.length} 项未完成${openItems.length ? `（如：${openItems.slice(0, 3).join("；")}）` : ""}。请核对：若这些子目标确已落地，先调 todo_write 把对应项置 completed 再收尾；若确未完成，继续推进，不要拿着未勾完的清单草率总结；若任务已被用户取消或变更，也用 todo_write 更新清单以反映最新计划。`;
@@ -236,10 +406,19 @@ export const createNudgeScheduler = (opts: {
     getBudgetStatus?: () => { spent: number; budget: number } | null;
     /** 卡 C 只读空转熔断开关覆盖（单测用）；缺省读 appConfig.barrenBreaker（env DEEP_SEEK_BARREN_BREAKER）。 */
     barrenBreaker?: boolean;
+    /** ★ 卡 A v2 REPEAT 升级梯四态覆盖（单测用）；缺省读 appConfig.repeatBreaker（env DEEP_SEEK_REPEAT_BREAKER）。 */
+    repeatBreaker?: 'off' | 'dry' | 'strong' | 'on';
+    /** §12 共享 helper 工作目录基准（相对路径归一为绝对进已见集合）：runAgent 传 toolCtx.cwd 同源。缺省不解析。 */
+    cwd?: string;
+    /** ★ 卡 B post-compact 清单快照闭包（同步读 runAgent 局部快照变量，runAgent 在 compact.done 回调异步预取）。
+     *  未注入 = 卡 B 不武装（调度器独立单测零改动）；注入后即使返回 null 也走退化分支（§九-3：退化分支非死代码）。 */
+    getTodos?: () => Array<{ content: string; status: string }> | null;
 } = {}): {
     pickNudge: (round: number) => NudgeMsg | null;
     interceptFinal: (finalText: string, round: number) => NudgeFinalHit | null;
-    noteToolCall: (round: number, toolCalls?: any[]) => void;
+    /** ★ 2026-12-22 治理批：第三参为本轮用户输入（点名豁免判定用，§12.6-1 只取本轮不扫历史；
+     *  runAgent 传 resolveFirstPrompt(message, options)——即 firstPrompt/currentUserText 同源）。 */
+    noteToolCall: (round: number, toolCalls?: any[], currentUserText?: string) => void;
     /** T1 VERIFY_UNPROVEN 武装/解除信号：写工具成功且 path 命中代码扩展名 → 武装（新 arm 周期）；
      *  武装后 run_command 成功且命中验证命令 → 解除（verified）。 */
     noteToolOutcome: (name: string, args: any, ok: boolean) => void;
@@ -247,10 +426,24 @@ export const createNudgeScheduler = (opts: {
     notePlanWriteRejected: (total: number) => void;
     /** P1-7 已知的累计被拒次数（runAgent 据此对照 FORCE_AT 决定强制收尾）。 */
     planWriteRejections: () => number;
-    /** 卡 C 只读空转熔断：ensureFitsWindow 压缩成功后（compact.done）调用，零进展区间内压缩计数 +1。 */
-    noteCompaction: () => void;
+    /** 卡 C 只读空转熔断 + 卡 B post-compact 置位：ensureFitsWindow 压缩成功后（compact.done）调用。
+     *  round = 压缩发生轮号（卡 B 下一轮消费的计时基准；缺省 = 任意下一轮可消费，调度器独立单测兼容）。 */
+    noteCompaction: (round?: number) => void;
     /** 卡 C 只读空转熔断：强提醒发出后 BARREN_FORCE_AFTER 轮仍零进展 → true（runAgent 轮边界强制交还）。 */
     barrenForceDue: (round: number) => boolean;
+    /** ★ 卡 A v2：STRONG 条件（连续零新信息 ≥K1 且 滑窗发现率臂）本轮边界新近成立 → true（episode 内一次性）。
+     *  strong/on 档副作用 = 设 REPEAT_STRONG pending（经 pickNudge 消费口记账 injected:true）；
+     *  dry 档无副作用（runAgent 据返回值发 would_fire 事件）；off 档恒 false。 */
+    repeatStrongDue: (round: number) => boolean;
+    /** ★ 卡 A v2：FORCE 条件（连续零新信息 ≥K2 且 滑窗发现率臂）本轮边界新近成立 → true（episode 内一次性）。
+     *  on 档 runAgent 轮边界强制交还（stopReason='limit'）；dry/strong 档 runAgent 只记 would_fire 事件。 */
+    repeatForceDue: (round: number) => boolean;
+    /** ★ 卡 A v2 生效档位（opts 覆盖 ?? appConfig.repeatBreaker 的单点解析），runAgent 据此选 would_fire/交还。 */
+    repeatBreakerMode: () => 'off' | 'dry' | 'strong' | 'on';
+    /** ★ 卡 A v2 当前连续零新信息轮数（REPEAT_FORCE final 文案取「连续 N 轮」用）。 */
+    repeatZeroInfoStreak: () => number;
+    /** ★ 卡 A v2 对照指标：v1 字面撞键累计（仅记录不触发，would_fire 事件随附供影子期回测）。 */
+    repeatV1Collisions: () => number;
 } => {
     const firstPrompt = opts.firstPrompt ?? "";
     const planMode = !!opts.planMode;
@@ -301,6 +494,67 @@ export const createNudgeScheduler = (opts: {
     const barrenActive = barrenEnabled && !planMode && verifyDepth === 0;  // 仅主循环、非计划模式生效
     let barrenCompactions = 0;                       // 自上次进展以来的成功压缩数（noteCompaction 增量）
     let barrenFirmRound = 0;                         // 强提醒发出的轮号（0 = 未发；只发一次）
+    // —— 2026-12-22 复核空转治理批状态（per-run）——
+    // §12 共享判定数据面：已见集合只记「有效新信息」目标（仓库文件/目录/检索 scope）；档案面/环境面目标
+    // 记独立台账仅用于 strike 与诊断（§12.6-3，两集合刻意分开——档案目标永不复位零新信息计数）。
+    const seenTargets = new Set<string>();
+    const archiveLedger = new Set<string>();
+    // 卡 A v2 三指标状态
+    let zeroInfoStreak = 0;                          // 指标 1：连续零新信息工具轮
+    const roundDiscoveries: number[] = [];           // 指标 2 原料：每工具轮有效新目标数（滑窗发现率）
+    let v1Collisions = 0;                            // 指标 3（仅 dry 对照记录，不触发，§二-27）
+    let epStrongReported = false;                    // STRONG 本 episode 已表态（一次性；新信息清零 episode）
+    let epForceReported = false;                     // FORCE 本 episode 已表态
+    let strongPending: NudgeMsg | null = null;       // strong/on 档 STRONG 真注入 pending（dry 档不设）
+    const repeatMode = opts.repeatBreaker ?? appConfig.repeatBreaker;
+    const repeatActive = repeatMode !== 'off' && !planMode && verifyDepth === 0;  // 仅主循环、非计划模式（与 BARREN 一致）
+    // EVIDENCE_SCOPE 两形态（§12.5-④：共用 strike 记录、文案独立、预算各 2，耗尽不回补 §12.6-2）
+    let archiveStrikes = 0;
+    let archiveNudged = 0;                           // 已注入次数（0→首提文案，1→强化文案，2→静默）
+    let evidencePending: NudgeMsg | null = null;
+    let parseStreak = 0;                             // 碎步连续只读解析 run_command 计数（写成功/非解析命令断窗）
+    let fragNudged = 0;
+    let fragPending: NudgeMsg | null = null;
+    // 卡 E 裸 cd（一次性）
+    let bareCdCount = 0;
+    let noopCdSent = false;
+    let noopCdPending: NudgeMsg | null = null;
+    // 卡 C REVIEW_LEAD（首轮一次；PLAN_FIRST 撞车让位不再补）
+    let reviewLeadSent = false;
+    // 卡 B post-compact（未注入 getTodos 闭包 = 不武装；调度器独立单测零改动）
+    const postCompactArmed = typeof opts.getTodos === "function";
+    let postCompactAtRound: number | null = null;    // 压缩发生轮号；pickNudge 在 round > 该值时消费
+    // §12.2 守卫口径：EVIDENCE_SCOPE / NOOP_CD 仅主循环、非计划模式触发（planMode / depth>0 不武装）
+    const nudgeArmed = !planMode && verifyDepth === 0;
+    // EVIDENCE_SCOPE / NOOP_CD 的单点 strike 落账（档案面命中统一走这里：点名豁免=合法新信息，否则 strike）
+    const applyArchiveHit = (target: string, currentUserText: string): 'new' | 'seen' | 'strike' => {
+        if (target && isNamedArchiveObject(currentUserText, target)) {
+            // §12.6-1：点名对象=合法新信息（进已见集合、清零连续计数），永不 strike（已见=旧，也豁免）
+            if (!seenTargets.has(target)) { seenTargets.add(target); return 'new'; }
+            return 'seen';
+        }
+        archiveLedger.add(target || "(env)");
+        return 'strike';
+    };
+    const evidenceArchiveStrike = (): void => {
+        if (!nudgeArmed) return;   // planMode / depth>0 不触发（§12.2 排除项）
+        archiveStrikes++;
+        if (archiveNudged < EVIDENCE_BUDGET && !evidencePending) {
+            evidencePending = { role: 'system', content: `${EVIDENCE_FENCE}\n${archiveNudged === 0 ? EVIDENCE_ARCHIVE_TEXT : EVIDENCE_ARCHIVE_STRONG_TEXT}` };
+            archiveNudged++;
+        }
+    };
+    // 卡 A v2 滑动窗发现率臂（自相对口径 §二-26：本 run 后半程发现率 < 前半程的 50%；样本不足不出判定）
+    const discoveryArmDue = (): boolean => {
+        const n = roundDiscoveries.length;
+        if (n < REPEAT_DISCOVERY_MIN_ROUNDS) return false;
+        const half = Math.floor(n / 2);
+        const first = roundDiscoveries.slice(0, half);
+        const second = roundDiscoveries.slice(half);
+        const r1 = first.reduce((a, b) => a + b, 0) / Math.max(1, first.length);
+        const r2 = second.reduce((a, b) => a + b, 0) / Math.max(1, second.length);
+        return r1 > 0 && r2 < r1 * 0.5;
+    };
 
     return {
         pickNudge(round) {
@@ -311,6 +565,17 @@ export const createNudgeScheduler = (opts: {
             if (barrenActive && barrenFirmRound === 0 && barrenCompactions >= BARREN_COMPACT_AT) {
                 barrenFirmRound = round;
                 return { role: 'system', content: `${BARREN_FENCE}\n${BARREN_TEXT(BARREN_FORCE_AFTER)}` };
+            }
+            // ★ 卡 C（复核空转治理 §四，2026-12-22）：复核/验收类任务首轮引导——先建清单、默认先核 diff、
+            //   超范围先问用户。非锚定匹配（「看下」在句尾，QUERY_LEAD 的 ^ 锚定学不得）；仅首轮一次、仅非计划模式。
+            //   与 PLAN_FIRST 真撞时 PLAN_FIRST 先出（现有顺序），REVIEW 让位本轮跳过不再补（§四）。
+            if (round === 1 && !planMode && !reviewLeadSent && REVIEW_LEAD_RE.test(firstPrompt)) {
+                reviewLeadSent = true;
+                if (!planFirstSent && looksComplex(firstPrompt)) {
+                    planFirstSent = true;   // 撞车：PLAN_FIRST 先出
+                    return { role: 'system', content: `${PLAN_FIRST_FENCE}\n${PLAN_FIRST_TEXT}` };
+                }
+                return { role: 'system', content: `${REVIEW_FENCE}\n${REVIEW_CHECKLIST_TEXT}` };
             }
             // 最高优先级：首轮对疑似非平凡实现任务引导「先规划」（仅一次，仅非计划模式）
             if (!planFirstSent && round === 1 && !planMode && looksComplex(firstPrompt)) {
@@ -333,6 +598,24 @@ export const createNudgeScheduler = (opts: {
                     return { role: 'system', content: `${BUDGET_FENCE}\n${BUDGET_SOFT_TEXT(st.spent, st.budget)}` };
                 }
             }
+            // ★ 卡 B（post-compact 清单快照，§三）：noteCompaction 置位后下一轮消费（round > 捕获轮号——
+            //   给 runAgent 的异步预取留一整轮推理的完成时间）。快照经 opts.getTodos 同步读，无 async 入本函数；
+            //   无清单走退化分支（压缩时刻唯一对症信号，§九-3）。优先级插在 REPEAT pending 之前（§三），
+            //   低于全部正确性兜底（空回复/早收尾/工具消化/清单核对/预算）。
+            if (postCompactArmed && postCompactAtRound !== null && round > postCompactAtRound) {
+                postCompactAtRound = null;
+                const todos = opts.getTodos?.() ?? null;
+                const valid = Array.isArray(todos) ? todos.filter((t) => t && t.content) : [];
+                return { role: 'system', content: `${POSTCOMPACT_FENCE}\n${valid.length > 0 ? POSTCOMPACT_TODOS_TEXT(valid) : POSTCOMPACT_FALLBACK_TEXT}` };
+            }
+            // ★ §十二 EVIDENCE_SCOPE / 卡 E NOOP_CD pending（软取证范围提醒，预算见常量区；排位在效率类
+            //   REPEAT 之前、正确性兜底之后）：档案面首提/强化 → 碎步 → 裸 cd → REPEAT_STRONG → REPEAT。
+            if (evidencePending) { const m = evidencePending; evidencePending = null; return m; }
+            if (fragPending) { const m = fragPending; fragPending = null; return m; }
+            if (noopCdPending) { const m = noopCdPending; noopCdPending = null; return m; }
+            // ★ 卡 A v2 STRONG pending（strong/on 档真注入；dry 档不设 pending、would_fire 事件由 runAgent 发，
+            //   防双计数）。一次性消费；disposition 不带（VERIFY 专有的记账透传字段）。
+            if (strongPending) { const m = strongPending; strongPending = null; return m; }
             // 重复检索 nudge：工具轮 noteToolCall 命中阈值时设入，下一轮推理前消费。优先级低于收尾守护
             //   （空回复/早收尾/工具消化属正确性兜底，先于效率类 nudge），高于周期 NUDGE。
             //   消费时附带上下文用量（P1-2）：重复读大文件正是撑爆窗口的典型路径，此处提醒最对症。
@@ -420,7 +703,7 @@ export const createNudgeScheduler = (opts: {
             }
             return null;
         },
-        noteToolCall(round, toolCalls) {
+        noteToolCall(round, toolCalls, currentUserText) {
             // 有 tool_calls = 实质推进 → 重置空响应预算（只计连续空包）+ 工具消化预算（下次消化又给新鲜预算）
             //   + 记录本轮号供 TOOL_DIGEST 判定「消化期内」
             phantomRetries = 0;
@@ -431,6 +714,21 @@ export const createNudgeScheduler = (opts: {
             //   edit_file/write_file/create_file 标记「刚改过」并重置该路径读计数——改后一次性重读是合法核验，不判重复。
             //   统计始终更新（即便已超预算/有待消费 nudge），保持 editedPaths 边界与计数随轮推进，避免漏判后续重复。
             if (!Array.isArray(toolCalls)) return;
+            // ★ 2026-12-22 治理批（§12 单点判定 + 卡 E + 卡 A v2 轮末汇总）：本 closure 内只做目标登记，
+            //   零新信息判定所需的全部口径集中在 §12 共享 helper（文件头语义块）。
+            const curUserText = String(currentUserText ?? "");
+            const cwdBase = opts.cwd;
+            let roundNewTargets = 0;
+            const probeTarget = (t: string): void => {
+                if (!t) return;
+                if (isArchiveFacePath(t)) {
+                    const v = applyArchiveHit(t, curUserText);
+                    if (v === 'new') roundNewTargets++;          // 点名豁免对象=合法新信息（§12.6-1）
+                    else if (v === 'strike') evidenceArchiveStrike();
+                    return;
+                }
+                if (!seenTargets.has(t)) { seenTargets.add(t); roundNewTargets++; }
+            };
             for (const tc of toolCalls) {
                 const { name, args } = parseToolCall(tc);
                 // ★ TODO_INCOMPLETE 武装：记录本 run 的 todo_write 快照（进程内零 IO），final 时核对完成度。
@@ -441,7 +739,13 @@ export const createNudgeScheduler = (opts: {
                 }
                 if (name === "edit_file" || name === "write_file" || name === "create_file") {
                     const p = normPath(args?.path);
-                    if (p) { editedPaths.add(p); readCounts.set(p, 0); nudgedReads.delete(p); }
+                    if (p) {
+                        editedPaths.add(p); readCounts.set(p, 0); nudgedReads.delete(p);
+                        // §12：写目标进已见集合（后续重读=旧）；连续计数的复位走 noteToolOutcome 成功回执
+                        // （§12.6-2——失败/被拒的编辑不算进展），本处不算「发现新目标」。
+                        const t = absish(p, cwdBase);
+                        if (t && !isArchiveFacePath(t)) seenTargets.add(t);
+                    }
                     continue;
                 }
                 if (name === "read_file") {
@@ -449,12 +753,14 @@ export const createNudgeScheduler = (opts: {
                     if (!p) continue;
                     const n = (readCounts.get(p) ?? 0) + 1;
                     readCounts.set(p, n);
+                    if (n >= READ_REPEAT_THRESHOLD) v1Collisions++;   // 卡 A v2 指标 3（仅对照记录，不触发）
                     if (n >= READ_REPEAT_THRESHOLD && !nudgedReads.has(p)
                         && repeatNudges < REPEAT_NUDGE_MAX && !repeatRetrievalPending) {
                         nudgedReads.add(p);
                         repeatNudges++;
                         repeatRetrievalPending = { role: "system", content: `${REPEAT_FENCE}\n${REPEAT_READ_TEXT(p, n)}` };
                     }
+                    probeTarget(absish(p, cwdBase));
                     continue;
                 }
                 if (name === "search_grep" || name === "glob") {
@@ -467,21 +773,86 @@ export const createNudgeScheduler = (opts: {
                     const key = `${q}\n${scope}`;
                     const n = (grepCounts.get(key) ?? 0) + 1;
                     grepCounts.set(key, n);
+                    if (n >= GREP_REPEAT_THRESHOLD) v1Collisions++;   // 卡 A v2 指标 3（仅对照记录，不触发）
                     if (n >= GREP_REPEAT_THRESHOLD && !nudgedGreps.has(key)
                         && repeatNudges < REPEAT_NUDGE_MAX && !repeatRetrievalPending) {
                         nudgedGreps.add(key);
                         repeatNudges++;
                         repeatRetrievalPending = { role: "system", content: `${REPEAT_FENCE}\n${REPEAT_GREP_TEXT(scope ? `${q}（${scope}）` : q, n)}` };
                     }
+                    // §12：检索 scope 即目标（同 scope 换词=同义换形，正是 v2 要逮的形态，键刻意不带词）
+                    if (scope) probeTarget(absish(scope, cwdBase));
                     continue;
                 }
+                if (name === "run_command") {
+                    // ★ §12 信号 1/2 + 卡 E（run_command 探测单点在 classifyRunCommand）
+                    const cmd = String(args?.command ?? "");
+                    const hit = classifyRunCommand(cmd, cwdBase);
+                    const hasArchiveTarget = hit.exploreTargets.some((t) => isArchiveFacePath(t)) || hit.archiveTargets.length > 0;
+                    if (hit.envFace || hasArchiveTarget) {
+                        // 档案面/环境面命中：单次调用至多 1 个 strike（多目标合并记台账，防一轮多计）
+                        let strikePending = hit.envFace;
+                        for (const t of hit.exploreTargets) {
+                            if (!isArchiveFacePath(t)) continue;
+                            const v = applyArchiveHit(t, curUserText);
+                            if (v === 'new') roundNewTargets++; else if (v === 'strike') strikePending = true;
+                        }
+                        for (const t of hit.archiveTargets) {
+                            const v = applyArchiveHit(t, curUserText);
+                            if (v === 'new') roundNewTargets++; else if (v === 'strike') strikePending = true;
+                        }
+                        if (strikePending) evidenceArchiveStrike();
+                        parseStreak = 0;   // 档案面命中的命令不进碎步窗（两形态独立计数，§12.4-4 防双计）
+                    } else {
+                        for (const t of hit.exploreTargets) {
+                            if (!seenTargets.has(t)) { seenTargets.add(t); roundNewTargets++; }   // 探索族目标进已见集合（§五½）
+                        }
+                        if (hit.readonlyParse && !hit.bareCd) {
+                            parseStreak++;   // 裸 cd 只归卡 E 计数，不进碎步窗（纯 no-op 不是解析脚本）
+                            if (nudgeArmed && parseStreak >= FRAGMENT_PARSE_AT && fragNudged < EVIDENCE_BUDGET && !fragPending) {
+                                parseStreak = 0;
+                                fragNudged++;
+                                fragPending = { role: 'system', content: `${EVIDENCE_FENCE}\n${EVIDENCE_FRAGMENT_TEXT}` };
+                            }
+                        } else if (!hit.readonlyParse) {
+                            parseStreak = 0;   // 非只读解析命令断窗（含 git status——§12.3 测试 5）
+                        }
+                    }
+                    if (hit.bareCd) {
+                        bareCdCount++;
+                        if (nudgeArmed && bareCdCount >= NOOP_CD_AT && !noopCdSent && !noopCdPending) {
+                            noopCdSent = true;
+                            noopCdPending = { role: 'system', content: `${NOOP_CD_FENCE}\n${NOOP_CD_TEXT}` };
+                        }
+                    }
+                    continue;
+                }
+            }
+            // ★ 卡 A v2 轮末汇总：本轮有有效新目标 = 合法进展 → 清零连续计数 + 新 episode（STRONG/FORCE
+            //   可重新表态）；否则连续零新信息 +1，并记滑窗发现率原料（§二 判据 v2）。
+            roundDiscoveries.push(roundNewTargets);
+            if (roundNewTargets > 0) {
+                zeroInfoStreak = 0;
+                epStrongReported = false;
+                epForceReported = false;
+            } else {
+                zeroInfoStreak++;
             }
         },
         noteToolOutcome(name, args, ok) {
             // ★ 卡 C 进展复位（必须早于下方 VERIFY 的 off/!ok 早退——否则 VERIFY 关闭时复位永远走不到，
             //   barren 计数永不清零、熔断重新武装失败）：自家写工具 / 委派类成功回执 = 有实质进展，
             //   压缩计数与强提醒轮号清零（重新武装——下次再空转满两个窗口才再触发）。
-            if (ok && PROGRESS_TOOLS.has(name)) { barrenCompactions = 0; barrenFirmRound = 0; }
+            // ★ §12.6-2 + 卡 A 复位（与上方 barren 复位同点接线）：PROGRESS_TOOLS 成功同步复位卡 A v2
+            //   连续零新信息计数（编辑后重检索合法）+ 开新 episode。★ 刻意不回补 EVIDENCE_SCOPE / NOOP_CD
+            //   提醒预算（archiveNudged/fragNudged/noopCdSent 不动——防「写一次→读一次档案」无限刷提醒）。
+            if (ok && PROGRESS_TOOLS.has(name)) {
+                barrenCompactions = 0; barrenFirmRound = 0;
+                zeroInfoStreak = 0; epStrongReported = false; epForceReported = false;
+            }
+            // ★ §12.2 信号 2 窗口语义（§12.5-2 修订）：文件写入成功断「碎步只读解析」连续窗（期间没有文件
+            //   写入），预算不动（§12.6-2 不回补）。
+            if (ok && (name === "edit_file" || name === "write_file" || name === "create_file" || name === "notebook_edit")) parseStreak = 0;
             // T1 VERIFY_UNPROVEN 信号源（施工单 §2.2②）：只认「成功」——失败的编辑不算改过，失败的命令不算验证。
             //   off 档零判定（连武装都不做，interceptFinal 的 off 分支天然短路，这里省掉无谓的状态翻转）。
             if (verifyMode === 'off' || !ok) return;
@@ -510,13 +881,45 @@ export const createNudgeScheduler = (opts: {
         planWriteRejections() {
             return planRejectCount;
         },
-        noteCompaction() {
+        noteCompaction(round) {
             // 卡 C：零进展区间内成功压缩计数 +1（达 BARREN_COMPACT_AT 时 pickNudge 发强提醒）。
             if (barrenActive) barrenCompactions++;
+            // ★ 卡 B：post-compact 置位——pickNudge 在 round > 捕获轮号时消费（给 runAgent 的异步预取留时间）；
+            //   round 缺省 = -1（任意下一轮可消费，调度器独立单测兼容）。
+            if (postCompactArmed) postCompactAtRound = (typeof round === "number" && round > 0) ? round : -1;
         },
         barrenForceDue(round) {
             // 卡 C：强提醒发出后 BARREN_FORCE_AFTER 轮仍无进展 → 强制交还。
             return barrenFirmRound > 0 && round - barrenFirmRound >= BARREN_FORCE_AFTER;
+        },
+        repeatStrongDue(_round) {
+            // ★ 卡 A v2 STRONG 判定（§二 终版）：AND 门 = 连续零新信息臂 ≥K1 且 滑窗发现率臂（自相对）。
+            //   episode 内一次性（新信息清零 episode 后可重新表态）；strong/on 档设 pending 真注入，
+            //   dry 档仅返回 true 供 runAgent 发 would_fire 事件；off 档 repeatActive 已挡。
+            if (!repeatActive || epStrongReported) return false;
+            if (zeroInfoStreak < REPEAT_STREAK_K1 || !discoveryArmDue()) return false;
+            epStrongReported = true;
+            if (repeatMode === 'strong' || repeatMode === 'on') {
+                strongPending = { role: 'system', content: `${REPEAT_STRONG_FENCE}\n${REPEAT_STRONG_TEXT}` };
+            }
+            return true;
+        },
+        repeatForceDue(_round) {
+            // ★ 卡 A v2 FORCE 判定：连续零新信息 ≥K2（=K1+观察窗，强提醒后只对不合规者生效）且发现率臂。
+            //   on 档 runAgent 轮边界强制交还（stopReason='limit'）；dry/strong 档 runAgent 只记 would_fire。
+            if (!repeatActive || epForceReported) return false;
+            if (zeroInfoStreak < REPEAT_STREAK_K2 || !discoveryArmDue()) return false;
+            epForceReported = true;
+            return true;
+        },
+        repeatBreakerMode() {
+            return repeatMode;
+        },
+        repeatZeroInfoStreak() {
+            return zeroInfoStreak;
+        },
+        repeatV1Collisions() {
+            return v1Collisions;
         },
     };
 };

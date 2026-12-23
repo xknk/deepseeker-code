@@ -20,7 +20,7 @@ import { clearQueuedWake } from "./agentWake.ts";
 import { createUUID } from "@/common/index.ts";
 import { estimateTokens } from "@/session/contextCore.ts";
 import { msgText } from "@/session/contentParts.ts";
-import { getCalibration, updateCalibration } from "@/session/store.ts";
+import { getCalibration, updateCalibration, getTodos } from "@/session/store.ts";
 import { ensureFitsWindow, latestTaskAnchor } from "./truncate.ts";
 import { AgentEvent, RunAgentEvents, RunAgentOptions, WindowCheckInfo } from "./type.ts";
 import { agentT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
@@ -200,13 +200,24 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
     //   同公式（estimateTokens × calibRatio + toolsTokens），nudge 文案里标「估算」；calibRatio 是跨轮 EMA，
     //   闭包捕获绑定、首次调用在主循环内（晚于下方声明），无 TDZ 问题。
     // ★ 预算状态闭包（E2）：仅主 run 且已设预算时武装；spent 为 O(1) 读数。soft 文案投递见 agentNudges。
+    // ★ 卡 B（post-compact 清单快照，复核空转治理 §三）：compact.done 回调里异步预取 todo 快照存局部变量；
+    //   调度器经 getTodos 闭包同步读快照（不把 async 引入 pickNudge）。预取失败/无清单 → null → 退化分支。
+    let postCompactTodos: Array<{ content: string; status: string }> | null = null;
+    const prefetchPostCompactTodos = async (): Promise<void> => {
+        try {
+            const t = await getTodos(sessionId);
+            postCompactTodos = Array.isArray(t) ? t : null;
+        } catch { postCompactTodos = null; }   // 旁路预取不拖垮压缩链路
+    };
     const nudges = createNudgeScheduler({
         firstPrompt,
         planMode: !!options.planMode,
         noEarlyFinal: !!options.noEarlyFinal,
         depth, // ★ T1：VERIFY_UNPROVEN 不武装子 agent（depth>0 直接不判定）
+        cwd, // ★ §12 共享 helper：相对路径归一进已见集合的基准（与 toolCtx.cwd 同源）
         getContextUsage: () => ({ usedTokens: Math.round(estimateTokens(message) * calibRatio + toolsTokens), windowTokens: modelWindow }),
         getBudgetStatus: ledger.getBudgetStatus, // ★ E2 预算 soft 读数（闭包在账本内 O(1) 读数；未武装返回 null，管线自判）
+        getTodos: () => postCompactTodos, // ★ 卡 B：同步读压缩时刻预取的清单快照（异步预取落此局部变量，无 async 入 pickNudge）
     });
     // ★ P3-8 run 级 read_file 读取追踪（path → mtime + 次数）：本 run 内重复读同一文件时结果头标
     //   「第 N 次读取 · 内容未变更/已变更」，让模型自决是否还需重读。每 run 一个 Map、逐轮传同一引用；
@@ -355,7 +366,12 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                         onAuxUsage: reportAuxUsage,
                         // ★ H1：旁路数 compact.done 供 context.usage.compactCount（透传不拦截）
                         // ★ 卡 C：压缩成功同步回报调度器——零进展区间内压缩计数 +1（只读空转熔断判据）。
-                        onUIEvent: (evt) => { if (evt.type === 'compact.done') { runCompactCount++; nudges.noteCompaction(); } options.onUIEvent?.(evt); },
+                        // ★ 卡 B：同回调异步预取 todo 清单快照（下一轮 pickNudge 经闭包同步读；置位轮号供
+                        //   「恰好下一轮消费」计时），void 不 await——旁路预取不拖压缩链路。
+                        onUIEvent: (evt) => {
+                            if (evt.type === 'compact.done') { runCompactCount++; nudges.noteCompaction(round); void prefetchPostCompactTodos(); }
+                            options.onUIEvent?.(evt);
+                        },
                         // ★ M1：判定快照出口（含 noop；抛异常路径不回调——那轮推理本就不发生）
                         onWindowCheck: (check) => { lastWindowCheck = check; },
                     }
@@ -516,7 +532,8 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             }
             // 有 tool_calls = 实质推进 → 通知 nudge 调度器重置空响应预算（只计连续空包）
             //   + 透传 tool_calls 供重复检索检测（read_file 路径 / search_grep·glob 检索词计数，命中阈值 → 下一轮 nudge）
-            nudges.noteToolCall(round, assistantMessage.tool_calls);
+            //   + 本轮用户输入（§12.6-1 点名豁免判定只取本轮：resolveFirstPrompt 即 firstPrompt/currentUserText 同源）
+            nudges.noteToolCall(round, assistantMessage.tool_calls, resolveFirstPrompt(message, options));
             for (const tc of assistantMessage.tool_calls) {
                 const name = tc?.function?.name || "unknown";
                 toolCounts[name] = (toolCounts[name] ?? 0) + 1;
@@ -625,6 +642,35 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 stopReason = 'limit';
                 yield { type: 'final', text: agentT().barrenForceFinal(latestTaskAnchor(message[1]?.content)) };
                 return;
+            }
+            // ★ 卡 A v2 REPEAT 升级梯（复核空转治理 §二，2026-12-22）：dry 档只记 would_fire 事件不动作
+            //   （影子期数据，§11.3-3）；strong 档 STRONG 已设 pending（经 pickNudge 消费口记账 injected:true，
+            //   此处不发事件防双计数）、FORCE 仍只记；on 档 FORCE 轮边界强制交还（stopReason='limit'，
+            //   与 barrenForceDue 同形态，final 文案带任务锚 + 连续零新信息轮数，走 agentT() 双语）。
+            if (nudges.repeatStrongDue(round) && nudges.repeatBreakerMode() === 'dry') {
+                events({
+                    sessionId,
+                    eventType: 'nudge.injected',
+                    metadata: {
+                        depth, round, fence: 'REPEAT_STRONG', injected: false, disposition: 'would_fire',
+                        zeroInfoStreakAtFire: nudges.repeatZeroInfoStreak(), v1CollisionsAtFire: nudges.repeatV1Collisions(),
+                    },
+                });
+            }
+            if (nudges.repeatForceDue(round)) {
+                if (nudges.repeatBreakerMode() === 'on') {
+                    stopReason = 'limit';
+                    yield { type: 'final', text: agentT().repeatForceFinal(nudges.repeatZeroInfoStreak(), latestTaskAnchor(message[1]?.content)) };
+                    return;
+                }
+                events({
+                    sessionId,
+                    eventType: 'nudge.injected',
+                    metadata: {
+                        depth, round, fence: 'REPEAT_FORCE', injected: false, disposition: 'would_fire',
+                        zeroInfoStreakAtFire: nudges.repeatZeroInfoStreak(), v1CollisionsAtFire: nudges.repeatV1Collisions(),
+                    },
+                });
             }
         }
     } catch (toolErr) {
