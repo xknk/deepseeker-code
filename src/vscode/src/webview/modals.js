@@ -120,9 +120,8 @@ function renderApproval() {
   anchor.querySelectorAll(".modal-actions .btn").forEach((b) => {
     b.addEventListener("click", () => sendApproval(b.dataset.d)); // 鼠标拒绝按钮=纯拒绝（不带草稿）
   });
-  // ★ 高度约束走纯 CSS 结构解（#approval-anchor top+bottom 拉伸 + 卡片 max-height:100%，
-  //   见 style.css #18 复核三轮）——JS 视口帽方案（innerHeight 计算）在弹层/文档流两形态与
-  //   高/低视口下行为不一致，已退场，勿加回。
+  // ★ 高度约束纯 CSS：#approval-anchor 与 .modal.approval 同用 calc(100vh - 190px) 帽（见 style.css）。
+  //   勿用 JS 按 innerHeight 设 inline 帽——预留量靠估，换视口/换 composer 高度就失准。
   if (showDenyNote) {
     const noteInput = anchor.querySelector(`#${DENY_NOTE_ID}`);
     noteInput?.addEventListener("input", () => { state.approvalNote = noteInput.value; }); // 草稿实时存 state，重渲染不丢
