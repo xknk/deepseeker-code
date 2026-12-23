@@ -1193,7 +1193,7 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
 
   // —— 4. 加载 core 模块（chdir 已完成；但 config 可能已被顶部静态 import 链提前加载，
   //     模块加载期 cwd 口径不可信——存储分桶键以下方钩子重导为准，勿依赖此处 cwd） ——
-  const [{ initEngine }, { agentTools }, { setAllowedWorkspaceRoots }, { trustDir, readTrustedDirs, untrustDir }, { listCommands }, inspect, { listOutputStyles }, {}, { activeProvider }, { appConfig: coreAppConfig, deriveWorkspaceKey }, { sessionExists: coreSessionExists }] = await Promise.all([
+  const [{ initEngine }, { agentTools }, { setAllowedWorkspaceRoots }, { trustDir, readTrustedDirs, untrustDir }, { listCommands }, inspect, { listOutputStyles }, {}, { activeProvider }, { crossProviderSelectableModels }, { appConfig: coreAppConfig, deriveWorkspaceKey }, { sessionExists: coreSessionExists }] = await Promise.all([
     import("@/bootstrap.ts"),
     import("@/tool/index.ts"),
     import("@/tool/guard.ts"),
@@ -1203,6 +1203,7 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
     import("@/outputStyles/registry.ts"),
     import("@/llm/createModel.ts"),
     import("@/llm/model.ts"),   // ★ activeProvider（智谱接入方案 §1 收口 5，2026-12-21——createModel 无此导出）
+    import("@/llm/providerRoute.ts"),   // ★ #17 跨厂并集候选（2026-12-23：CLI picker 与本快照同源读取，勿两处各写一份）
     import("@/config/index.ts"),
     import("@/session/store.ts"),
   ]);
@@ -1238,7 +1239,11 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   readTrustedDirsFn = readTrustedDirs;
   untrustDirFn = untrustDir;
   sessionExistsFn = coreSessionExists;
-  selectableModels = activeProvider.selectableModels;   // ★ 候选随 provider（智谱接入方案 §1 收口 5，2026-12-21）
+  // ★ #17 跨厂路由（方案 §4 / S8，2026-12-23）：快照升级为跨厂并集 helper（对方 key 在场才并对方
+  //   家族）——双 key 下 VSCode 选择器列得出对方家族 id，与 CLI picker 同源（core 单一实现）。
+  //   注意 activate 期快照语义不变：追加 key 后需 reload 才刷新（与既有快照口径一致）。
+  //   VSCode 设置项 model/auxModel 在 zhipu 下不生效（走 env）——切模型走 /model 或本选择器。
+  selectableModels = crossProviderSelectableModels();
   modelName = activeProvider.fallbackModel;             // ★ 初始「生效模型」= 厂商默认（zhipu 下不再错显 deepseek id）
   // ★ 后台任务指示器：注册表访问器（同批动态 import，引擎未就绪期间胶囊恒隐藏）
   const bgRegistry = await import("@/tool/registry/background.ts");

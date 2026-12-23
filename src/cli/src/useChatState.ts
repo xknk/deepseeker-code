@@ -21,7 +21,7 @@ import { getActiveWorkspaceRoot } from "@/tool/guard.ts";
 import type { TraceBase, Todo } from "@/observability/type.ts";
 import type { ApprovalOutcome, ApprovalMeta, QuestionRequest, QuestionAnswer } from "@/host/type.ts";
 import { MODEL_THINKING_ENABLED, MODEL_REASONING_EFFORT } from "@/llm/createModel.ts";
-import { activeProvider } from "@/llm/model.ts";
+import { crossProviderSelectableModels } from "@/llm/providerRoute.ts";   // ★ #17 跨厂并集候选（双 key 发现路径，2026-12-23）
 import type { ThinkingLevel } from "@/agent/type.ts";
 import { ToolSafetyLevel } from "@/tool/index.ts";
 import { clearSessionPermissionRules } from "@/tool/permissions.ts";
@@ -927,7 +927,10 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
         // ★ 候选随 provider（方案 §1 收口 5，2026-12-21）∪ 当前会话模型（#16-③，2026-12-22）：
         //   /model 直输过的自定义 id 不在内置清单时仍可在选择器里再选回（VSCode 并集修复同口径；
         //   CLI 无 models 自定义清单，无替换语义问题）。
-        const models = [...new Set([modelRef.current, ...activeProvider.selectableModels].filter((m): m is string => !!m))];
+        //   ★ #17 跨厂路由（方案 §4 / S8，2026-12-23）：内置源升级为跨厂并集 helper（对方 key 在场
+        //     才并对方家族）——双 key 下 /switch 列得出对方家族 id，用户不再须背精确 id。与 VSCode
+        //     activate 快照同源（core crossProviderSelectableModels，勿两处各写一份）。
+        const models = [...new Set([modelRef.current, ...crossProviderSelectableModels()].filter((m): m is string => !!m))];
         const picked = await new Promise<string | null>((resolve) => setPendingModel({ models, resolve }));
         if (picked) {
             setModelOverride(picked);
@@ -940,8 +943,9 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
      *  结果文案就地 pushInfo；计划期模型不进状态栏（/model 语义零污染），无需回传展示态。 */
     const openPlanModelPicker = useCallback(async (): Promise<void> => {
         const followLabel = S.planModelFollowOption;
-        // 候选 ∪ 当前计划期模型（#16-③ 同口径）：直输过的自定义 id 不在内置清单时 ●标记/再选回仍可用
-        const models = [followLabel, ...new Set([planModelRef.current, ...activeProvider.selectableModels].filter((m): m is string => !!m))];
+        // 候选 ∪ 当前计划期模型（#16-③ 同口径）：直输过的自定义 id 不在内置清单时 ●标记/再选回仍可用。
+        // ★ #17 跨厂并集 helper 同源（玩法 A 头号场景 = /plan-model glm-5.4，发现路径与 /switch 同口径）
+        const models = [followLabel, ...new Set([planModelRef.current, ...crossProviderSelectableModels()].filter((m): m is string => !!m))];
         const picked = await new Promise<string | null>((resolve) =>
             setPendingModel({ models, resolve, current: planModelRef.current || followLabel, title: S.planModelPickerTitle(planModelRef.current || followLabel), prompt: S.planModelPickerPrompt }));
         if (picked == null) return; // Esc 取消，不动现状

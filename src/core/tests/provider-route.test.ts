@@ -416,7 +416,56 @@ describe("跨厂双模型分流（主 deepseek-* / 子 glm-*）与双懒加载�
     });
 });
 
-// ============ ⑤′ 账与身份（#17 第二笔：S6 混合 run 计价守门 + usageLog provider 字段 + 身份段按路由）============
+describe("跨厂并集候选 helper（#17 第三笔 / S8 发现路径：双 key picker 联动）", () => {
+    it("双 key 齐备：默认厂面 ∪ 对方家族面（key 在场过滤、去重、默认厂在前）", async () => {
+        const { crossProviderSelectableModels: union } = await import("@/llm/providerRoute.ts");
+        assert.deepEqual(union(), [
+            "deepseek-flash", "deepseek-v4-pro",
+            "glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.2", "glm-4.7-flash",
+        ], "deepseek 默认厂 + ZHIPU_API_KEY 在场 → 两家族并列（S8 判据①）");
+        setActiveProvider(zhipuProvider);
+        try {
+            assert.deepEqual(union(), [
+                "glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.2", "glm-4.7-flash",
+                "deepseek-flash", "deepseek-v4-pro",
+            ], "zhipu 默认厂 + DEEP_SEEK_API_KEY 在场 → 反向并列");
+        } finally {
+            resetActiveProvider();
+        }
+    });
+
+    it("缺对方 key：只列默认厂家族（防列出不可用 id；现状行为逐字节）", async () => {
+        const { crossProviderSelectableModels: union } = await import("@/llm/providerRoute.ts");
+        const saved = process.env.ZHIPU_API_KEY;
+        delete process.env.ZHIPU_API_KEY;
+        try {
+            assert.deepEqual(union(), ["deepseek-flash", "deepseek-v4-pro"]);
+        } finally {
+            process.env.ZHIPU_API_KEY = saved;
+        }
+        const savedDs = process.env.DEEP_SEEK_API_KEY;
+        delete process.env.DEEP_SEEK_API_KEY;
+        setActiveProvider(zhipuProvider);
+        try {
+            assert.deepEqual(union(), ["glm-5.4", "glm-5.3", "glm-5.3-flash", "glm-5.2", "glm-4.7-flash"]);
+        } finally {
+            process.env.DEEP_SEEK_API_KEY = savedDs;
+            resetActiveProvider();
+        }
+    });
+
+    it("replay 下不并任何家族（路由禁用红线在发现路径同口径）", async () => {
+        const { crossProviderSelectableModels: union } = await import("@/llm/providerRoute.ts");
+        const replay = createReplayProvider({ turns: [] });
+        setActiveProvider(replay);
+        try {
+            assert.deepEqual(union(), [], "replay selectableModels 空 + 不并对方家族");
+        } finally {
+            resetActiveProvider();
+        }
+    });
+});
+
 
 describe("混合 run 计价分列（方案 §3 守门：glm 主模型 + DS aux）", () => {
     it("costYuan 按 glm-5.4 价、auxCostYuan 按 activeProvider.auxModel(deepseek-flash) 价，receipt 分列正确", () => {

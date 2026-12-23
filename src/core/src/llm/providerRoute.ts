@@ -62,3 +62,19 @@ export const resolveProviderForModel = (modelId?: string): LLMProvider => {
     // 第 5 步：同厂本体——返回 activeProvider（Proxy）而非静态对象，保热切换/测试替换语义
     return matched.id === activeId ? activeProvider : matched;
 };
+
+/**
+ * 跨厂并集候选（#17 方案 §4 / S8 发现路径，2026-12-23）：默认厂 selectableModels ∪ 对方家族
+ * 静态 selectableModels——按【对方 key 在场】过滤（防列出不可用 id；缺对方 key 时行为与
+ * 现状逐字节一致）。CLI /switch picker（useChatState openModelPicker/openPlanModelPicker）
+ * 与 VSCode activate 快照（extension.ts selectableModels）同源读取本 helper——勿两处各写一份。
+ * ★ VSCode 设置项 model/auxModel 在 zhipu 下不生效（走 env，§9 待拍板 3 定案）：双 key 推荐配置
+ *   下切模型走 /model 或 picker，别在设置项里改（文档面须标清，见 CLAUDE.md 运行段）。
+ */
+export const crossProviderSelectableModels = (): string[] => {
+    const out = [...activeProvider.selectableModels];
+    const activeId = activeProvider.id;
+    if (activeId === "deepseek" && process.env.ZHIPU_API_KEY) out.push(...zhipuProvider.selectableModels);
+    else if (activeId === "zhipu" && process.env.DEEP_SEEK_API_KEY) out.push(...deepseekProvider.selectableModels);
+    return [...new Set(out)];
+};

@@ -82,15 +82,21 @@ describe("§1 收口：MODEL_NAME 泄漏点全量换 provider 字段（源码扫
         assert.doesNotMatch(rl, /calcCostYuan\(AUX_MODEL_NAME, /, "AUX_MODEL_NAME 计价已移除（zhipu 下按 deepseek 价记账的旧路径）");
     });
 
-    it("候选源：CLI useChatState / VSCode extension 均改 activeProvider.selectableModels", () => {
+    it("候选源：CLI picker / VSCode 快照同源读取跨厂并集 helper（#17 §4，2026-12-23）", () => {
         const uc = readRepo("../../src/cli/src/useChatState.ts");
-        // #16-③（2026-12-22）：候选改并集口径（当前模型 ∪ provider 内置）——两个 picker 均须仍以
-        // activeProvider.selectableModels 为内置源（防回退硬编码 SELECTABLE_MODELS 常量）。
-        assert.match(uc, /\[modelRef\.current, \.\.\.activeProvider\.selectableModels\]/, "/model picker 并集候选");
-        assert.match(uc, /\[followLabel, \.\.\.new Set\(\[planModelRef\.current, \.\.\.activeProvider\.selectableModels\]/, "/plan-model picker 并集候选");
-        assert.match(uc, /\.\.\.activeProvider\.selectableModels\]/);
+        // #16-③（2026-12-22）并集口径升级（#17 跨厂路由 §4 / S8）：内置源 = core
+        // crossProviderSelectableModels（默认厂 ∪ 对方家族按 key 在场过滤）——双 key 下
+        // /switch 与 /plan-model 列得出对方家族 id；两 picker 与 VSCode 快照同源，勿两处各写一份。
+        assert.match(uc, /\[modelRef\.current, \.\.\.crossProviderSelectableModels\(\)\]/, "/model picker 跨厂并集候选");
+        assert.match(uc, /\[followLabel, \.\.\.new Set\(\[planModelRef\.current, \.\.\.crossProviderSelectableModels\(\)\]/, "/plan-model picker 跨厂并集候选");
+        assert.match(uc, /crossProviderSelectableModels\(\)\]/);
+        const pr = readRepo("src/llm/providerRoute.ts");
+        assert.match(pr, /export const crossProviderSelectableModels/);
+        assert.match(pr, /process\.env\.ZHIPU_API_KEY/, "对方 key 在场过滤（deepseek 默认厂面）");
+        assert.match(pr, /process\.env\.DEEP_SEEK_API_KEY/, "对方 key 在场过滤（zhipu 默认厂面）");
         const ex = readRepo("../../src/vscode/src/extension.ts");
-        assert.match(ex, /selectableModels = activeProvider\.selectableModels;/);
+        assert.match(ex, /selectableModels = crossProviderSelectableModels\(\);/, "VSCode activate 快照同源");
+        assert.doesNotMatch(ex, /selectableModels = activeProvider\.selectableModels;/, "快照不得残留单厂直读");
         assert.match(ex, /modelName = activeProvider\.fallbackModel;/);
         const app = readRepo("../../src/cli/src/App.tsx");
         assert.match(app, /useState\(activeProvider\.fallbackModel\)/);
