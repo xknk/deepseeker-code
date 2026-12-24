@@ -1,3 +1,13 @@
+## 1.0.92
+
+**跨厂路由 + providers 配置组（#17，12-22 三轮评审立项、12-23 施工、12-24 真机验收 S1–S8 全过）**：
+
+- **按模型 id 跨厂路由，双 key 并行**：`glm-*` 打智谱、`deepseek-*` 打 DS、unknown 回落默认厂；`DEEP_SEEK_PROVIDER` 语义从独占变**默认厂**（aux/摘要/无 model 走它）。`/model glm-5.4`、`/plan-model`、spawn_agent `model:` 直输即用；`/switch` 候选**跨厂并集**（对方 key 在场才列该家族）；replay 下路由禁用（红线）。
+- **resolver 六步**：非内置厂短路（保 31 个 setActiveProvider 注入测试面）> 静态清单显式命中 > 前缀兜底（新模型 glm-5.5 即插即用）> 默认厂回落（零回归锚）> 同厂返 Proxy 本体。streamInference 七点接线：streamChat / 四个错误分类器 / buildAssistantMessage 全跟路由——智谱数字码错误体（套餐 key 打标准端点 429/1113）**快速失败不重试风暴**（真机实测 680ms）。
+- **providers 配置组（一厂一条目 `{apiKey, apiUrl, model, auxModel}`，格式一次定稳）**：VSCode `deepseekerCode.providers` / `.provider` 设置（组 > 旧扁平四项 > env，旧扁平兼容保留）+ **CLI/VSCode 共用 `~/.deepseeker-code/config.json` 单源回退**（VSCode 设置 > config.json > env）——只维护一份配置双宿主生效，#18 加厂只添条目不改格式，未知厂静默忽略。
+- **账与身份**：usageLog 增 `provider` 字段（按 run 的 effectiveModel 同源解析）；主循环身份段按路由厂（跑 GLM 不再自称 DeepSeek）；`/debug` 增可达厂商行；补 `deepseek-v4.1-flash-1214` 价格别名行（官网明示 flash 现由此 id 服务按 Flash 价——修蚂蚁网关自定义 id 费用账恒空）。
+- 验收：provider-route / provider-env 守门测试 + 全量三段绿（core 1566 / cli 125 / vscode 13）+ typecheck 四工程 + 真机 S1–S8 全过（GLM 计划轮历史进 DS 实施轮上下文、DS 缓存命中 2048→13312 跨厂穿插不回退、贴图双厂识色、混合 run 计价分列 glm 价主链 + flash 价 aux）。
+
 ## 1.0.91
 
 **拒绝附指令 + 场景化审批选项组（#18 审批第二批，2026-12-22 当日立项评审施工验收闭环）**：
