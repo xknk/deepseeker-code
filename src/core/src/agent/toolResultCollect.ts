@@ -27,6 +27,7 @@ export const collectToolResult = async (
     ret: Promise<string | ToolExecuteResult> | AsyncGenerator<string>,
     onChunk?: (s: string) => void,
     signal?: AbortSignal,
+    opts?: { noTimeout?: boolean },
 ): Promise<ToolExecuteResult> => {
     if (isAsyncGenerator(ret)) {
         let full = '';
@@ -66,8 +67,8 @@ export const collectToolResult = async (
         }
         return { content: full, status: 'success' };
     }
-    // ★ 非流式（Promise<string | ToolExecuteResult>）安全网超时（上线前 P0-1 修复）：
-    //   流式分支有 idle 超时（见上）、后台工具有 30min 兜底（MAX_BACKGROUND_TOOL_MS），唯独本路径曾直接
+    // ★ 非流式（Promise<string | ToolExecuteResult>）安全网超时（上线前 P0-1 修复）：流式分支有 idle
+    //   超时（见上）、后台工具有 30min 兜底（MAX_BACKGROUND_TOOL_MS），唯独本路径曾直接
     //   `await ret` 无任何熔断——若某工具（典型：网络型 MCP）hang 且不响应 abortSignal，会永久阻塞 agent
     //   主循环（await 不返回，连用户中止都难救）。此处复用 DEEP_SEEK_STREAM_IDLE_TIMEOUT_MS（与 LLM/工具流式
     //   idle 同 env，统一可调）作安全网：到点未完成 → 返回超时提示（不抛错，模型据此自行决策下一步）；
@@ -75,6 +76,28 @@ export const collectToolResult = async (
     //   取舍：超时返回后底层 promise 仍可能 pending（JS 无强制取消 Promise 之能力），属可接受孤儿，最终 GC。
     //   刻意不消费 CustomTool.timeoutMs（对标 Claude Code：取消由 abortSignal 驱动、长任务走后台 isSync:false），
     //   此处仅作「兜底熔断」，非 per-tool 业务超时。
+    //   ★ awaitsUser 豁免（2026-12-24 真机事故）：声明 awaitsUser 的工具（ask_question——execute 内挂
+    //   模态等用户作答，合法长等）跳过 timer，abort race 保留（中止仍即时）。审批/方案条等用户等待在
+    //   execute 之前的门禁期、不经本收集器天然免疫；本豁免只管「execute 内部等用户」形态。熔断的代价
+    //   曾是：模态继续挂着、用户作答 resolve 了孤儿 promise（答案蒸发），模型按「工具 hang」自作主张。
+    if (opts?.noTimeout) {
+        let onAbort: (() => void) | undefined;
+        try {
+            const v = await Promise.race([
+                Promise.resolve(ret),
+                ...(signal ? [new Promise<never>((_, rej) => {
+                    onAbort = () => rej(new Error('aborted'));
+                    signal.addEventListener('abort', onAbort, { once: true });
+                })] : []),
+            ]);
+            if (typeof v === 'string') return { content: v, status: 'success' };
+            if (v && typeof v === 'object' && typeof (v as ToolExecuteResult).content === 'string'
+                && ((v as ToolExecuteResult).status === 'success' || (v as ToolExecuteResult).status === 'failed')) return v;
+            return { content: JSON.stringify(v), status: 'success' };
+        } finally {
+            if (onAbort && signal) signal.removeEventListener('abort', onAbort); // race 清理纪律：finally 兜底
+        }
+    }
     const timeoutMs = Number(process.env.DEEP_SEEK_STREAM_IDLE_TIMEOUT_MS) || 120_000;
     let timer: NodeJS.Timeout | undefined;
     let onAbort: (() => void) | undefined;

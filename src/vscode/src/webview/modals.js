@@ -200,6 +200,11 @@ function bindQuestionKeydown() {
       else if (e.key === "Escape") { e.preventDefault(); sendQuestion({ selected: [] }); }
       return;
     }
+    // ★ 焦点在其它输入框（典型：底部聊天输入框）时让位（2026-12-24 真机事故：用户在聊天框打字按
+    //   Enter 被本导航劫持成「提交高亮选项/取消」——字没发出去、问题被空答。与计划键盘导航 L427 同纪律：
+    //   textarea/input 按键归输入框自理，q-other-input 例外已在上处理）。
+    const tag = e.target && e.target.tagName;
+    if (tag === "TEXTAREA" || tag === "INPUT") return;
     const n = options.length + 1; // 末行 = Other 自由输入档
     if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       e.preventDefault();

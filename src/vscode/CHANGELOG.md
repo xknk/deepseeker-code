@@ -11,6 +11,7 @@
 - **单源归一顺序加固（12-24 晚事故）**：VSCode activate 改为**先落 config.json（覆盖）再落设置**——旧「设置先行 + onlyIfUnset 回填」会让宿主进程启动期快照里的陈旧 env（注册表项已删但 explorer 未广播刷新 → 废弃官方 key/URL 存活）反压 config.json，蚂蚁 key 恒 401（真机两相探针：旧顺序同款 401 复现 / 新顺序蚂蚁 key 真调用「收到」）；终态优先级维持 VSCode 设置 > config.json > 裸 env，CLI 语义不变。
 - **子代理续跑身份找回（12-24 缺陷转正，真机四阶段评估循环实证）**：`resume_session_id` 不重传 name/model 时自动沿用首派声明——新派生把「显式给过的 name/model」落盘 sidecar（`<sid>.jsonl.spawn.json`），续跑据此找回声明式清单（人设/工具白名单/model）或首派显式模型，显式传参仍可覆盖。修复「首派报错后 resume 续跑静默跑成会话默认模型」——不止 model，manifest 人设与工具白名单此前也在续跑时一并丢失。
 - **跨重启偏好单源（12-24 用户报障：每次开窗都要重设 /plan-model）**：根因=用户窗口是未命名工作区形态，VSCode 每次启动发新的 workspaceStorage 身位（本机实证 37 个哈希目录、全部指向 `Code/Workspaces/<时间戳>/workspace`），workspaceState 里的 `/model`、`/plan-model`、`/lang` 每开一次窗就丢。统一为双宿主单源 `~/.deepseeker-code/prefs.json`（core 叶子 `config/userPrefs.ts` 单一实现，CLI 委托同源）：三保存点双写（workspaceState 本窗内即时 + prefs.json 跨重启）、三恢复点 workspaceState 旧值仅迁移回退；`/model` 同病一并修（此前被 config.json 默认模型兜底掩盖）。
+- **ask_question 恒超时修复（12-24 真机：用户答了/回了消息但 agent「没收到」）**：双 bug 连环——①ask_question 的「等用户作答」在 execute 内部（审批在 execute 前的门禁期，天然免疫），被非流式 120s 安全网当 hang 工具熔断：模型收到「工具执行超时」自作主张按推荐项走，而模态还挂着、用户答案 resolve 了一个孤儿 promise 凭空蒸发。修复=`awaitsUser` 工具声明（#8a 纪律），收集器安全网对声明工具豁免（abort 中止通道保留）。②提问模态键盘导航只让位 q-other-input，焦点在底部聊天框时 Enter 被劫持成「提交高亮选项/取消」——用户打的字从未发出。修复=照计划键盘导航同纪律对 input/textarea 让位（聊天框 Enter 归 inbox 排队，模态只经自身选项/Other 档作答）。
 
 ## 1.0.91
 

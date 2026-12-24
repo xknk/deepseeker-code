@@ -20,6 +20,10 @@ export const askTools: CustomTool[] = [
             name: "ask_question",
             // ★ P1-6 声明化：阻塞等用户作答，不参与并行调度（原 canParallelize 按名排除退役为声明否决）
             parallelizable: false,
+            // ★ awaitsUser（2026-12-24 真机事故）：execute 内挂模态等用户作答，合法长等——非流式 120s
+            //   安全网对本工具豁免（旧形态：用户想久了被熔断，模态还挂着、作答 resolve 了孤儿 promise，
+            //   模型收到「工具 hang 超时」自作主张按推荐项走，用户答案蒸发）
+            awaitsUser: true,
             description: [
                 "向用户提出多选问题并等待作答：技术方案二选一、路径取舍、范围确认等需用户拍板的决策或歧义澄清——勿用于能从代码/上下文自行确定的问题。",
                 "2-4 个选项（label + 可选 description）；multiSelect=true 多选（默认单选）。用户取消返回空选择（改用默认或重新提问）。",
