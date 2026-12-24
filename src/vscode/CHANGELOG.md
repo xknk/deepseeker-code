@@ -8,6 +8,7 @@
 - **models 全权接管（用户拍板「一切以 models 为主」）**：候选接管链 VSCode `models` 设置 > config.json `models` 键 > 自动跨厂并集——非空即全量候选（配什么弹什么，仅补当前生效模型），推翻 #16-③「只追加不隐藏」口径；CLI `/switch` 与 `/plan-model` 同源同语义。
 - **账与身份**：usageLog 增 `provider` 字段（按 run 的 effectiveModel 同源解析）；主循环身份段按路由厂（跑 GLM 不再自称 DeepSeek）；`/debug` 增可达厂商行；补 `deepseek-v4.1-flash-1214` 价格别名行（官网明示 flash 现由此 id 服务按 Flash 价——修蚂蚁网关自定义 id 费用账恒空）。
 - 验收：provider-route / provider-env 守门测试 + 全量三段绿（core 1566 / cli 125 / vscode 13）+ typecheck 四工程 + 真机 S1–S8 全过（GLM 计划轮历史进 DS 实施轮上下文、DS 缓存命中 2048→13312 跨厂穿插不回退、贴图双厂识色、混合 run 计价分列 glm 价主链 + flash 价 aux）。
+- **单源归一顺序加固（12-24 晚事故）**：VSCode activate 改为**先落 config.json（覆盖）再落设置**——旧「设置先行 + onlyIfUnset 回填」会让宿主进程启动期快照里的陈旧 env（注册表项已删但 explorer 未广播刷新 → 废弃官方 key/URL 存活）反压 config.json，蚂蚁 key 恒 401（真机两相探针：旧顺序同款 401 复现 / 新顺序蚂蚁 key 真调用「收到」）；终态优先级维持 VSCode 设置 > config.json > 裸 env，CLI 语义不变。
 
 ## 1.0.91
 

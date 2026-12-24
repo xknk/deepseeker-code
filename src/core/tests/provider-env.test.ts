@@ -125,7 +125,7 @@ describe("models 单源接管（config.json models 键，两宿主同源，2026-
 });
 
 describe("providers 单源回退：applyGlobalProvidersConfig（VSCode 宿主吃 config.json）", () => {
-    it("onlyIfUnset：VSCode 设置已应用（env 已设）不被覆盖，未设字段从 config.json 回填", async () => {
+    it("onlyIfUnset（参数语义，已非 VSCode 现行路径）：env 已设不被覆盖，未设字段从 config.json 回填", async () => {
         const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "t17-cfg-"));
         process.env.DEEPSEEKER_CODE_DATA_DIR = tmp;
         await fs.writeFile(path.join(tmp, "config.json"), JSON.stringify({
@@ -166,12 +166,37 @@ describe("providers 单源回退：applyGlobalProvidersConfig（VSCode 宿主吃
         await fs.rm(tmp, { recursive: true, force: true });
     });
 
-    it("VSCode 接线源码扫描：设置归一后接 onlyIfUnset 回退（单源=config.json）", async () => {
+    it("VSCode 接线源码扫描：config.json 先落（覆盖、压陈旧 env）、设置后压（单源=config.json）", async () => {
         const src = await fs.readFile(path.join(REPO_ROOT, "src", "vscode", "src", "extension.ts"), "utf-8");
-        assert.match(src, /applyGlobalProvidersConfig\(\{ onlyIfUnset: true \}\);/, "activate 期设置后回填 config.json");
-        const idx = src.indexOf("applyProvidersConfig(merged");
-        const fb = src.indexOf("applyGlobalProvidersConfig({ onlyIfUnset: true })");
-        assert.ok(idx > 0 && fb > idx, "回退在设置应用之后（优先级 设置 > config.json）");
+        const cfgIdx = src.indexOf("applyGlobalProvidersConfig();");
+        assert.ok(cfgIdx > 0, "activate 期先落 config.json（无参=覆盖语义）");
+        assert.ok(src.indexOf("applyProvidersConfig(merged") > cfgIdx, "设置应用在 config.json 之后（设置 > config.json）");
+    });
+
+    it("陈旧 env 事故回归（12-24 蚂蚁 key 401）：新归一顺序下 config.json 压掉残留 env 旧值、设置仍压过 config.json", async () => {
+        const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "t17-stale-"));
+        process.env.DEEPSEEKER_CODE_DATA_DIR = tmp;
+        await fs.writeFile(path.join(tmp, "config.json"), JSON.stringify({
+            provider: "deepseek",
+            providers: { deepseek: { apiKey: "sk-ant-real", apiUrl: "https://maas.example/v1" } },
+        }), "utf-8");
+        // 模拟宿主进程启动期快照：已废弃的官方 key/URL 仍在 env（注册表已删、explorer 未广播刷新）
+        process.env.DEEP_SEEK_API_KEY = "sk-old-official-3c4c";
+        process.env.DEEP_SEEK_API_URL = "https://api.deepseek.com";
+        process.env.DEEP_SEEK_PROVIDER = "deepseek";
+        // 旧顺序（事故形态）：onlyIfUnset → 陈旧值原样存活
+        applyGlobalProvidersConfig({ onlyIfUnset: true });
+        assert.equal(process.env.DEEP_SEEK_API_KEY, "sk-old-official-3c4c", "复现：旧 onlyIfUnset 下陈旧 key 存活");
+        // 新顺序（VSCode activate 现行）：config.json 覆盖 → 陈旧值被压掉
+        applyGlobalProvidersConfig();
+        assert.equal(process.env.DEEP_SEEK_API_KEY, "sk-ant-real", "陈旧 key 被 config.json 压掉");
+        assert.equal(process.env.DEEP_SEEK_API_URL, "https://maas.example/v1", "陈旧 URL 被 config.json 压掉");
+        // 设置（组）后落：显式配置的字段压过 config.json，未配字段保留 config.json 值
+        applyProvidersConfig({ deepseek: { apiKey: "sk-from-settings" } });
+        assert.equal(process.env.DEEP_SEEK_API_KEY, "sk-from-settings", "设置 > config.json");
+        assert.equal(process.env.DEEP_SEEK_API_URL, "https://maas.example/v1", "设置未配字段保留 config.json 值");
+        for (const k of ["DEEP_SEEK_API_KEY", "DEEP_SEEK_API_URL", "DEEP_SEEK_PROVIDER", "DEEPSEEKER_CODE_DATA_DIR"]) delete process.env[k];
+        await fs.rm(tmp, { recursive: true, force: true });
     });
 });
 

@@ -93,9 +93,12 @@ export const applyProvidersConfig = (
 /**
  * 读全局 config.json（~/.deepseeker-code/config.json）的 providers/provider 并应用——「配置合并到
  * 一处」的单源回退（2026-12-24 用户拍板：只维护 config.json 一份，两宿主同源）。
- * @param opts.onlyIfUnset true=逐字段仅在 env 未设（undefined/空串）时回填——VSCode 宿主须先应用完
- *        自己的设置（覆盖语义）再调本函数，优先级 VSCode 设置 > config.json > 裸 env。CLI 不经此路
- *        （preload-config.ts 启动期自行消费 config.json，同款 env 逃生通道语义）。
+ * 默认**覆盖语义**：VSCode activate 先调本函数（无参）再应用设置——宿主进程 env 里残留的陈旧值
+ * （如注册表项已删但 explorer 未广播刷新、启动期快照携带的旧 key/URL）在此被 config.json 压掉
+ * （12-24 事故：onlyIfUnset 让旧官方 key 反压蚂蚁 key → 恒 401）；终态优先级 VSCode 设置 >
+ * config.json > 裸 env。CLI 不经此路（preload-config.ts 启动期自行消费 config.json，env 逃生通道）。
+ * @param opts.onlyIfUnset true=逐字段仅在 env 未设时回填——参数保留供测试/兼容，VSCode 现行路径
+ *        已不再用（正是上述事故的根因形态）。
  * 文件缺失/坏 JSON 静默回落（配置是增益不是依赖）；dataDir 口径与 config/index.ts 一致
  * （DEEPSEEKER_CODE_DATA_DIR > ~/.deepseeker-code）。项目级不读（凭证属用户级，仓库携带 key 有外泄面）。
  * ★ 本函数含文件 IO——CLI preload-config 勿调用它（preload 只消费上方纯映射常量，保持求值图干净）。

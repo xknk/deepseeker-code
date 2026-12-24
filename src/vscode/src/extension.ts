@@ -1189,11 +1189,14 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
     deepseek: { ...flat, ...(typeof group.deepseek === "object" && group.deepseek !== null ? group.deepseek : {}) },
   };
   if (typeof group.zhipu === "object" && group.zhipu !== null) merged.zhipu = group.zhipu;
+  // ★ 单源（2026-12-24 用户拍板「合到一个地方」+ 当晚 401 事故加固）：**先落 config.json（覆盖语义），
+  //   再落 VSCode 设置（真值覆盖）**——终态优先级 VSCode 设置（组>扁平）> config.json > 裸 env。
+  //   顺序反不得：旧实现「设置先行 + onlyIfUnset 回填」会让宿主进程启动期快照里的陈旧 env（注册表项
+  //   已删但 explorer 未收广播刷新 → 旧官方 key/URL 在进程 env 里一直活着）反压 config.json——
+  //   12-24 蚂蚁 key 恒 401 的根因（报错 key 尾 3c4c=已废弃官方 key，config.json 的蚂蚁 key 没进场）。
+  //   CLI 不受影响（preload-config 维持 env 逃生通道语义）。
+  applyGlobalProvidersConfig();
   applyProvidersConfig(merged, { defaultProvider: cfg.get<string>("provider") });
-  // ★ 单源回退（2026-12-24 用户拍板「合到一个地方」）：VSCode 设置未覆盖的字段从 ~/.deepseeker-code/
-  //   config.json 回填（providers/provider 键，逐字段 env 未设才填）——只维护 config.json 一份即可，
-  //   CLI 侧 preload-config 同源。优先级：VSCode 设置（组>扁平）> config.json > 裸 env。
-  applyGlobalProvidersConfig({ onlyIfUnset: true });
 
   // ★ 智谱接入（2026-12-21）：DEEP_SEEK_PROVIDER=zhipu 时改认 ZHIPU_API_KEY（组归一后 env 即含组值，
   //   此处只读 env）。此前只查 DEEP_SEEK_API_KEY，只配智谱 key 的机器会被 initError 拦下。
