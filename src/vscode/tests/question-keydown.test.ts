@@ -50,8 +50,10 @@ const dispatch = (e: any): void => {
 let state: any, vscodeApi: any, renderQuestion: any;
 
 test("00 setup：桩 import webview 源码模块（同 specifier 同实例）", async () => {
+    // @ts-ignore 动态 import 无声明 .js（webview 源码模块裸 node 测试法，TS7016 抑制——修 CI 51557548657）
     const st = await import("../src/webview/state.js");
     state = st.state; vscodeApi = st.vscode;
+    // @ts-ignore 同上
     const md = await import("../src/webview/modals.js");
     renderQuestion = md.renderQuestion;
     assert.ok(typeof state.pendingQuestion !== "undefined", "state 单例到手");
