@@ -26,3 +26,7 @@ test-output.txt
 
 # 交互空转影子看门狗日志（本地观察数据不入库；复核 = 直接看 JSONL）
 .deepseeker-code/watchdog-shadow.jsonl
+
+# examples/todo-cli 运行时数据与原子写临时文件（本地产物不入库）
+examples/todo-cli/todo.json
+examples/todo-cli/*.tmp
