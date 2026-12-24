@@ -36,6 +36,16 @@ export interface ProviderConfigEntry {
 
 const ENTRY_FIELDS = ["apiKey", "apiUrl", "model", "auxModel"] as const;
 
+/** config.json 运行时字段 → env（VSCode 单源回退用，2026-12-24 用户拍板「清空 VSCode 设置、一切以 config 为主」）。
+ *  布尔反向字段（thinking/parallelSafeTools 默认开）仅 false 写 "0"——与 CLI preload applyConfigToEnv 同语义。 */
+const RUNTIME_ENV_KEYS: Record<string, string> = {
+    searchProvider: "SEARCH_PROVIDER",
+    reasoningEffort: "DEEP_SEEK_REASONING_EFFORT",
+    streamIdleTimeoutMs: "DEEP_SEEK_STREAM_IDLE_TIMEOUT_MS",
+    workflowConcurrency: "DEEP_SEEK_WORKFLOW_CONCURRENCY",
+    workflowMaxSteps: "DEEP_SEEK_WORKFLOW_MAX_STEPS",
+};
+
 /** 厂 id → env 变量族映射（#18 加厂 = 加一行 + 厂目录；两宿主同源读取，勿在宿主侧复制）。 */
 export const PROVIDER_ENV_MAP: Record<string, Record<(typeof ENTRY_FIELDS)[number], string>> = {
     deepseek: { apiKey: "DEEP_SEEK_API_KEY", apiUrl: "DEEP_SEEK_API_URL", model: "DEEP_SEEK_MODEL", auxModel: "DEEP_SEEK_AUX_MODEL" },
@@ -112,6 +122,14 @@ export const applyGlobalProvidersConfig = (opts?: { onlyIfUnset?: boolean }): st
             if (!envMap) continue;
             for (const k of ENTRY_FIELDS) setEnv(envMap[k], entryField(raw, k));
         }
+        // ★ 运行时字段单源回填（2026-12-24）：字符串/数字直传（core 侧各自容错），布尔反向仅 false 写 "0"
+        for (const [field, envKey] of Object.entries(RUNTIME_ENV_KEYS)) {
+            const v = (parsed as Record<string, unknown>)[field];
+            if (v === undefined || v === null || v === "") continue;
+            setEnv(envKey, String(v));
+        }
+        if (parsed.thinking === false) setEnv("DEEP_SEEK_THINKING", "0");
+        if (parsed.parallelSafeTools === false) setEnv("DEEP_SEEK_PARALLEL_SAFE_TOOLS", "0");
         return applied;
     } catch {
         return [];   // 坏 JSON / 读失败：静默回落（VSCode 设置或裸 env 兜底）

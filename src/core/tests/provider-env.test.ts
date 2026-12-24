@@ -150,6 +150,22 @@ describe("providers 单源回退：applyGlobalProvidersConfig（VSCode 宿主吃
         await fs.rm(tmp, { recursive: true, force: true });
     });
 
+    it("运行时字段单源回填：searchProvider 等从 config.json 补、布尔反向仅 false 写 0", async () => {
+        const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "t17-rt-"));
+        process.env.DEEPSEEKER_CODE_DATA_DIR = tmp;
+        await fs.writeFile(path.join(tmp, "config.json"), JSON.stringify({
+            searchProvider: "bing", workflowConcurrency: 6, thinking: false, parallelSafeTools: true,
+        }), "utf-8");
+        for (const k of ["SEARCH_PROVIDER", "DEEP_SEEK_WORKFLOW_CONCURRENCY", "DEEP_SEEK_THINKING", "DEEP_SEEK_PARALLEL_SAFE_TOOLS"]) delete process.env[k];
+        const applied = applyGlobalProvidersConfig({ onlyIfUnset: true });
+        assert.equal(process.env.SEARCH_PROVIDER, "bing");
+        assert.equal(process.env.DEEP_SEEK_WORKFLOW_CONCURRENCY, "6");
+        assert.equal(process.env.DEEP_SEEK_THINKING, "0", "thinking:false → 0");
+        assert.equal(process.env.DEEP_SEEK_PARALLEL_SAFE_TOOLS, undefined, "true 不干预（默认开）");
+        assert.ok(applied.includes("SEARCH_PROVIDER<=config.json"));
+        await fs.rm(tmp, { recursive: true, force: true });
+    });
+
     it("VSCode 接线源码扫描：设置归一后接 onlyIfUnset 回退（单源=config.json）", async () => {
         const src = await fs.readFile(path.join(REPO_ROOT, "src", "vscode", "src", "extension.ts"), "utf-8");
         assert.match(src, /applyGlobalProvidersConfig\(\{ onlyIfUnset: true \}\);/, "activate 期设置后回填 config.json");
