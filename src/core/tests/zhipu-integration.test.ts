@@ -88,7 +88,8 @@ describe("§1 收口：MODEL_NAME 泄漏点全量换 provider 字段（源码扫
         // crossProviderSelectableModels（默认厂 ∪ 对方家族按 key 在场过滤）——双 key 下
         // /switch 与 /plan-model 列得出对方家族 id；两 picker 与 VSCode 快照同源，勿两处各写一份。
         assert.match(uc, /\[modelRef\.current, \.\.\.crossProviderSelectableModels\(\)\]/, "/model picker 跨厂并集候选");
-        assert.match(uc, /\[followLabel, \.\.\.new Set\(\[planModelRef\.current, \.\.\.crossProviderSelectableModels\(\)\]/, "/plan-model picker 跨厂并集候选");
+        assert.match(uc, /\[followLabel, \.\.\.\(configuredP\.length > 0/, "/plan-model picker models 接管分支（2026-12-24 一切以 models 为主）");
+        assert.match(uc, /planModelRef\.current, \.\.\.crossProviderSelectableModels\(\)/, "/plan-model picker 跨厂并集兜底分支保留");
         assert.match(uc, /crossProviderSelectableModels\(\)\]/);
         const pr = readRepo("src/llm/providerRoute.ts");
         assert.match(pr, /export const crossProviderSelectableModels/);

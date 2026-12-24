@@ -9,7 +9,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyProvidersConfig, applyGlobalProvidersConfig, PROVIDER_ENV_MAP, entryField } from "@/llm/providerEnv.ts";
+import { applyProvidersConfig, applyGlobalProvidersConfig, readGlobalConfigModels, PROVIDER_ENV_MAP, entryField } from "@/llm/providerEnv.ts";
 
 const CORE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(CORE_ROOT, "..", "..");
@@ -17,7 +17,7 @@ const REPO_ROOT = path.resolve(CORE_ROOT, "..", "..");
 /** 测试期 env 快照/恢复（applyProvidersConfig 会写真 env）。 */
 const KEYS = [
     "DEEP_SEEK_PROVIDER", "DEEP_SEEK_API_KEY", "DEEP_SEEK_API_URL", "DEEP_SEEK_MODEL", "DEEP_SEEK_AUX_MODEL",
-    "ZHIPU_API_KEY", "ZHIPU_API_URL", "ZHIPU_MODEL", "ZHIPU_AUX_MODEL",
+    "ZHIPU_API_KEY", "ZHIPU_API_URL", "ZHIPU_MODEL", "ZHIPU_AUX_MODEL", "DEEPSEEKER_CODE_DATA_DIR",
 ];
 const saved: Record<string, string | undefined> = {};
 for (const k of KEYS) saved[k] = process.env[k];
@@ -93,6 +93,34 @@ describe("providers 配置组：两宿主接线源码扫描（防回退）", () 
             assert.ok(nls["config.providers"], `${f} 有 providers 描述`);
             assert.ok(nls["config.provider"], `${f} 有 provider 描述`);
         }
+    });
+});
+
+describe("models 单源接管（config.json models 键，两宿主同源，2026-12-24「一切以 models 为主」）", () => {
+    it("readGlobalConfigModels：清单读回 + 脏条目剔除 + 坏文件静默空", async () => {
+        const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "t17-models-"));
+        process.env.DEEPSEEKER_CODE_DATA_DIR = tmp;
+        await fs.writeFile(path.join(tmp, "config.json"), JSON.stringify({
+            models: ["glm-5.4", " glm-5.3 ", "deepseek-flash", '["pasted-json"]', 42, "glm-5.4"],
+        }), "utf-8");
+        assert.deepEqual(readGlobalConfigModels(), ["glm-5.4", "glm-5.3", "deepseek-flash"], "trim/去重/剔脏/剔非串");
+        await fs.writeFile(path.join(tmp, "config.json"), "{broken", "utf-8");
+        assert.deepEqual(readGlobalConfigModels(), [], "坏 JSON 静默回落空（=自动并集）");
+        await fs.rm(tmp, { recursive: true, force: true });
+    });
+
+    it("VSCode modelCandidates 接管链扫描：设置 models > config.json models > 自动并集", async () => {
+        const src = await fs.readFile(path.join(REPO_ROOT, "src", "vscode", "src", "extension.ts"), "utf-8");
+        assert.match(src, /configured\.length > 0 \? configured : globalModels/, "设置优先于 config.json（同键压制）");
+        assert.match(src, /configured\.length === 0 && globalModels\.length === 0/, "两层都没配才并自动并集");
+        assert.match(src, /readGlobalConfigModelsForPicker = readGlobalConfigModels/, "activate 期挂 core 读取器");
+    });
+
+    it("CLI 两 picker 接管分支（getGlobalModels 非空=全权候选，并集留兜底）", async () => {
+        const uc = await fs.readFile(path.join(REPO_ROOT, "src", "cli", "src", "useChatState.ts"), "utf-8");
+        assert.match(uc, /configuredP?\.length > 0[\s\S]{0,200}getGlobalModels|getGlobalModels[\s\S]{0,400}configuredP?\.length > 0/, "接管分支存在");
+        assert.match(uc, /modelRef\.current, \.\.\.crossProviderSelectableModels\(\)/, "/switch 并集兜底保留");
+        assert.match(uc, /planModelRef\.current, \.\.\.crossProviderSelectableModels\(\)/, "/plan-model 并集兜底保留");
     });
 });
 

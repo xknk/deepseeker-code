@@ -22,6 +22,7 @@ import type { TraceBase, Todo } from "@/observability/type.ts";
 import type { ApprovalOutcome, ApprovalMeta, QuestionRequest, QuestionAnswer } from "@/host/type.ts";
 import { MODEL_THINKING_ENABLED, MODEL_REASONING_EFFORT } from "@/llm/createModel.ts";
 import { crossProviderSelectableModels } from "@/llm/providerRoute.ts";   // ★ #17 跨厂并集候选（双 key 发现路径，2026-12-23）
+import { getGlobalModels } from "./preload-config.ts";   // ★ config.json models 接管（2026-12-24「一切以 models 为主」，非空=全权候选）
 import type { ThinkingLevel } from "@/agent/type.ts";
 import { ToolSafetyLevel } from "@/tool/index.ts";
 import { clearSessionPermissionRules } from "@/tool/permissions.ts";
@@ -930,7 +931,12 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
         //   ★ #17 跨厂路由（方案 §4 / S8，2026-12-23）：内置源升级为跨厂并集 helper（对方 key 在场
         //     才并对方家族）——双 key 下 /switch 列得出对方家族 id，用户不再须背精确 id。与 VSCode
         //     activate 快照同源（core crossProviderSelectableModels，勿两处各写一份）。
-        const models = [...new Set([modelRef.current, ...crossProviderSelectableModels()].filter((m): m is string => !!m))];
+        //   ★ models 接管（2026-12-24 用户拍板「一切以 models 为主」）：config.json models 非空 =
+        //     全权候选（配什么弹什么，仅补当前防「当前」标记丢失）；空 = 自动跨厂并集。
+        const configured = getGlobalModels();
+        const models = configured.length > 0
+            ? [...new Set([modelRef.current, ...configured].filter((m): m is string => !!m))]
+            : [...new Set([modelRef.current, ...crossProviderSelectableModels()].filter((m): m is string => !!m))];
         const picked = await new Promise<string | null>((resolve) => setPendingModel({ models, resolve }));
         if (picked) {
             setModelOverride(picked);
@@ -945,7 +951,11 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
         const followLabel = S.planModelFollowOption;
         // 候选 ∪ 当前计划期模型（#16-③ 同口径）：直输过的自定义 id 不在内置清单时 ●标记/再选回仍可用。
         // ★ #17 跨厂并集 helper 同源（玩法 A 头号场景 = /plan-model glm-5.4，发现路径与 /switch 同口径）
-        const models = [followLabel, ...new Set([planModelRef.current, ...crossProviderSelectableModels()].filter((m): m is string => !!m))];
+        // ★ models 接管（2026-12-24 同 /switch 口径）：config.json models 非空 = 全权候选。
+        const configuredP = getGlobalModels();
+        const models = [followLabel, ...(configuredP.length > 0
+            ? [...new Set([planModelRef.current, ...configuredP].filter((m): m is string => !!m))]
+            : [...new Set([planModelRef.current, ...crossProviderSelectableModels()].filter((m): m is string => !!m))])];
         const picked = await new Promise<string | null>((resolve) =>
             setPendingModel({ models, resolve, current: planModelRef.current || followLabel, title: S.planModelPickerTitle(planModelRef.current || followLabel), prompt: S.planModelPickerPrompt }));
         if (picked == null) return; // Esc 取消，不动现状

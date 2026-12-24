@@ -12,7 +12,7 @@
   "cmd.viewBatchQueue": "DeepSeeker-Code: View batch queue",
   "config.apiKey": "DeepSeek API key. **Recommended: leave empty** and set the `DEEP_SEEK_API_KEY` environment variable instead (the key never lands in settings.json and never travels with machine sync). When empty, the variable is read as a fallback. This setting's scope is `machine`, so Settings Sync never uploads it.",
   "config.model": "Default model (e.g. deepseek-flash / deepseek-v4-pro). Empty falls back to the DEEP_SEEK_MODEL env var, then deepseek-flash.",
-  "config.models": "Candidate list for the model picker: when non-empty it replaces the built-ins (deepseek-flash / deepseek-v4-pro — the picker shows exactly what you configure); empty uses the built-ins. Takes effect immediately, no restart.",
+  "config.models": "Model picker candidates. Non-empty = takes over the picker completely (exactly what you configure, plus the current model); empty = automatic cross-provider union (both families when both keys are present). Single-source note: also readable from the ~/.deepseeker-code/config.json \"models\" key (shared with the CLI); this setting takes precedence over it.",
   "config.locale": "UI / reply language. Empty asks on first run.",
   "config.apiUrl": "DeepSeek-compatible API endpoint. Empty falls back to the DEEP_SEEK_API_URL env var, then https://api.deepseek.com.",
   "config.auxModel": "Auxiliary model (lightweight tasks such as summarization). Empty falls back to DEEP_SEEK_AUX_MODEL, then deepseek-flash.",

@@ -39,6 +39,9 @@ export interface UserConfig {
     provider?: string;
     /** 厂商凭证组：一厂一条目 {apiKey, apiUrl, model, auxModel}（env 未设时逐字段回填；未知厂静默忽略）。 */
     providers?: Record<string, ProviderConfigEntry>;
+    /** 选择器候选清单（2026-12-24 用户拍板「一切以 models 为主」）：非空=接管 /switch 与 /plan-model
+     *  候选（与 VSCode 同源同防护）；空=自动跨厂并集。经 getGlobalModels() 消费，不走 env。 */
+    models?: string[];
 }
 
 /**
@@ -111,4 +114,16 @@ const loadConfigFile = (): UserConfig => {
     }
 };
 
-applyConfigToEnv(loadConfigFile());
+const userConfig = loadConfigFile();
+applyConfigToEnv(userConfig);
+
+/** config.json `models` 候选（非空=接管选择器；脏条目防护与 VSCode modelCandidates 同口径）。 */
+export const getGlobalModels = (): string[] => {
+    const out: string[] = [];
+    for (const m of userConfig.models ?? []) {
+        if (typeof m !== "string") continue;
+        const t = m.trim();
+        if (t && !/[[\]",]/.test(t) && !out.includes(t)) out.push(t);
+    }
+    return out;
+};

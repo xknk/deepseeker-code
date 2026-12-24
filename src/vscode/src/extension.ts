@@ -45,6 +45,8 @@ let sessionExistsFn: (id: string) => Promise<boolean> = async () => false;
 /** /model 选择器的内置候选清单（activate 动态 import 后赋值 = activeProvider.selectableModels——
  *  候选随 provider，智谱接入方案 §1 收口 5，2026-12-21）。模块级缺省仅覆盖 activate 前窗口。 */
 let selectableModels: string[] = ["deepseek-flash", "deepseek-v4-pro"];
+/** config.json `models` 键读取器（activate 期挂入 core 实现；未挂前空清单=回落自动并集）。 */
+let readGlobalConfigModelsForPicker: () => string[] = () => [];
 /** 全局默认模型名快照（activate 动态 import 后赋值 = activeProvider.fallbackModel；状态快照下发
  *  「生效模型」用。模块级缺省仅覆盖 activate 前窗口——扩展宿主无法提前感知 provider env）。 */
 let modelName = "deepseek-flash";
@@ -359,12 +361,16 @@ const postState = (tab: ChatTab): void => {
 };
 
 /**
- * 模型候选清单（现读设置即生效；#16-③ 2026-12-22 改**并集**口径）：候选 = `models` ∪ `model` 设置值
- * ∪ 调用方传入的当前生效模型 ∪ activeProvider.selectableModels。旧语义「models 非空 = 全量替换内置」
- * 废除——默认模型/当前模型免重复登记即可被选到（自定义清单只追加，不再隐藏内置候选）。
+ * 模型候选清单（现读设置即生效；**models 主导口径**，2026-12-24 用户拍板「一切以 models 为主 +
+ * 两宿主统一 config.json」——推翻 #16-③ 的「只追加不隐藏」并集）：
+ * - 接管链（先到先接管）：VSCode `models` 设置 > **config.json `models` 键**（单源，与 CLI 同源）。
+ *   非空 → **全权接管**：候选 = 该清单 ∪ `model` 设置值 ∪ 当前生效模型——仅补后两者（防「当前模型
+ *   不在清单里」时选择器开天窗/丢「当前」标记），内置清单不再并入——配什么弹什么，多一个都不塞
+ *   （auto 并集对精心筛选清单的用户=覆盖意图，12-24 实证）。
+ * - 两层都空/未配 → 自动并集兜底：当前 ∪ model 设置值 ∪ 跨厂并集 selectableModels
+ *   （#17 双 key 发现路径，懒得配的用户开箱即得两家族）。
  * 脏条目防护沿用：设置 UI 里容易把整个 JSON 数组文本当成一个条目粘进来（含 [ ] " , 等字符），
- * 这类字符串不可能是合法模型 id，直接跳过；`current`（会话/计划期当前值）同样过防护再并入，
- * 选择器「当前」●标记才能匹配到候选（空串不并入）。剔完为空回退内置，防选择器开天窗。
+ * 这类字符串不可能是合法模型 id，直接跳过；`current` 同样过防护再并入。
  */
 function modelCandidates(current?: string): string[] {
   const cfg = vscode.workspace.getConfiguration("deepseekerCode");
@@ -374,10 +380,12 @@ function modelCandidates(current?: string): string[] {
     const t = m.trim();
     if (t && !/[[\]",]/.test(t) && !list.includes(t)) list.push(t);
   };
-  for (const m of cfg.get<unknown[]>("models") ?? []) push(m);
+  const configured = (cfg.get<unknown[]>("models") ?? []).filter((m) => typeof m === "string" && m.trim() && !/[[\]",]/.test(String(m).trim()));
+  const globalModels = readGlobalConfigModelsForPicker();
+  for (const m of (configured.length > 0 ? configured : globalModels)) push(m);
   push(cfg.get<string>("model"));
   push(current);
-  for (const m of selectableModels) push(m);
+  if (configured.length === 0 && globalModels.length === 0) for (const m of selectableModels) push(m);   // 两层都没配才并内置（跨厂并集）
   return list.length ? list : [...selectableModels];
 }
 
@@ -1167,7 +1175,8 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   //   统一经 core 的 applyProvidersConfig 写 env——env 仍是 core 唯一事实源，zhipu 从此也可经设置组配置
   //   （取代旧「zhipu 不读设置、只走 env」口径；旧扁平四项维持 deepseek-only 语义不扩）。
   //   providerEnv.ts 只依赖 node 内建，此处提前 import 不拉 core 链（chdir 前加载安全）。
-  const { applyProvidersConfig, applyGlobalProvidersConfig } = await import("@/llm/providerEnv.ts");
+  const { applyProvidersConfig, applyGlobalProvidersConfig, readGlobalConfigModels } = await import("@/llm/providerEnv.ts");
+  readGlobalConfigModelsForPicker = readGlobalConfigModels;
   const flat = {
     apiKey: cfg.get<string>("apiKey"),
     apiUrl: cfg.get<string>("apiUrl"),

@@ -101,9 +101,8 @@ export const applyGlobalProvidersConfig = (opts?: { onlyIfUnset?: boolean }): st
         applied.push(`${envKey}<=config.json`);
     };
     try {
-        const dataDir = process.env.DEEPSEEKER_CODE_DATA_DIR
-            ? path.resolve(process.env.DEEPSEEKER_CODE_DATA_DIR)
-            : path.join(os.homedir(), ".deepseeker-code");
+        const envDir = process.env.DEEPSEEKER_CODE_DATA_DIR;
+        const dataDir = envDir ? path.resolve(envDir) : path.join(os.homedir(), ".deepseeker-code");
         const file = path.join(dataDir, "config.json");
         if (!fs.existsSync(file)) return [];
         const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
@@ -116,5 +115,33 @@ export const applyGlobalProvidersConfig = (opts?: { onlyIfUnset?: boolean }): st
         return applied;
     } catch {
         return [];   // 坏 JSON / 读失败：静默回落（VSCode 设置或裸 env 兜底）
+    }
+};
+
+/**
+ * 读全局 config.json 的 `models` 候选清单（2026-12-24 用户拍板「一切以 models 为主 + 两宿主统一 config.json」）：
+ * **非空 = 全权接管选择器候选**（配什么弹什么，仅由宿主补当前生效模型防「当前」标记丢失）；空/缺省/文件坏 =
+ * 各宿主回落自动并集。两宿主共用此源：VSCode 经 extension 回退读取，CLI 经 preload-config 读取——
+ * VSCode `deepseekerCode.models` 设置若非空则优先于本值（设置 > config.json > 自动并集）。
+ * 剔脏条目（含 [ ] " , 的粘贴串，与 VSCode modelCandidates 同防护）。
+ */
+export const readGlobalConfigModels = (): string[] => {
+    try {
+
+        const envDir = process.env.DEEPSEEKER_CODE_DATA_DIR;
+        const dataDir = envDir ? path.resolve(envDir) : path.join(os.homedir(), ".deepseeker-code");
+        const file = path.join(dataDir, "config.json");
+        if (!fs.existsSync(file)) return [];
+        const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+        if (!Array.isArray(parsed.models)) return [];
+        const out: string[] = [];
+        for (const m of parsed.models) {
+            if (typeof m !== "string") continue;
+            const t = m.trim();
+            if (t && !/[[\]",]/.test(t) && !out.includes(t)) out.push(t);
+        }
+        return out;
+    } catch {
+        return [];
     }
 };
