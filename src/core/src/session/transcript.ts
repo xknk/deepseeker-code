@@ -77,6 +77,37 @@ export const readTranscriptLines = async (sessionId: string): Promise<Transcript
 export const readMessages = async (sessionId: string): Promise<OpenAI.Chat.ChatCompletionMessageParam[]> =>
     (await readTranscriptLines(sessionId)).filter((l) => !isEventLine(l)) as OpenAI.Chat.ChatCompletionMessageParam[];
 
+// ———— 子代理首派身份 sidecar（2026-12-24 resume 找回） ————
+
+/**
+ * 新派生子代理时「显式给过的 name/model」落盘到转录同目录 `<sid>.jsonl.spawn.json`；续跑不重传时据此
+ * 自动找回——否则 resume 会静默回落「通用模板人设 + 会话默认模型」（真机实证：评估/验收首派 DS 报错后
+ * 续跑全跑 glm-5.3-flash，manifest.model 没进场）。读写双侧容错：落盘失败不阻断派生、坏 JSON/缺失回
+ * undefined（找回是增益不是依赖，续跑回退既有解析链行为不劣化）。
+ */
+export type SpawnIdentity = { name?: string; model?: string };
+
+export const spawnIdentityPath = (sessionId: string): string => `${getTranscriptPath(sessionId)}.spawn.json`;
+
+export const writeSpawnIdentity = async (sessionId: string, identity: SpawnIdentity): Promise<void> => {
+    try {
+        await ensureSessionsDir(sessionId);
+        await fs.writeFile(spawnIdentityPath(sessionId), JSON.stringify(identity), "utf8");
+    } catch {
+        // 落盘失败静默（找回是增益不是依赖）
+    }
+};
+
+export const readSpawnIdentity = async (sessionId: string): Promise<SpawnIdentity | undefined> => {
+    try {
+        const raw = JSON.parse(await fs.readFile(spawnIdentityPath(sessionId), "utf8")) as unknown;
+        return typeof raw === "object" && raw !== null ? (raw as SpawnIdentity) : undefined;
+    } catch {
+        return undefined; // 缺失/坏 JSON：续跑回退既有解析链
+    }
+};
+
+
 type MessageWithId = OpenAI.Chat.ChatCompletionMessageParam & {
     id?: string;
     ts?: string; // 落盘时刻（recall staleness 校验基准；cleanMsg 回传模型前剥离）

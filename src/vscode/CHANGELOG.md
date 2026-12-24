@@ -9,6 +9,7 @@
 - **账与身份**：usageLog 增 `provider` 字段（按 run 的 effectiveModel 同源解析）；主循环身份段按路由厂（跑 GLM 不再自称 DeepSeek）；`/debug` 增可达厂商行；补 `deepseek-v4.1-flash-1214` 价格别名行（官网明示 flash 现由此 id 服务按 Flash 价——修蚂蚁网关自定义 id 费用账恒空）。
 - 验收：provider-route / provider-env 守门测试 + 全量三段绿（core 1566 / cli 125 / vscode 13）+ typecheck 四工程 + 真机 S1–S8 全过（GLM 计划轮历史进 DS 实施轮上下文、DS 缓存命中 2048→13312 跨厂穿插不回退、贴图双厂识色、混合 run 计价分列 glm 价主链 + flash 价 aux）。
 - **单源归一顺序加固（12-24 晚事故）**：VSCode activate 改为**先落 config.json（覆盖）再落设置**——旧「设置先行 + onlyIfUnset 回填」会让宿主进程启动期快照里的陈旧 env（注册表项已删但 explorer 未广播刷新 → 废弃官方 key/URL 存活）反压 config.json，蚂蚁 key 恒 401（真机两相探针：旧顺序同款 401 复现 / 新顺序蚂蚁 key 真调用「收到」）；终态优先级维持 VSCode 设置 > config.json > 裸 env，CLI 语义不变。
+- **子代理续跑身份找回（12-24 缺陷转正，真机四阶段评估循环实证）**：`resume_session_id` 不重传 name/model 时自动沿用首派声明——新派生把「显式给过的 name/model」落盘 sidecar（`<sid>.jsonl.spawn.json`），续跑据此找回声明式清单（人设/工具白名单/model）或首派显式模型，显式传参仍可覆盖。修复「首派报错后 resume 续跑静默跑成会话默认模型」——不止 model，manifest 人设与工具白名单此前也在续跑时一并丢失。
 
 ## 1.0.91
 

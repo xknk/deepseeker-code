@@ -40,7 +40,7 @@ export const createAgentTools = (getGlobalTools: () => CustomTool[]): CustomTool
                     name: { type: "string", description: "声明式子 Agent 名（须与【可用子 Agent 目录】一致）；缺省通用子 agent" },
                     role: { type: "string", description: "角色/专长补充（可选）；声明式 agent 自带 role 时作补充" },
                     model: { type: "string", description: "本子 agent 的模型覆盖（可选，任意模型 id）。优先级：本参数 > 声明式 agent 的 manifest.model > env DEEP_SEEK_SUBAGENT_MODEL > 继承父会话模型；都不指定=继承父模型" },
-                    resume_session_id: { type: "string", description: "续跑既有子 Agent：传此前返回的 agent_id（恢复其磁盘历史与记忆）。注意子 Agent 状态不随主会话 fork 回滚。缺省新建" },
+                    resume_session_id: { type: "string", description: "续跑既有子 Agent：传此前返回的 agent_id（恢复其磁盘历史与记忆）。不重传 name/model 时自动沿用首派声明（声明式清单的人设/工具白名单/model，或首派显式模型）；显式传参可覆盖。注意子 Agent 状态不随主会话 fork 回滚。缺省新建" },
                 },
                 required: ["task"],
             },
