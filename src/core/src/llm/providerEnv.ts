@@ -22,7 +22,11 @@
  *  ★ 本模块刻意只依赖 node 内建（零 core import）——CLI preload-config 可安全引用（不拖 config/index.ts
  *    求值图，见该文件的求值序说明）。
  */
-/** 一个厂的配置条目（四字段均可选）。语义随宿主：真值覆盖（VSCode）/ env 未设才回填（CLI config.json）。 */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+/** 一个厂的配置条目（四字段均可选）。语义随宿主：真值覆盖（VSCode 设置）/ env 未设才回填（CLI/全局 config.json）。 */
 export interface ProviderConfigEntry {
     apiKey?: string;
     apiUrl?: string;
@@ -74,4 +78,43 @@ export const applyProvidersConfig = (
         }
     }
     return applied;
+};
+
+/**
+ * 读全局 config.json（~/.deepseeker-code/config.json）的 providers/provider 并应用——「配置合并到
+ * 一处」的单源回退（2026-12-24 用户拍板：只维护 config.json 一份，两宿主同源）。
+ * @param opts.onlyIfUnset true=逐字段仅在 env 未设（undefined/空串）时回填——VSCode 宿主须先应用完
+ *        自己的设置（覆盖语义）再调本函数，优先级 VSCode 设置 > config.json > 裸 env。CLI 不经此路
+ *        （preload-config.ts 启动期自行消费 config.json，同款 env 逃生通道语义）。
+ * 文件缺失/坏 JSON 静默回落（配置是增益不是依赖）；dataDir 口径与 config/index.ts 一致
+ * （DEEPSEEKER_CODE_DATA_DIR > ~/.deepseeker-code）。项目级不读（凭证属用户级，仓库携带 key 有外泄面）。
+ * ★ 本函数含文件 IO——CLI preload-config 勿调用它（preload 只消费上方纯映射常量，保持求值图干净）。
+ */
+export const applyGlobalProvidersConfig = (opts?: { onlyIfUnset?: boolean }): string[] => {
+    const applied: string[] = [];
+    const onlyIfUnset = opts?.onlyIfUnset === true;
+    const setEnv = (envKey: string, v: string | undefined): void => {
+        if (!v) return;
+        const cur = process.env[envKey];
+        if (onlyIfUnset && cur !== undefined && cur !== "") return;
+        process.env[envKey] = v;
+        applied.push(`${envKey}<=config.json`);
+    };
+    try {
+        const dataDir = process.env.DEEPSEEKER_CODE_DATA_DIR
+            ? path.resolve(process.env.DEEPSEEKER_CODE_DATA_DIR)
+            : path.join(os.homedir(), ".deepseeker-code");
+        const file = path.join(dataDir, "config.json");
+        if (!fs.existsSync(file)) return [];
+        const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+        if (typeof parsed.provider === "string") setEnv("DEEP_SEEK_PROVIDER", parsed.provider.trim() || undefined);
+        for (const [id, raw] of Object.entries((parsed.providers ?? {}) as Record<string, unknown>)) {
+            const envMap = PROVIDER_ENV_MAP[id];
+            if (!envMap) continue;
+            for (const k of ENTRY_FIELDS) setEnv(envMap[k], entryField(raw, k));
+        }
+        return applied;
+    } catch {
+        return [];   // 坏 JSON / 读失败：静默回落（VSCode 设置或裸 env 兜底）
+    }
 };

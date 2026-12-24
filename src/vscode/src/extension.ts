@@ -1167,7 +1167,7 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   //   统一经 core 的 applyProvidersConfig 写 env——env 仍是 core 唯一事实源，zhipu 从此也可经设置组配置
   //   （取代旧「zhipu 不读设置、只走 env」口径；旧扁平四项维持 deepseek-only 语义不扩）。
   //   providerEnv.ts 只依赖 node 内建，此处提前 import 不拉 core 链（chdir 前加载安全）。
-  const { applyProvidersConfig } = await import("@/llm/providerEnv.ts");
+  const { applyProvidersConfig, applyGlobalProvidersConfig } = await import("@/llm/providerEnv.ts");
   const flat = {
     apiKey: cfg.get<string>("apiKey"),
     apiUrl: cfg.get<string>("apiUrl"),
@@ -1181,6 +1181,10 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   };
   if (typeof group.zhipu === "object" && group.zhipu !== null) merged.zhipu = group.zhipu;
   applyProvidersConfig(merged, { defaultProvider: cfg.get<string>("provider") });
+  // ★ 单源回退（2026-12-24 用户拍板「合到一个地方」）：VSCode 设置未覆盖的字段从 ~/.deepseeker-code/
+  //   config.json 回填（providers/provider 键，逐字段 env 未设才填）——只维护 config.json 一份即可，
+  //   CLI 侧 preload-config 同源。优先级：VSCode 设置（组>扁平）> config.json > 裸 env。
+  applyGlobalProvidersConfig({ onlyIfUnset: true });
 
   // ★ 智谱接入（2026-12-21）：DEEP_SEEK_PROVIDER=zhipu 时改认 ZHIPU_API_KEY（组归一后 env 即含组值，
   //   此处只读 env）。此前只查 DEEP_SEEK_API_KEY，只配智谱 key 的机器会被 initError 拦下。

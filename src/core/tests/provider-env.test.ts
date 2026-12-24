@@ -9,7 +9,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyProvidersConfig, PROVIDER_ENV_MAP, entryField } from "@/llm/providerEnv.ts";
+import { applyProvidersConfig, applyGlobalProvidersConfig, PROVIDER_ENV_MAP, entryField } from "@/llm/providerEnv.ts";
 
 const CORE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = path.resolve(CORE_ROOT, "..", "..");
@@ -93,6 +93,41 @@ describe("providers 配置组：两宿主接线源码扫描（防回退）", () 
             assert.ok(nls["config.providers"], `${f} 有 providers 描述`);
             assert.ok(nls["config.provider"], `${f} 有 provider 描述`);
         }
+    });
+});
+
+describe("providers 单源回退：applyGlobalProvidersConfig（VSCode 宿主吃 config.json）", () => {
+    it("onlyIfUnset：VSCode 设置已应用（env 已设）不被覆盖，未设字段从 config.json 回填", async () => {
+        const tmp = await fs.mkdtemp(path.join(os.tmpdir(), "t17-cfg-"));
+        process.env.DEEPSEEKER_CODE_DATA_DIR = tmp;
+        await fs.writeFile(path.join(tmp, "config.json"), JSON.stringify({
+            provider: "deepseek",
+            providers: {
+                deepseek: { apiKey: "sk-ds-cfg", apiUrl: "https://cfg.example" },
+                zhipu: { apiKey: "sk-zp-cfg" },
+            },
+        }), "utf-8");
+        // 模拟 VSCode 设置已应用：zhipu key 已在 env（设置组值）；deepseek 全空
+        process.env.ZHIPU_API_KEY = "sk-zp-settings";
+        delete process.env.DEEP_SEEK_API_KEY; delete process.env.DEEP_SEEK_API_URL; delete process.env.DEEP_SEEK_PROVIDER;
+        const applied = applyGlobalProvidersConfig({ onlyIfUnset: true });
+        assert.equal(process.env.ZHIPU_API_KEY, "sk-zp-settings", "已设不被 config.json 覆盖（设置 > config.json）");
+        assert.equal(process.env.DEEP_SEEK_API_KEY, "sk-ds-cfg", "未设从 config.json 回填");
+        assert.equal(process.env.DEEP_SEEK_API_URL, "https://cfg.example");
+        assert.equal(process.env.DEEP_SEEK_PROVIDER, "deepseek");
+        assert.ok(applied.some((l) => l.startsWith("DEEP_SEEK_API_KEY<=config.json")));
+        // 坏 JSON 容错：不抛、返回空
+        await fs.writeFile(path.join(tmp, "config.json"), "{broken", "utf-8");
+        assert.deepEqual(applyGlobalProvidersConfig({ onlyIfUnset: true }), []);
+        await fs.rm(tmp, { recursive: true, force: true });
+    });
+
+    it("VSCode 接线源码扫描：设置归一后接 onlyIfUnset 回退（单源=config.json）", async () => {
+        const src = await fs.readFile(path.join(REPO_ROOT, "src", "vscode", "src", "extension.ts"), "utf-8");
+        assert.match(src, /applyGlobalProvidersConfig\(\{ onlyIfUnset: true \}\);/, "activate 期设置后回填 config.json");
+        const idx = src.indexOf("applyProvidersConfig(merged");
+        const fb = src.indexOf("applyGlobalProvidersConfig({ onlyIfUnset: true })");
+        assert.ok(idx > 0 && fb > idx, "回退在设置应用之后（优先级 设置 > config.json）");
     });
 });
 
