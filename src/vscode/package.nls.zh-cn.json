@@ -16,6 +16,8 @@
   "config.locale": "界面/回复语言。留空表示首次询问。",
   "config.apiUrl": "DeepSeek 兼容 API 接入点。留空回退环境变量 DEEP_SEEK_API_URL，再缺省 https://api.deepseek.com。",
   "config.auxModel": "辅助模型（摘要等轻量任务）。留空回退 DEEP_SEEK_AUX_MODEL，再缺省 deepseek-flash。",
+  "config.provider": "默认厂 id（deepseek / zhipu），等价 DEEP_SEEK_PROVIDER 环境变量；留空即 deepseek。辅助/摘要调用跟默认厂走。",
+  "config.providers": "厂商凭证组，一厂一条目：`\"zhipu\": { \"apiKey\": \"…\", \"apiUrl\": \"…\", \"model\": \"…\", \"auxModel\": \"…\" }`。字段均可选；真值字段优先于旧扁平设置（apiKey/apiUrl/model/auxModel，仅 deepseek）与环境变量，空字段不动 env。未知厂 id 在代码支持前静默忽略。示例（GLM 套餐 key）：providers.zhipu.apiUrl 填 https://open.bigmodel.cn/api/coding/paas/v4",
   "config.reasoningEffort": "推理力度。留空回退 DEEP_SEEK_REASONING_EFFORT，再缺省 high。（low/medium 已废弃）",
   "config.thinking": "深度思考开关。默认开；选 off 关闭（等价 DEEP_SEEK_THINKING=0）。",
   "config.parallelSafeTools": "同轮 SAFE 只读工具并发执行（写工具/审批/终结类/后台工具仍串行）。默认开；关掉回退完全串行。",

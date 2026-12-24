@@ -9,6 +9,8 @@
  *    而它们经 prefs.ts / @/trust 被 main.tsx 静态 import——ESM 按声明序 depth-first post-order 求值，
  *    本文件作为「纯叶子 + 首条 import」必先于它们求值，从而保证 env 在 core 定值前已回填。
  *  ★ 严禁 import core 或 @/common（会拖入 config/index.ts 求值图，反而把回填时机推后）。仅用 node 内置。
+ *    唯一例外：@/llm/providerEnv.ts（providers 组映射表，2026-12-24）——它刻意零 core import（仅 node
+ *    内建、纯常量+纯函数），引用不拖任何求值图；勿再开第二例外。
  *
  *  容错：文件缺失静默跳过；解析失败打 stderr 警告（不污染 Ink 的 stdout 行追踪）；绝不抛错阻断启动。
  *  映射逻辑抽成纯函数 applyConfigToEnv 便于单测；本文件仅负责「读文件 + 调用它」的副作用编排。
@@ -16,6 +18,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
+// ★ providers 动态组（2026-12-24「一次改好」）：env 映射表同源 core——providerEnv.ts 刻意零 core import
+//   （仅 node 内建），引用它不拖 config/index.ts 求值图，本文件「最早求值」的地位不破。
+import { PROVIDER_ENV_MAP, entryField, type ProviderConfigEntry } from "@/llm/providerEnv.ts";
 
 /** config.json 的可选字段（连接 / 模型 / 运行时）。boolean 反向字段（thinking / parallelSafeTools）默认开。 */
 export interface UserConfig {
@@ -30,6 +35,10 @@ export interface UserConfig {
     streamIdleTimeoutMs?: number;
     workflowConcurrency?: number;
     workflowMaxSteps?: number;
+    /** 默认厂 id（deepseek / zhipu），等价 DEEP_SEEK_PROVIDER（env 未设时回填）。 */
+    provider?: string;
+    /** 厂商凭证组：一厂一条目 {apiKey, apiUrl, model, auxModel}（env 未设时逐字段回填；未知厂静默忽略）。 */
+    providers?: Record<string, ProviderConfigEntry>;
 }
 
 /**
@@ -61,6 +70,17 @@ export const applyConfigToEnv = (cfg: UserConfig, env: NodeJS.ProcessEnv = proce
     // 布尔反向（默认开）：仅 false 写 "0"；true/缺省不干预（让 core 默认值生效，避免 "1" 盖掉其它意图）
     if (cfg.thinking === false) setEnv("DEEP_SEEK_THINKING", "0");
     if (cfg.parallelSafeTools === false) setEnv("DEEP_SEEK_PARALLEL_SAFE_TOOLS", "0");
+    // ★ providers 动态组（2026-12-24）：一厂一条目，env 未设才回填（与上方扁平字段同语义——env 是逃生
+    //   通道）。VSCode 侧（设置组>env 覆盖语义）在 extension activate 归一，映射表同源 PROVIDER_ENV_MAP。
+    setEnv("DEEP_SEEK_PROVIDER", cfg.provider);
+    for (const [id, entry] of Object.entries(cfg.providers ?? {})) {
+        const envMap = PROVIDER_ENV_MAP[id];
+        if (!envMap) continue;   // 未知厂静默忽略（前瞻兼容：代码支持前不报错）
+        for (const k of ["apiKey", "apiUrl", "model", "auxModel"] as const) {
+            const v = entryField(entry, k);
+            if (v) setEnv(envMap[k], v);
+        }
+    }
     return env;
 };
 

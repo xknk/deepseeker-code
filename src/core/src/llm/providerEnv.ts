@@ -1,0 +1,77 @@
+/**
+ * @file llm/providerEnv.ts
+ * @description providers 动态配置组（用户 2026-12-24 拍板「一次改好」；#18 多厂接入的配置面前置）。
+ *
+ *  形态：一个厂一条目，键=厂 id，值四字段均可选——后续加厂（MiniMax/Qwen/Gemini…）只往组里添条目，
+ *  **格式不再变**：
+ *    "providers": { "zhipu": { "apiKey": "…", "apiUrl": "…", "model": "…", "auxModel": "…" } }
+ *    "provider": "zhipu"        ← 默认厂（可选，等价 DEEP_SEEK_PROVIDER）
+ *
+ *  ★ 设计立场（#18 岔路的配置半边，2026-12-24 定案）：本组只承载「凭证/端点/模型名单」这类可声明面；
+ *    错误分类器、思考语义、wire 怪癖仍在各厂目录代码里（配置化=猜谜，重试风暴风险）。
+ *    env 仍是 core 的唯一事实源——本模块只提供「配置→env」的映射与归一，provider 实现零改动。
+ *
+ *  两个宿主接线点（都在「core 模块求值前」——llm 模块加载期读 env 拍定值），优先级各守各的既有惯例：
+ *    - VSCode activate step2：deepseekerCode.providers / .provider 设置组 → applyProvidersConfig
+ *      （真值覆盖=「设置项 > env」宿主惯例；组 > 旧扁平四项（deepseek，兼容保留）> env）
+ *    - CLI preload-config.ts：~/.deepseeker-code/config.json 的 providers / provider 键 →
+ *      env 未设才回填（「env 逃生通道」宿主惯例，与本文件其余字段一致）
+ *  serve/index.ts 顶层静态 import core、无预导入期——继续走裸 env（文档口径，勿在此扩）。
+ *
+ *  未知厂 id 静默忽略（前瞻兼容：配置先写了 minimax、代码后到——#18 落地即生效，不报错）。
+ *  ★ 本模块刻意只依赖 node 内建（零 core import）——CLI preload-config 可安全引用（不拖 config/index.ts
+ *    求值图，见该文件的求值序说明）。
+ */
+/** 一个厂的配置条目（四字段均可选）。语义随宿主：真值覆盖（VSCode）/ env 未设才回填（CLI config.json）。 */
+export interface ProviderConfigEntry {
+    apiKey?: string;
+    apiUrl?: string;
+    model?: string;
+    auxModel?: string;
+}
+
+const ENTRY_FIELDS = ["apiKey", "apiUrl", "model", "auxModel"] as const;
+
+/** 厂 id → env 变量族映射（#18 加厂 = 加一行 + 厂目录；两宿主同源读取，勿在宿主侧复制）。 */
+export const PROVIDER_ENV_MAP: Record<string, Record<(typeof ENTRY_FIELDS)[number], string>> = {
+    deepseek: { apiKey: "DEEP_SEEK_API_KEY", apiUrl: "DEEP_SEEK_API_URL", model: "DEEP_SEEK_MODEL", auxModel: "DEEP_SEEK_AUX_MODEL" },
+    zhipu: { apiKey: "ZHIPU_API_KEY", apiUrl: "ZHIPU_API_URL", model: "ZHIPU_MODEL", auxModel: "ZHIPU_AUX_MODEL" },
+};
+
+/** 条目字段收窄为真值字符串（空串/缺省/非字符串 → undefined）。 */
+export const entryField = (entry: unknown, k: (typeof ENTRY_FIELDS)[number]): string | undefined => {
+    if (typeof entry !== "object" || entry === null) return undefined;
+    const v = (entry as Record<string, unknown>)[k];
+    if (typeof v !== "string") return undefined;
+    const s = v.trim();
+    return s || undefined;
+};
+
+/**
+ * 应用 providers 配置组 → env（VSCode 宿主语义：逐字段**真值覆盖**——「设置项 > env」惯例）。
+ * 返回写入日志行（调用方可选打印/忽略）。未知厂 id / 非对象条目静默跳过（前瞻兼容）。
+ * CLI 侧勿用本函数（它是覆盖语义）——preload-config.ts 按「env 未设才回填」自行消费 PROVIDER_ENV_MAP。
+ */
+export const applyProvidersConfig = (
+    group: Record<string, unknown> | undefined | null,
+    opts?: { defaultProvider?: string },
+): string[] => {
+    const applied: string[] = [];
+    const dp = opts?.defaultProvider?.trim();
+    if (dp) {
+        process.env.DEEP_SEEK_PROVIDER = dp;
+        applied.push(`DEEP_SEEK_PROVIDER<=provider:${dp}`);
+    }
+    for (const [id, raw] of Object.entries(group ?? {})) {
+        const envMap = PROVIDER_ENV_MAP[id];
+        if (!envMap) continue;
+        for (const k of ENTRY_FIELDS) {
+            const v = entryField(raw, k);
+            if (v) {
+                process.env[envMap[k]] = v;
+                applied.push(`${envMap[k]}<=providers.${id}.${k}`);
+            }
+        }
+    }
+    return applied;
+};

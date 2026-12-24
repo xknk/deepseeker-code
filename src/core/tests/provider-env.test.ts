@@ -1,0 +1,118 @@
+/**
+ * @file tests/provider-env.test.ts
+ * @description providers 动态配置组守门（2026-12-24「一次改好」）：core 归一语义（VSCode 覆盖式）+
+ *  CLI preload-config 回填语义（env 逃生通道）+ 两宿主接线源码扫描 + 兼容红线（未知厂静默、空串不动 env）。
+ */
+import { describe, it, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { applyProvidersConfig, PROVIDER_ENV_MAP, entryField } from "@/llm/providerEnv.ts";
+
+const CORE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const REPO_ROOT = path.resolve(CORE_ROOT, "..", "..");
+
+/** 测试期 env 快照/恢复（applyProvidersConfig 会写真 env）。 */
+const KEYS = [
+    "DEEP_SEEK_PROVIDER", "DEEP_SEEK_API_KEY", "DEEP_SEEK_API_URL", "DEEP_SEEK_MODEL", "DEEP_SEEK_AUX_MODEL",
+    "ZHIPU_API_KEY", "ZHIPU_API_URL", "ZHIPU_MODEL", "ZHIPU_AUX_MODEL",
+];
+const saved: Record<string, string | undefined> = {};
+for (const k of KEYS) saved[k] = process.env[k];
+after(() => { for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
+
+describe("providers 配置组：core 归一（VSCode 覆盖语义）", () => {
+    it("真值逐字段覆盖 env；空串/缺省不动（兼容红线）", () => {
+        process.env.ZHIPU_API_URL = "https://env-kept.example";
+        const applied = applyProvidersConfig({
+            zhipu: { apiKey: "  sk-test  ", apiUrl: "", model: "   " },   // apiUrl 空串→保留 env；model 全空白→不动
+        });
+        assert.equal(process.env.ZHIPU_API_KEY, "sk-test");                 // trim 后写入
+        assert.equal(process.env.ZHIPU_API_URL, "https://env-kept.example"); // 空串不覆盖（兼容既有 env）
+        assert.equal(process.env.ZHIPU_MODEL, undefined);                   // 未触碰
+        assert.ok(applied.some((l) => l.startsWith("ZHIPU_API_KEY<=")));
+        assert.ok(!applied.some((l) => l.startsWith("ZHIPU_API_URL<=")));
+    });
+
+    it("deepseek 条目映射到 DEEP_SEEK_* 族；defaultProvider 写 DEEP_SEEK_PROVIDER", () => {
+        const applied = applyProvidersConfig(
+            { deepseek: { apiKey: "sk-ds", model: "deepseek-v4.1-flash-1214" } },
+            { defaultProvider: "zhipu" },
+        );
+        assert.equal(process.env.DEEP_SEEK_API_KEY, "sk-ds");
+        assert.equal(process.env.DEEP_SEEK_MODEL, "deepseek-v4.1-flash-1214");
+        assert.equal(process.env.DEEP_SEEK_PROVIDER, "zhipu");
+        assert.ok(applied.includes("DEEP_SEEK_PROVIDER<=provider:zhipu"));
+    });
+
+    it("未知厂 id / 非对象条目静默忽略（前瞻兼容：配置先行、代码后到不报错）", () => {
+        const applied = applyProvidersConfig({ minimax: { apiKey: "sk-x" }, broken: "not-an-object" });
+        assert.equal(applied.length, 0);
+        assert.equal(process.env.MINIMAX_API_KEY, undefined);
+    });
+
+    it("映射表形状：两厂 × 四字段，与 env 命名族对齐（#18 加厂=加一行）", () => {
+        assert.deepEqual(Object.keys(PROVIDER_ENV_MAP).sort(), ["deepseek", "zhipu"]);
+        for (const m of Object.values(PROVIDER_ENV_MAP)) {
+            assert.deepEqual(Object.keys(m).sort(), ["apiKey", "apiUrl", "auxModel", "model"]);
+        }
+        assert.equal(entryField({ apiKey: " v " }, "apiKey"), "v");
+        assert.equal(entryField({ apiKey: "  " }, "apiKey"), undefined);
+        assert.equal(entryField("junk", "apiKey"), undefined);
+    });
+});
+
+describe("providers 配置组：两宿主接线源码扫描（防回退）", () => {
+    it("VSCode extension：设置组 > 旧扁平合并后经 applyProvidersConfig 归一（组字段覆盖扁平）", async () => {
+        const src = await fs.readFile(path.join(REPO_ROOT, "src", "vscode", "src", "extension.ts"), "utf-8");
+        assert.match(src, /applyProvidersConfig\(merged, \{ defaultProvider: cfg\.get<string>\("provider"\) \}\)/);
+        assert.match(src, /deepseek: \{ \.\.\.flat, \.\.\.\(typeof group\.deepseek === "object"/, "组覆盖扁平（兼容：扁平独有字段仍在）");
+        assert.match(src, /await import\("@\/llm\/providerEnv\.ts"\)/, "providerEnv 动态 import（node 内建叶子，chdir 前安全）");
+    });
+
+    it("CLI preload-config：config.json providers/provider 键按 env 未设才回填（逃生通道惯例）", async () => {
+        const src = await fs.readFile(path.join(REPO_ROOT, "src", "cli", "src", "preload-config.ts"), "utf-8");
+        assert.match(src, /from "@\/llm\/providerEnv\.ts"/, "映射表同源 core（勿在宿主复制）");
+        assert.match(src, /setEnv\("DEEP_SEEK_PROVIDER", cfg\.provider\)/);
+        assert.match(src, /PROVIDER_ENV_MAP\[id\]/, "组条目经同源映射表回填");
+        const main = await fs.readFile(path.join(REPO_ROOT, "src", "cli", "src", "main.tsx"), "utf-8");
+        assert.match(main, /import "\.\/preload-config\.ts";\s*\/\/ ★ 必须第一/, "preload 仍是 main 首条 import（求值序红线）");
+    });
+
+    it("VSCode 设置声明：providers/provider 进 contributes.configuration + 双语 nls", async () => {
+        const pkg = JSON.parse(await fs.readFile(path.join(REPO_ROOT, "src", "vscode", "package.json"), "utf-8"));
+        const props = pkg.contributes.configuration.properties;
+        assert.ok(props["deepseekerCode.providers"], "providers 组已声明");
+        assert.equal(props["deepseekerCode.provider"].type, "string");
+        const entry = props["deepseekerCode.providers"].additionalProperties.properties;
+        assert.deepEqual(Object.keys(entry).sort(), ["apiKey", "apiUrl", "auxModel", "model"], "条目四字段（格式一次定稳）");
+        for (const f of ["package.nls.json", "package.nls.zh-cn.json"]) {
+            const nls = JSON.parse(await fs.readFile(path.join(REPO_ROOT, "src", "vscode", f), "utf-8"));
+            assert.ok(nls["config.providers"], `${f} 有 providers 描述`);
+            assert.ok(nls["config.provider"], `${f} 有 provider 描述`);
+        }
+    });
+});
+
+describe("providers 配置组：CLI 回填语义（applyConfigToEnv 纯函数，env 逃生通道）", () => {
+    it("组字段仅在 env 未设时回填；env 已设不覆盖；未知厂忽略", async () => {
+        const { applyConfigToEnv } = await import("../../cli/src/preload-config.ts");
+        const env: NodeJS.ProcessEnv = {
+            ZHIPU_API_URL: "https://env-wins.example",           // env 已设：逃生通道，组不覆盖
+        };
+        applyConfigToEnv({
+            provider: "zhipu",
+            providers: {
+                zhipu: { apiKey: "sk-zp", apiUrl: "https://group.example", model: "glm-5.4" },
+                minimax: { apiKey: "sk-unknown" },
+            },
+        }, env);
+        assert.equal(env.ZHIPU_API_KEY, "sk-zp");                  // 未设 → 回填
+        assert.equal(env.ZHIPU_API_URL, "https://env-wins.example"); // 已设 → env 胜（CLI 惯例）
+        assert.equal(env.ZHIPU_MODEL, "glm-5.4");
+        assert.equal(env.DEEP_SEEK_PROVIDER, "zhipu");
+        assert.equal(env.MINIMAX_API_KEY, undefined);              // 未知厂静默忽略
+    });
+});

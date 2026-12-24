@@ -1159,17 +1159,36 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   void context.workspaceState.update("deepseekerCode.activeProjectRoot", initialRoot);
   cleanImageTmp(); // 激活期清扫：上次会话/崩溃残留在用户临时目录里的过期贴图（>24h）
 
-  // —— 2. API Key 校验 + 注入（★ 必须在 step 4 动态 import core 之前——core 加载期即把 env 拍成定值）——
+  // —— 2. providers 配置组归一 + API Key 校验（★ 必须在 step 4 动态 import core 之前——core 加载期即把 env 拍成定值）——
   const cfg = vscode.workspace.getConfiguration("deepseekerCode");
-  // ★ 智谱接入（2026-12-21）：DEEP_SEEK_PROVIDER=zhipu 时改认 ZHIPU_API_KEY（仅 env——zhipu 下
-  //   VSCode 设置项不生效，方案 §3.6 定案）；此前只查 DEEP_SEEK_API_KEY，只配智谱 key 的机器
-  //   会被 initError 拦下。deepseek 路径原样不变（设置项 > env，真值才写回 env）。
+  // ★ providers 动态组（2026-12-24「一次改好」，#18 配置面前置）：deepseekerCode.providers（键=厂 id，
+  //   值 {apiKey, apiUrl, model, auxModel}）+ deepseekerCode.provider（默认厂）。优先级（逐字段，真值才写）：
+  //   组 > 旧扁平四项（apiKey/apiUrl/model/auxModel，deepseek 语义，兼容保留）> 裸 env。
+  //   统一经 core 的 applyProvidersConfig 写 env——env 仍是 core 唯一事实源，zhipu 从此也可经设置组配置
+  //   （取代旧「zhipu 不读设置、只走 env」口径；旧扁平四项维持 deepseek-only 语义不扩）。
+  //   providerEnv.ts 只依赖 node 内建，此处提前 import 不拉 core 链（chdir 前加载安全）。
+  const { applyProvidersConfig } = await import("@/llm/providerEnv.ts");
+  const flat = {
+    apiKey: cfg.get<string>("apiKey"),
+    apiUrl: cfg.get<string>("apiUrl"),
+    model: cfg.get<string>("model"),
+    auxModel: cfg.get<string>("auxModel"),
+  };
+  const group = cfg.get<Record<string, unknown>>("providers") ?? {};
+  const merged: Record<string, unknown> = {
+    // 组字段覆盖扁平（同字段组值胜出；扁平独有字段照旧生效——现有配置零迁移）
+    deepseek: { ...flat, ...(typeof group.deepseek === "object" && group.deepseek !== null ? group.deepseek : {}) },
+  };
+  if (typeof group.zhipu === "object" && group.zhipu !== null) merged.zhipu = group.zhipu;
+  applyProvidersConfig(merged, { defaultProvider: cfg.get<string>("provider") });
+
+  // ★ 智谱接入（2026-12-21）：DEEP_SEEK_PROVIDER=zhipu 时改认 ZHIPU_API_KEY（组归一后 env 即含组值，
+  //   此处只读 env）。此前只查 DEEP_SEEK_API_KEY，只配智谱 key 的机器会被 initError 拦下。
   const isZhipuProvider = (process.env.DEEP_SEEK_PROVIDER || "").trim() === "zhipu";
   const apiKey = isZhipuProvider
     ? (process.env.ZHIPU_API_KEY || "").trim()
-    : (cfg.get<string>("apiKey") || process.env.DEEP_SEEK_API_KEY || "").trim();
+    : (process.env.DEEP_SEEK_API_KEY || "").trim();
   initError = apiKey ? null : envT(isZhipuProvider ? "initErrorNoZhipuKey" : "initErrorNoKey");
-  if (!isZhipuProvider && apiKey) process.env.DEEP_SEEK_API_KEY = apiKey; // ★ 修原 bug：仅在真值时写，避免空串覆盖 env
 
   // —— 3. 注入其余配置（VSCode 设置项 → env；优先级：设置项 > 环境变量 > core 默认）——
   /** 仅在配置值为真值时写 env（空串/0=未配置，保留 env 回退）。 */
@@ -1177,9 +1196,6 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
     const s = (v ?? "").trim();
     if (s) process.env[envKey] = s;
   };
-  setEnvIfSet("DEEP_SEEK_API_URL", cfg.get<string>("apiUrl"));
-  setEnvIfSet("DEEP_SEEK_MODEL", cfg.get<string>("model"));
-  setEnvIfSet("DEEP_SEEK_AUX_MODEL", cfg.get<string>("auxModel"));
   setEnvIfSet("SEARCH_PROVIDER", cfg.get<string>("searchProvider")); // web_search 后端（web.ts pickSearchProvider 直读 env）
   setEnvIfSet("DEEP_SEEK_REASONING_EFFORT", cfg.get<string>("reasoningEffort"));
   if (cfg.get<string>("thinking") === "off") process.env.DEEP_SEEK_THINKING = "0"; // 默认开；仅 off 关

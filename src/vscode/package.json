@@ -146,6 +146,25 @@
           "default": "",
           "description": "%config.auxModel%"
         },
+        "deepseekerCode.provider": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "%config.provider%"
+        },
+        "deepseekerCode.providers": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "apiKey": { "type": "string", "default": "" },
+              "apiUrl": { "type": "string", "default": "" },
+              "model": { "type": "string", "default": "" },
+              "auxModel": { "type": "string", "default": "" }
+            }
+          },
+          "markdownDescription": "%config.providers%"
+        },
         "deepseekerCode.reasoningEffort": {
           "type": "string",
           "enum": [
