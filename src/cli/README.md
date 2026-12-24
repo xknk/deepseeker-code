@@ -109,7 +109,17 @@ DeepSeeker-Code 支持三种配置来源，优先级 **环境变量 > config.jso
   "parallelSafeTools": true,          // 默认开；false 回退同轮工具完全串行
   "workflowConcurrency": 4,
   "workflowMaxSteps": 8,
-  "streamIdleTimeoutMs": 120000
+  "streamIdleTimeoutMs": 120000,
+  // ★ providers 组（2026-12-24，一厂一条目，双厂并行/多厂扩展只添条目）
+  "provider": "deepseek",             // 默认厂（aux/摘要/无 model 时走它；等价 DEEP_SEEK_PROVIDER）
+  "providers": {
+    "zhipu": {                        // 配了智谱 key 后 glm-* 模型 id 即可跨厂直用
+      "apiKey": "你的智谱key",
+      "apiUrl": "https://open.bigmodel.cn/api/coding/paas/v4"   // GLM 套餐 key 必须 coding 端点
+    }
+  },
+  // ★ models（选择器候选清单，非空=全权接管 /switch 与 /plan-model——配什么弹什么）
+  "models": ["deepseek-flash", "glm-5.4", "glm-5.3"]
 }
 ```
 
@@ -126,11 +136,14 @@ DeepSeeker-Code 支持三种配置来源，优先级 **环境变量 > config.jso
 | `streamIdleTimeoutMs` | number | `120000` | `DEEP_SEEK_STREAM_IDLE_TIMEOUT_MS` |
 | `workflowConcurrency` | number | `4` | `DEEP_SEEK_WORKFLOW_CONCURRENCY` |
 | `workflowMaxSteps` | number | `8` | `DEEP_SEEK_WORKFLOW_MAX_STEPS` |
+| `provider` | string | `deepseek` | `DEEP_SEEK_PROVIDER` |
+| `providers` | object | `{}` | `ZHIPU_*` / `DEEP_SEEK_*` 按厂映射 |
+| `models` | string[] | `[]`（自动并集） | —（不走 env，两宿主单源） |
 
-> - **VSCode 插件不读 config.json**——在设置界面（`deepseekerCode.*`）配置，字段语义与上表一致。
+> - **VSCode 插件也回填 config.json**（1.0.92+ 单源模式）：activate 时设置项未覆盖的字段（providers/provider/models）自动从 config.json 补——只维护这一份即可双宿主生效；优先级 VSCode 设置 > config.json > 裸 env。
 > - 文件缺失或字段留空都安全（回退环境变量/默认）；JSON 解析失败会打 stderr 警告并忽略整个文件，不阻断启动。
 > - `DEEPSEEKER_CODE_DATA_DIR` 仍只能用环境变量设（它决定 config.json 的位置，鸡生蛋）。
-> - 智谱 provider（`DEEP_SEEK_PROVIDER=zhipu`）不走 config.json：key/模型/基址只能设 `ZHIPU_*` 环境变量。
+> - 智谱（zhipu）凭证经 `providers.zhipu` 条目配置（或 `ZHIPU_*` 环境变量）；未知厂 id 静默忽略，代码支持前不报错。
 > - config.json 明文存放 `apiKey`（与环境变量同等明文），建议加文件权限（`chmod 600`）。
 
 ### 环境变量
