@@ -62,3 +62,34 @@ describe("声明与接线（源码扫描）", () => {
         assert.ok(m, "提问键盘导航对其它输入框早退（聊天框 Enter 归 inbox，不再被模态劫持）");
     });
 });
+
+describe("E2E：真 ask_question 过 processToolCall 全链（回答晚于熔断阈值仍送达）", () => {
+    it("用户 200ms 后作答（> 60ms 安全网阈值）→ 模型收到「已选择 B」而非「工具执行超时」", async () => {
+        const { scheduleToolCalls } = await import("@/agent/toolScheduling.ts");
+        const { processToolCall } = await import("@/agent/toolExecution.ts");
+        const { askTools } = await import("@/tool/registry/ask.ts");
+        const ctx: any = {
+            sessionId: `awaits-e2e-${Date.now()}`, cwd: REPO_ROOT, depth: 0, round: 1, startTime: performance.now(),
+            llmDecisionSource: "llm", signal: undefined,
+            rawTools: askTools, events: async () => { },
+            permissionMode: undefined, planMode: false,
+            onUIEvent: undefined, requestApproval: undefined, ideAction: undefined,
+            keepRecentUnits: 5, compactRatio: 0.72, modelWindow: 250000, parentSystemPrompt: "",
+            readTracker: undefined, reportCost: undefined, toolCostSink: undefined, onAuxUsage: undefined,
+            budgetCheck: undefined, batchBudgetChars: undefined,
+            // ★ 模拟用户「想超 2 分钟才答」（压缩后 200ms > 60ms 阈值）：旧形态此处已被熔断、答案蒸发
+            requestQuestion: async () => { await sleep(200); return { selected: ["B"] }; },
+        };
+        const message: any[] = [{ role: "system", content: "s" }, { role: "user", content: "q" }];
+        const toolCall = { id: "aq1", type: "function", function: { name: "ask_question", arguments: JSON.stringify({ question: "A 还是 B？", options: [{ label: "A" }, { label: "B" }] }) } };
+        const gen = scheduleToolCalls({ role: "assistant", content: null, tool_calls: [toolCall] }, message, ctx);
+        let v = await gen.next();
+        const ends: any[] = [];
+        while (!v.done) { if ((v.value as any)?.type === "tool.end") ends.push(v.value); v = await gen.next(); }
+        const end = ends.find((e) => e.toolCallId === "aq1");
+        assert.ok(end, "tool.end 产出");
+        assert.equal(end.ok, true, `工具正常完成：${JSON.stringify(end).slice(0, 160)}`);
+        assert.doesNotMatch(end.result, /超时|熔断/, "不得被安全网熔断");
+        assert.match(end.result, /B/, "用户答案送达模型");
+    });
+});
