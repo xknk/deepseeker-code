@@ -58,6 +58,13 @@ let modelName = "deepseek-flash";
 let isVisionEnabledFn: (modelId?: string) => boolean = () => true;
 /** per-workspace 持久化（模型选择等）；activate 赋值。 */
 let workspaceState: vscode.Memento | null = null;
+// ★ 跨重启偏好单源（2026-12-24）：prefs.json（双宿主与 CLI 同源）——未命名工作区窗口每次重启换
+//   workspaceStorage 身份，workspaceState 存不住偏好（用户每次开窗都得重设 /model //plan-model//lang）。
+//   恢复优先级 workspaceState 值（老用户迁移期回退）> prefs.json；保存双写（workspaceState 本窗内即时，
+//   prefs.json 跨重启）。activate step 2 动态载入 core 叶子（零 core import，chdir 前安全）。
+type UserPrefsLike = { locale?: string; model?: string; planModel?: string };
+let userPrefsCache: UserPrefsLike = {};
+let userPrefsUpdate: ((patch: Record<string, string | undefined>) => Promise<void>) | null = null;
 /** 全局状态栏 busy 指示（懒建）：任一页签执行中即显示旋转图标，面板被编辑器盖住时仍可见。 */
 let busyStatusBar: vscode.StatusBarItem | null = null;
 
@@ -483,9 +490,10 @@ const makeCallbacks = (tab: ChatTab, revived?: ChatTabState): ChatHostCallbacks 
   },
 });
 
-/** 页签默认 UI 语言：/lang 持久化（workspaceState）> 设置项 deepseekerCode.locale > VS Code 显示语言。 */
+/** 页签默认 UI 语言：/lang 持久化（workspaceState 迁移回退 > prefs.json 单源）> 设置项 deepseekerCode.locale > VS Code 显示语言。 */
 const resolveDefaultLocale = (): "zh" | "en" => {
-  const saved = workspaceState?.get<string>("deepseekerCode.locale");
+  const saved = workspaceState?.get<string>("deepseekerCode.locale")
+    ?? (typeof userPrefsCache.locale === "string" ? userPrefsCache.locale : undefined);
   if (saved === "en" || saved === "zh") return saved;
   const cfg = vscode.workspace.getConfiguration("deepseekerCode").get<string>("locale");
   if (cfg === "en" || cfg === "zh") return cfg;
@@ -533,10 +541,12 @@ const adoptPanel = (
   persistedRestored = true;
   // 页签默认值：语言/模型（每个 Tab 的 host 各自应用同一份持久化偏好）
   tab.host.setLocale(defaultLocale);
-  const savedModel = workspaceState?.get<string>("deepseekerCode.model");
+  const savedModel = workspaceState?.get<string>("deepseekerCode.model")
+    ?? (typeof userPrefsCache.model === "string" && userPrefsCache.model ? userPrefsCache.model : undefined);
   if (savedModel) tab.host.setModel(savedModel);
-  // ★ /plan-model 跨重载恢复（方案 A，与 /model 同款）：键缺失/空串=未设
-  const savedPlanModel = workspaceState?.get<string>("deepseekerCode.planModel");
+  // ★ /plan-model 跨重载恢复（方案 A，与 /model 同款）：workspaceState 迁移回退 > prefs.json 单源；键缺失/空串=未设
+  const savedPlanModel = workspaceState?.get<string>("deepseekerCode.planModel")
+    ?? (typeof userPrefsCache.planModel === "string" && userPrefsCache.planModel ? userPrefsCache.planModel : undefined);
   if (savedPlanModel) tab.host.setPlanModel(savedPlanModel);
   return tab;
 };
@@ -1026,7 +1036,8 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
       break;
     case "setModel":
       h.setModel(String(msg.model ?? ""));
-      void workspaceState?.update("deepseekerCode.model", String(msg.model ?? "")); // 持久化收口：/model 直输与选择器两条路都落盘
+      void workspaceState?.update("deepseekerCode.model", String(msg.model ?? "")); // 持久化收口：/model 直输与选择器两条路都落盘（本窗内即时）
+      void userPrefsUpdate?.({ model: String(msg.model ?? "") || undefined }); // ★ 跨重启单源 prefs.json（未命名工作区窗口换 storage 身份存不住 workspaceState）
       postState(tab);
       break;
     case "pickModel":
@@ -1034,10 +1045,12 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
       break;
     case "setPlanModel": {
       // ★ /plan-model 收口（CC 多模型对齐方案 A，2026-12-18）：webview 直输/选择器/清除三条路统一走这里
-      //   （与 setModel 同款收口）。空串/undefined=清除；存 workspaceState 跨重载记住（与 /model 恒持久化同哲学）。
+      //   （与 setModel 同款收口）。空串/undefined=清除；双写 workspaceState（本窗）+ prefs.json（跨重启单源，
+      //   与 CLI 同键；清除=undefined 移除键，匹配 CLI「off/首项移除」语义）。
       const pm = typeof msg.model === "string" ? msg.model.trim() : "";
       h.setPlanModel(pm || undefined);
       void workspaceState?.update("deepseekerCode.planModel", pm);
+      void userPrefsUpdate?.({ planModel: pm || undefined });
       postState(tab);
       break;
     }
@@ -1058,10 +1071,11 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
       h.setThinkingLevel(msg.level as never);
       break;
     case "setLocale": {
-      // /lang 选择持久化（workspaceState，优先级最高）：重开页签/重载窗口不丢（与模型选择同模式）
+      // /lang 选择持久化（workspaceState 本窗 + prefs.json 跨重启单源，与 CLI 同键同语义）
       const l = msg.locale === "en" ? "en" : "zh";
       h.setLocale(l);
       void workspaceState?.update("deepseekerCode.locale", l);
+      void userPrefsUpdate?.({ locale: l });
       postState(tab); // 快照下发 locale：webview 比对后派发 ds-locale 重建静态文案
       break;
     }
@@ -1176,6 +1190,10 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   //   （取代旧「zhipu 不读设置、只走 env」口径；旧扁平四项维持 deepseek-only 语义不扩）。
   //   providerEnv.ts 只依赖 node 内建，此处提前 import 不拉 core 链（chdir 前加载安全）。
   const { applyProvidersConfig, applyGlobalProvidersConfig, readGlobalConfigModels } = await import("@/llm/providerEnv.ts");
+  // ★ 偏好单源叶子（同 providerEnv 纪律：node 内建 only）：activate 期读一次缓存（adoptPanel 是同步路径）
+  const prefsLeaf = await import("@/config/userPrefs.ts");
+  userPrefsCache = prefsLeaf.readUserPrefs() as UserPrefsLike;
+  userPrefsUpdate = prefsLeaf.updateUserPrefs;
   readGlobalConfigModelsForPicker = readGlobalConfigModels;
   const flat = {
     apiKey: cfg.get<string>("apiKey"),

@@ -124,12 +124,14 @@ describe("resume 身份找回（2026-12-24 缺陷转正：续跑静默丢 manife
 
         const res = await prepareSubagent({ task: "继续评估", resumeSessionId: target }, ctx, () => []);
         assert.equal(res.ok, true, res.ok === false ? res.error : "");
-        assert.equal(res.prepared.manifest?.name, "evaluator-x", "manifest 经 sidecar 找回（人设/工具白名单同源恢复）");
-        assert.equal(res.prepared.resolvedModel, "deepseek-v4.1-flash-1214", "manifest.model 生效（不回落会话模型）");
-        assert.equal(res.prepared.identity, undefined, "续跑不产 identity（不改写首派事实源）");
+        const p1 = res.ok ? res.prepared : undefined;
+        assert.ok(p1, "联合窄化");
+        assert.equal(p1.manifest?.name, "evaluator-x", "manifest 经 sidecar 找回（人设/工具白名单同源恢复）");
+        assert.equal(p1.resolvedModel, "deepseek-v4.1-flash-1214", "manifest.model 生效（不回落会话模型）");
+        assert.equal(p1.identity, undefined, "续跑不产 identity（不改写首派事实源）");
 
         const res2 = await prepareSubagent({ task: "继续", resumeSessionId: target, model: "glm-5.4" }, ctx, () => []);
-        assert.equal(res2.prepared.resolvedModel, "glm-5.4", "显式传参 > 首派声明");
+        assert.ok(res2.ok && res2.prepared.resolvedModel === "glm-5.4", "显式传参 > 首派声明");
         clearAgents();
     });
 
@@ -137,12 +139,12 @@ describe("resume 身份找回（2026-12-24 缺陷转正：续跑静默丢 manife
         const anon = "p1__sub__anon1";
         await appendMessage({ sessionId: anon, role: "user", content: "历史" } as any);
         const res = await prepareSubagent({ task: "继续", resumeSessionId: anon }, ctx, () => []);
-        assert.equal(res.prepared.manifest, undefined, "无声明式（旧形态不变）");
-        assert.equal(res.prepared.resolvedModel, "glm-5.3-flash", "照旧继承会话模型（找回是增益不是依赖）");
+        assert.ok(res.ok && res.prepared.manifest === undefined, "无声明式（旧形态不变）");
+        assert.ok(res.ok && res.prepared.resolvedModel === "glm-5.3-flash", "照旧继承会话模型（找回是增益不是依赖）");
 
         await writeSpawnIdentity(anon, { model: "glm-5.4" }); // 模拟匿名首派带过显式 model
         const res2 = await prepareSubagent({ task: "继续", resumeSessionId: anon }, ctx, () => []);
-        assert.equal(res2.prepared.resolvedModel, "glm-5.4", "匿名首派显式模型找回");
+        assert.ok(res2.ok && res2.prepared.resolvedModel === "glm-5.4", "匿名首派显式模型找回");
     });
 
     it("sidecar 读写往返 + 缺失容错 + 新派生落盘接线（源码扫描）", async () => {
