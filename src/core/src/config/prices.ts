@@ -58,6 +58,15 @@ export const MODEL_PRICES: Record<string, TieredPrice> = {
         idle: { input: 1, output: 4, cacheHit: 0.02 },
         peak: { input: 2, output: 8, cacheHit: 0.04 },
     },
+    // ★ #17 真机验收环境补行（2026-12-24）：官网脚注明示 deepseek-flash 现由 DeepSeek-V4.1-Flash-1214
+    //   提供服务、旧名请求同按 Flash 价格计费（platform.deepseek.com/api-docs/pricing，当日 prices:check
+    //   12 项一致）——本 id 即 flash 的当前服务名（蚂蚁网关/env 覆盖名 DEEP_SEEK_MODEL 直接暴露此 id），
+    //   别名条目与 flash 同价。⚠ 蚂蚁网关自身计价未公开、按官方价暂记；网关实收不同时用
+    //   DEEP_SEEK_PRICE_INPUT/OUTPUT/CACHEHIT env 覆盖（对本条目逐字段生效，见 priceFor）。
+    "deepseek-v4.1-flash-1214": {
+        idle: { input: 1, output: 4, cacheHit: 0.02 },
+        peak: { input: 2, output: 8, cacheHit: 0.04 },
+    },
     "deepseek-v4-pro": {
         idle: { input: 4.5, output: 13.5, cacheHit: 0.15 },
         peak: { input: 9, output: 27, cacheHit: 0.3 },

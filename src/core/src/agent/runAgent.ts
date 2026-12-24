@@ -36,6 +36,7 @@ import { createRunLedger } from "./runLedger.ts";
 import { recordUsageRun } from "@/observability/usageLog.ts";
 import { flushTraceBuffer } from "@/observability/trace.ts";
 import { activeProvider } from "@/llm/model.ts";   // ★ 生效模型兜底走 provider 字段（智谱接入方案 §1 收口，2026-12-21）
+import { resolveProviderForModel } from "@/llm/providerRoute.ts";   // ★ #17 跨厂路由：usageLog provider 字段解析（2026-12-23）
 
 // ★ 估算校准 EMA 权重（打磨计划 C 项提为常量）：历史 0.6 / 新观测 0.4——平滑单轮抖动（消费点见主循环校准处）。
 const CALIB_EMA_KEEP = 0.6;
@@ -739,6 +740,9 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 sessionId, runId, depth, agentId, // ★ agentId（评审 #9）：usageLog 行级并行链标识——分账读侧按 agentId 拆并行子 run
 
                 model: effectiveModel,   // ★ 复用已算好的 effectiveModel（智谱接入方案 §1 收口 2：去掉与 :137 的重复兜底——旧式重算在 zhipu 下落盘 deepseek id）
+                // ★ #17 跨厂路由（方案 §3，2026-12-23）：实际路由厂按 run 的 effectiveModel 跑同一 resolver
+                //   得出（run 内模型同质，勿在 streamChat 处另做跟踪）——蚂蚁网关对账不再靠模型 id 反推
+                provider: resolveProviderForModel(effectiveModel).id,
                 stopReason: signal?.aborted ? 'aborted' : stopReason,
                 rounds: round,
                 durationMs: Math.round(performance.now() - startTime),

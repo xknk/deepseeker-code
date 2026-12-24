@@ -81,6 +81,9 @@ code --install-extension deepseeker-code-<version>.vsix
 | `deepseekerCode.model` | 默认模型（如 `deepseek-flash` / `deepseek-v4-pro`）。**留空**回退 `DEEP_SEEK_MODEL`，再缺省 `deepseek-flash`。 |
 | `deepseekerCode.apiUrl` | API 基址（兼容 OpenAI 协议的代理可改）。留空回退 `DEEP_SEEK_API_URL`，再缺省 `https://api.deepseek.com`。 |
 | `deepseekerCode.auxModel` | 辅助模型（摘要等轻量任务）。留空回退 `DEEP_SEEK_AUX_MODEL`，再缺省 `deepseek-flash`。 |
+| `deepseekerCode.provider` | 默认厂 id（`deepseek` / `zhipu`），等价 `DEEP_SEEK_PROVIDER`；留空即 deepseek。aux/摘要跟默认厂走。 |
+| `deepseekerCode.providers` | 厂商凭证组，一厂一条目 `{apiKey, apiUrl, model, auxModel}`（真值覆盖旧扁平设置与 env）。示例（GLM 套餐）：`providers.zhipu.apiUrl = https://open.bigmodel.cn/api/coding/paas/v4`。 |
+| `deepseekerCode.models` | 选择器候选清单。**非空=全权接管**（配什么弹什么，仅补当前生效模型）；留空回落 `~/.deepseeker-code/config.json` 的 `models` 键，再空用自动跨厂并集。 |
 | `deepseekerCode.reasoningEffort` | 推理力度：`high` / `max`（low/medium 已废弃）。留空回退环境变量，缺省 `high`。 |
 | `deepseekerCode.thinking` | 深度思考：`on` / `off`，留空默认开。选 `off` 等价 `DEEP_SEEK_THINKING=0`。 |
 | `deepseekerCode.parallelSafeTools` | 同轮 SAFE 只读工具并发（写/审批/后台仍串行）。**默认开**；关掉回退完全串行。 |

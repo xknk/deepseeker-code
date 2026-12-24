@@ -594,7 +594,9 @@ const executeTool = async (ctx: ToolCallContext, toolCall: any, state: ToolCallS
             // ★ #8b：两条收集路径均已结构化——string 自动归一 success，toolFailure() 返回体携带 failed
             const collected: ToolExecuteResult = state.isBgTool
                 ? await runBackgroundTool(execRet as any, state.lockKey, calledName, signal)
-                : await collectToolResult(execRet, (chunk) => toolCtx.emitProgress?.(chunk), signal);
+                : await collectToolResult(execRet, (chunk) => toolCtx.emitProgress?.(chunk), signal,
+                    // ★ awaitsUser 豁免安全网（2026-12-24 ask_question 熔断事故）：execute 内合法等用户的工具不设 120s 熔断
+                    { noTimeout: matchedTool.function.awaitsUser === true });
             state.result = collected.content;
             state.resultStatus = collected.status;
             state.imageAttachments = collected.images;

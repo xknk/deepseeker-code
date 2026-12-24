@@ -16,7 +16,7 @@ import { agentT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03
 import { SUBAGENT_MODEL_NAME } from "@/llm/providers/deepseek/client.ts";
 import { resolveModelWindow } from "@/config/index.ts";
 import { buildContextMessages } from "@/session/content.ts";
-import { appendMessage, readTranscriptLines } from "@/session/transcript.ts";
+import { appendMessage, readTranscriptLines, readSpawnIdentity, writeSpawnIdentity, SpawnIdentity } from "@/session/transcript.ts";
 import { createUUID } from "@/common/index.ts";
 import { RunAgentOptions } from "@/agent/type.ts";
 import { toolFailure, CustomTool, MAX_AGENT_DEPTH, ToolContext } from "@/tool/type.ts";
@@ -195,6 +195,9 @@ export interface PreparedSubagent {
     startCtx: { sessionId: string; parentSessionId: string; task: string; depth: number; name?: string; cwd?: string };
     /** 任务摘要（完成汇报的括注，取 task 前 60 字符）。 */
     taskBrief: string;
+    /** ★ 首派身份（新派生才产；续跑=undefined 不改写——首派声明是事实源）：显式给过的 name/model，
+     *  runPreparedSubagent 落盘 sidecar，续跑不重传时据此找回（2026-12-24 resume 静默丢 manifest 修复）。 */
+    identity?: SpawnIdentity;
 }
 
 /** prepareSubagent 的返回：校验失败（深度/续跑形态/归属/并发/存在性/manifest 未命中）→ ok:false + ❌ 文案。 */
@@ -244,10 +247,24 @@ export const prepareSubagent = async (
     const subSessionId = resuming ? resumeSessionId! : `${ctx.sessionId}__sub__${createUUID()}`;
     const parentSystemPrompt = ctx.parentSystemPrompt || '';
 
-    // ★ 声明式子 Agent：name 显式给出 → 按 manifest 声明加载；未命中 → 显式报错（不静默回退）
-    const manifest = name ? getAgent(name) : undefined;
-    if (name && !manifest) {
-        return { ok: false, error: failText(agentT().subDeriveNameNotFound(name)) };
+    // ★ 续跑身份找回（2026-12-24 缺陷候补转正）：resume 不重传 name/model 时从首派 sidecar 自动找回——
+    //   旧形态静默回落「通用模板人设 + 会话默认模型」（真机实证：评估/验收首派 DS 报错后续跑全跑
+    //   glm-5.3-flash，manifest.model 与人设/工具白名单一并丢失）。显式传参仍胜出（调用参数 > 首派声明
+    //   > manifest/env/父模型常规链）。sidecar 缺失/损坏 → 找回跳过，行为与旧版一致（不劣化）。
+    let effName = name;
+    let effModel = spec.model;
+    if (resuming && (!effName || !effModel)) {
+        const identity = await readSpawnIdentity(resumeSessionId!);
+        if (identity) {
+            if (!effName && typeof identity.name === "string" && identity.name) effName = identity.name;
+            if (!effModel && typeof identity.model === "string" && identity.model) effModel = identity.model;
+        }
+    }
+
+    // ★ 声明式子 Agent：name 显式给出（或续跑找回）→ 按 manifest 声明加载；未命中 → 显式报错（不静默回退）
+    const manifest = effName ? getAgent(effName) : undefined;
+    if (effName && !manifest) {
+        return { ok: false, error: failText(agentT().subDeriveNameNotFound(effName)) };
     }
 
     // ★ 子系统词：声明式 agent 用其 manifest.body；否则用精炼的默认模板（防上下文轰炸）。
@@ -291,16 +308,18 @@ export const prepareSubagent = async (
     const allTools = getGlobalTools();
     const toolSchemas = filterToolsForSubagent(allTools, manifest);
 
-    // ★ 模型解析（方案 B+C，2026-12-18）：调用参数 > manifest.model > env DEEP_SEEK_SUBAGENT_MODEL >
-    //   父模型继承（ctx.model，修正项——替代旧「undefined 回退 env 常量 MODEL_NAME」）。收敛于纯函数
-    //   resolveSubagentModel 单点，runPreparedSubagent 三处消费点（vision 闸门/窗口/RunAgentOptions）统一用 resolvedModel。
-    const resolvedModel = resolveSubagentModel(spec.model, manifest?.model, ctx.model);
+    // ★ 模型解析（方案 B+C，2026-12-18）：调用参数（或续跑找回的首派声明）> manifest.model > env
+    //   DEEP_SEEK_SUBAGENT_MODEL > 父模型继承（ctx.model，修正项——替代旧「undefined 回退 env 常量 MODEL_NAME」）。
+    //   收敛于纯函数 resolveSubagentModel 单点，runPreparedSubagent 三处消费点（vision 闸门/窗口/RunAgentOptions）统一用 resolvedModel。
+    const resolvedModel = resolveSubagentModel(effModel, manifest?.model, ctx.model);
 
     console.log(agentT().subSpawnConsole(resuming, ctx.depth + 1, MAX_AGENT_DEPTH, subSessionId, manifest?.name ?? "", task.slice(0, 50) + "..."));
 
     // ★ P1-8 SubagentStart/Stop hook 上下文（prepare 期组装——纯数据；dispatch 在 run 期）
     const startCtx = { sessionId: subSessionId, parentSessionId: ctx.sessionId, task, depth: ctx.depth + 1, name: manifest?.name, cwd: ctx.cwd };
-    return { ok: true, prepared: { subSessionId, resuming, manifest, subSystem, subTaskPrompt, toolSchemas, resolvedModel, startCtx, taskBrief: task.slice(0, 60) } };
+    // 首派身份（新派生才产；显式给过的 name/model）——runPreparedSubagent 落盘 sidecar 供续跑找回
+    const identity: SpawnIdentity | undefined = resuming ? undefined : { name: manifest?.name, model: spec.model };
+    return { ok: true, prepared: { subSessionId, resuming, manifest, subSystem, subTaskPrompt, toolSchemas, resolvedModel, startCtx, taskBrief: task.slice(0, 60), identity } };
 };
 
 /**
@@ -312,15 +331,20 @@ export const prepareSubagent = async (
  *   finally 统一释放（正常/中止/崩溃均走此），与 prepare 校验的 check-then-act 窗口同原实现。
  */
 export const runPreparedSubagent = async (prepared: PreparedSubagent, ctx: ToolContext, opts?: { notifyDone?: boolean }): Promise<SubagentResult> => {
-    const { subSessionId, manifest, subTaskPrompt, subSystem, toolSchemas, resolvedModel, startCtx } = prepared;
+    const { subSessionId, manifest, subTaskPrompt, subSystem, toolSchemas, resolvedModel, startCtx, resuming, identity } = prepared;
     const manifestName = manifest?.name;
 
-    activeSubagents.add(subSessionId); // 同 ID 并发护栏（新建 UUID 天然不撞，续跑同会话在此拦住）
+    activeSubagents.add(subSessionId); // 同 ID 并发护栏（新建 UUID 天然不撞，续跑同会话在此拦住）——须在首个 await 前的同步前缀（见上注）
     trackSubagentInFlight(ctx.sessionId, subSessionId); // ★ agentWake：在飞归属（waitSessionQuiescent 的收敛判据）
     // ★ UI 侧「运行中子 agent」计数（对标 CC「● N agent」）：add 后立即发 start，finally delete 后发 stop——
     //   running 取 Set.size（进程级真值），正常/中止/崩溃均经 finally 收敛回 0；嵌套子 agent 同通道汇入，计数天然准确。
     ctx.onUIEvent?.({ type: 'subagent.count', running: activeSubagents.size, phase: 'start', name: manifest?.name, depth: startCtx.depth });
     try {
+        // ★ 首派身份落盘（护栏同步前缀之后才允许 await；新派生才写、续跑不改写——首派声明是事实源）。
+        //   失败静默（找回是增益不是依赖：漏写仅致续跑回退旧解析链，不劣化现状）。
+        if (!resuming && identity && (identity.name || identity.model)) {
+            await writeSpawnIdentity(subSessionId, identity);
+        }
         // 构建并初始化子智能体的独立消息队列
         const subMessages = await buildContextMessages(subSessionId, { role: "user", content: subTaskPrompt }, subSystem, resolvedModel); // ★ 生效模型同源传入（方案 B resolvedModel，含继承修正），子 agent vision 闸门按其判定
         await appendMessage({ sessionId: subSessionId, role: 'user', content: subTaskPrompt });

@@ -293,6 +293,16 @@ export type CustomTool = OpenAI.Chat.Completions.ChatCompletionTool & {
         externalContent?: boolean;
 
         /**
+         * ★ 用户交互等待声明（2026-12-24 真机事故：ask_question 被 120s 安全网熔断）：true = 本工具
+         * execute 内部合法地无限期等待用户输入（如 ask_question 挂模态等作答）——工具收集器的
+         * 非流式安全网超时对本工具豁免（审批/方案条在 execute 之前的门禁期等待，不经收集器，天然免疫；
+         * 本声明只管「execute 内部等用户」形态）。中止仍由 abortSignal 驱动，不受豁免影响。
+         * #8a 声明化纪律：新增用户交互类工具在此声明，收集器不按工具名特判。
+         */
+        awaitsUser?: boolean;
+
+
+        /**
          * ★ P0-A provenance 门（评审修复批 2026-11-19；评审终审 P1-A 扩三态 + 恒调用）：本工具的降权策略——
          * - 'confirm'：既有 allow 规则（含 allow-always 持久规则）本次不生效，强制转人工审批一次
          *   （审批 detail 应带外部内容警示——「可能源自不可信文本」）；

@@ -1,7 +1,8 @@
 /**
  * @file agent/streamInference.ts
  * @description 流式推理消费（async generator）。
- *  驱动 activeProvider.streamChat 流式拉取标准化 ProviderStreamChunk：边收边 yield text.delta / thinking.delta；
+ *  驱动 routed.streamChat（#17 跨厂路由：effModel 经 resolveProviderForModel 解析，同厂/注入场景
+ *  逐字节回落 activeProvider）流式拉取标准化 ProviderStreamChunk：边收边 yield text.delta / thinking.delta；
  *  按 index 拼接 tool_calls 分片；末包收 usage。含四道有限重试——流式 stall（idle 超时）/ API 瞬时错误
  *  （429/5xx/网络复位）/ 上下文超长降级（context_length_exceeded → 强制压缩后重试）/ 视觉自学习降级
  *  （端点 400 不支持图片 → 记能力 + 折叠为文本占位重试）。重试前若已推过文本则先 yield text.reset。
@@ -18,6 +19,7 @@ import { AgentEvent, RunAgentEvents, ThinkingLevel, AuxUsageReporter, WindowChec
 import { TraceDecisionSource, UIEvent } from "@/observability/type.ts";
 import { captureAgentError, startChatTraceSpan, type ChatTraceHandle } from "@/observability/sentryTrace.ts";
 import { activeProvider } from "@/llm/model.ts";
+import { resolveProviderForModel } from "@/llm/providerRoute.ts";
 import type { ProviderUsage } from "@/llm/provider.ts";
 import { ensureFitsWindow } from "./truncate.ts";
 import { appendMessage } from "@/session/transcript.ts";
@@ -203,6 +205,14 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
     const { message, nudgeMsg, sessionId, depth, round, startTime, userDecisionSource, llmDecisionSource,
         signal, cleanedToolSchemas, model, thinkingLevel, events, keepRecentUnits, compactRatio, modelWindow,
         toolsTokens = 0, windowCheck } = ctx;
+    // ★ 跨厂路由（#17 方案 §2，2026-12-23）一处收拢：effModel（opts.model 优先，回落默认厂兜底模型——
+    //   与 runAgent effectiveModel 同口径）→ resolver 解析实际服务厂 routed。streamChat / 四个错误分类器 /
+    //   buildAssistantMessage / trace span 全部改走 routed——发给智谱的请求必须用智谱的分类器判
+    //   （1113 不可重试/1261 超长/1210+message 特征贴图；错用 DS 分类器=重试风暴或压缩链失效）。
+    //   第 0/5 步保证：测试注入假 provider（非内置 id）与同厂场景逐字节回落 activeProvider 本体
+    //   （31 个既有 setActiveProvider 系测试文件零回归，providerRoute.test.ts 反向钉死）。
+    const effModel = (typeof model === "string" && model.trim()) ? model.trim() : activeProvider.fallbackModel;
+    const routed = resolveProviderForModel(effModel);
     let inferenceMessages = withNudgeTail(message, nudgeMsg);
     let assistantMessage: Msg = { role: 'assistant', content: null } as Msg;
     try {
@@ -270,13 +280,14 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
             let chatTrace: ChatTraceHandle | null = null;
             try {
                 chatTrace = startChatTraceSpan({
-                    model: model?.trim() || activeProvider.fallbackModel, round, toolCount: cleanedToolSchemas.length, thinkingLevel,
+                    // ★ 跨厂路由（#17）：兜底口径跟 routed——跨厂轮 span 记实际服务厂的兜底模型，不再错挂默认厂 id
+                    model: model?.trim() || routed.fallbackModel, round, toolCount: cleanedToolSchemas.length, thinkingLevel,
                     // ★ Conversations 回放正文（内容开关门控在模块内）：请求视图逐条取文本
                     messages: inferenceMessages.map(m => ({ role: String((m as any).role), content: msgText((m as any).content) })),
                 });
                 // ★ 消费标准化 ProviderStreamChunk（provider 已把 DeepSeek/OpenAI delta+usage 映射好）。
                 //   reasoning_content 字段名不再出现于此（provider 内映射为 kind:'reasoning'）。
-                for await (const chunk of activeProvider.streamChat(inferenceMessages, cleanedToolSchemas, { signal, model, thinkingLevel })) {
+                for await (const chunk of routed.streamChat(inferenceMessages, cleanedToolSchemas, { signal, model, thinkingLevel })) {
                     if (signal?.aborted) break;
                     switch (chunk.kind) {
                         case 'text':
@@ -362,9 +373,11 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                 // ★ 可选调用：provider 接口新增 isConnectivityError（2026-12-14），第三方/测试桩/旧实现可能
                 //   未实现——缺失时视为「非连接类」回落短预算，不得因此炸掉推理（桩漏实现曾致 3 个回归用例
                 //   全挂于 TypeError）。
-                const isConnect = activeProvider.isConnectivityError?.(streamErr) ?? false;
+                // ★ 错误分类跟路由（#17 最高风险点）：四类判别全问 routed——跨厂后发给智谱的请求
+                //   用智谱分类器判（429 形态但 1113 不可重试快速失败；DS 对称）。可选调用容错沿用。
+                const isConnect = routed.isConnectivityError?.(streamErr) ?? false;
                 const withinBudget = isConnect ? connectWaitedMs < MAX_CONNECT_WAIT_MS : apiRetries < MAX_API_RETRIES;
-                if (activeProvider.isTransientError(streamErr) && withinBudget && !signal?.aborted) {
+                if (routed.isTransientError(streamErr) && withinBudget && !signal?.aborted) {
                     const retryAfterMs = extractRetryAfterMs(streamErr);
                     let backoffMs: number;
                     let attemptLabel: string;
@@ -402,7 +415,7 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                 //         现有 ensureFitsWindow 只在推理前基于本地估算触发，与 API 实际超长错误解耦——此处补"推理时降级"路径，避免暴力终止。
                 //   做法：复用 ensureFitsWindow（keepRecentUnits 砍半，更激进归档旧消息并生成摘要落盘），压缩后重算 inferenceMessages 续推。
                 //   最多一次（compactedThisRound）；强制压缩自身若失败（物理熔断/超窗口）会冒泡至外层 catch 优雅收尾。
-                if (activeProvider.isContextLengthError(streamErr) && noOutputYet && !compactedThisRound) {
+                if (routed.isContextLengthError(streamErr) && noOutputYet && !compactedThisRound) {
                     console.warn(`⚠️ 上下文超长（API 400 context_length_exceeded），强制压缩后重试本轮推理...`);
                     await ensureFitsWindow({
                         sessionId,
@@ -446,8 +459,9 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                 //   折叠的是 message 数组槽位（ctx 契约：引用共享原地修改主循环可见）→ 本 run 后续工具轮
                 //   不再二次 400；transcript 归档原件（含图）不受影响；下一轮 buildContextMessages 经
                 //   enforceVisionGate 按缓存 false 折叠历史——跨 run 行为自动一致。
-                if (activeProvider.isImageUnsupportedError(streamErr) && noOutputYet && !visionDegradedThisRound) {
-                    const effModel = (typeof model === "string" && model.trim()) ? model.trim() : activeProvider.fallbackModel;
+                if (routed.isImageUnsupportedError(streamErr) && noOutputYet && !visionDegradedThisRound) {
+                    // ★ 跨厂路由（#17）：effModel 复用函数顶部路由口径（opts.model ?? 默认厂兜底）——
+                    //   能力缓存按模型 id，跨厂轮折叠判定/记忆键与实际请求模型一致
                     learnVisionCapability(effModel, false);   // 内存同步生效（重试前即见），落盘异步
                     for (let i = 0; i < message.length; i++) message[i] = collapseToText(message[i], VISION_DEGRADE_NOTE) as Msg;
                     inferenceMessages = withNudgeTail(message, nudgeMsg);   // 重算请求视图（nudge ephemeral 副本）
@@ -491,7 +505,7 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                 .sort((a, b) => a[0] - b[0])
                 .map(([idx, tc]) => ({ id: tc.id ?? `call_${round}_${idx}`, type: tc.type || 'function', function: tc.function }))
             : undefined;
-        assistantMessage = activeProvider.buildAssistantMessage({
+        assistantMessage = routed.buildAssistantMessage({
             content: contentBuf || null,
             reasoning: reasoningBuf || undefined,
             toolCalls: toolCallsArr,

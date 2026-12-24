@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const SANDBOX = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-sub-resume-"));
 process.env.DEEPSEEKER_CODE_DATA_DIR = SANDBOX;
@@ -20,7 +21,9 @@ process.env.DEEPSEEKER_CODE_DATA_DIR = SANDBOX;
 const { parentOfSubsession, stringAncestorsOf, ownerCanApprove } = await import("@/session/lineage.ts");
 const { writeStore } = await import("@/session/store.ts");
 const { waitForUserApproval, resolveUserApprovalLock } = await import("@/tool/approvalGate.ts");
-const { runSubagent } = await import("@/agent/subagent.ts");
+const { runSubagent, prepareSubagent } = await import("@/agent/subagent.ts");
+const { appendMessage, writeSpawnIdentity, readSpawnIdentity } = await import("@/session/transcript.ts");
+const { registerAgent, clearAgents } = await import("@/agents/registry.ts");
 
 describe("lineage 纯函数（字符串派生链）", () => {
     it("parentOfSubsession：剥最后一段 __sub__；主形态返回 undefined", () => {
@@ -107,5 +110,52 @@ describe("runSubagent 续跑前置校验（LLM 驱动前拒绝，不触达模型
         const viaFork = await runSubagent({ task: "继续", resumeSessionId: "p1__sub__ghost" }, forkCtx, () => []);
         assert.equal(viaFork.ok, false);
         assert.match(viaFork.output, /转录不存在或为空/, "fork 会话续跑原时间线子会话：归属过、卡在存在性（而非归属拒）");
+    });
+});
+
+describe("resume 身份找回（2026-12-24 缺陷转正：续跑静默丢 manifest.model/人设）", () => {
+    const ctx: any = { sessionId: "p1", depth: 0, model: "glm-5.3-flash" };
+
+    it("sidecar 找回：续跑不重传 name → manifest 人设与 model 复活；显式 model 仍可覆盖", async () => {
+        registerAgent({ name: "evaluator-x", description: "测试评估员", body: "你是评估专员。", model: "deepseek-v4.1-flash-1214", tools: [] } as any);
+        const target = "p1__sub__ident1";
+        await appendMessage({ sessionId: target, role: "user", content: "历史任务" } as any);
+        await writeSpawnIdentity(target, { name: "evaluator-x" }); // 模拟首派已落盘
+
+        const res = await prepareSubagent({ task: "继续评估", resumeSessionId: target }, ctx, () => []);
+        assert.equal(res.ok, true, res.ok === false ? res.error : "");
+        const p1 = res.ok ? res.prepared : undefined;
+        assert.ok(p1, "联合窄化");
+        assert.equal(p1.manifest?.name, "evaluator-x", "manifest 经 sidecar 找回（人设/工具白名单同源恢复）");
+        assert.equal(p1.resolvedModel, "deepseek-v4.1-flash-1214", "manifest.model 生效（不回落会话模型）");
+        assert.equal(p1.identity, undefined, "续跑不产 identity（不改写首派事实源）");
+
+        const res2 = await prepareSubagent({ task: "继续", resumeSessionId: target, model: "glm-5.4" }, ctx, () => []);
+        assert.ok(res2.ok && res2.prepared.resolvedModel === "glm-5.4", "显式传参 > 首派声明");
+        clearAgents();
+    });
+
+    it("匿名续跑无 sidecar：行为不变（继承会话模型）；匿名首派显式 model 经 sidecar 找回", async () => {
+        const anon = "p1__sub__anon1";
+        await appendMessage({ sessionId: anon, role: "user", content: "历史" } as any);
+        const res = await prepareSubagent({ task: "继续", resumeSessionId: anon }, ctx, () => []);
+        assert.ok(res.ok && res.prepared.manifest === undefined, "无声明式（旧形态不变）");
+        assert.ok(res.ok && res.prepared.resolvedModel === "glm-5.3-flash", "照旧继承会话模型（找回是增益不是依赖）");
+
+        await writeSpawnIdentity(anon, { model: "glm-5.4" }); // 模拟匿名首派带过显式 model
+        const res2 = await prepareSubagent({ task: "继续", resumeSessionId: anon }, ctx, () => []);
+        assert.ok(res2.ok && res2.prepared.resolvedModel === "glm-5.4", "匿名首派显式模型找回");
+    });
+
+    it("sidecar 读写往返 + 缺失容错 + 新派生落盘接线（源码扫描）", async () => {
+        await writeSpawnIdentity("p1__sub__rw1", { name: "a", model: "m1" });
+        assert.deepEqual(await readSpawnIdentity("p1__sub__rw1"), { name: "a", model: "m1" });
+        assert.equal(await readSpawnIdentity("p1__sub__ghost-rw"), undefined, "缺失容错 → undefined");
+        const src = await fs.readFile(
+            path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "src", "agent", "subagent.ts"),
+            "utf8",
+        );
+        assert.match(src, /await writeSpawnIdentity\(subSessionId, identity\)/, "runPreparedSubagent 新派生落盘接线");
+        assert.match(src, /readSpawnIdentity\(resumeSessionId!\)/, "prepareSubagent 续跑找回接线");
     });
 });

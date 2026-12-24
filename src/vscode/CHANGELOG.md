@@ -1,3 +1,18 @@
+## 1.0.92
+
+**跨厂路由 + providers 配置组（#17，12-22 三轮评审立项、12-23 施工、12-24 真机验收 S1–S8 全过）**：
+
+- **按模型 id 跨厂路由，双 key 并行**：`glm-*` 打智谱、`deepseek-*` 打 DS、unknown 回落默认厂；`DEEP_SEEK_PROVIDER` 语义从独占变**默认厂**（aux/摘要/无 model 走它）。`/model glm-5.4`、`/plan-model`、spawn_agent `model:` 直输即用；`/switch` 候选**跨厂并集**（对方 key 在场才列该家族）；replay 下路由禁用（红线）。
+- **resolver 六步**：非内置厂短路（保 31 个 setActiveProvider 注入测试面）> 静态清单显式命中 > 前缀兜底（新模型 glm-5.5 即插即用）> 默认厂回落（零回归锚）> 同厂返 Proxy 本体。streamInference 七点接线：streamChat / 四个错误分类器 / buildAssistantMessage 全跟路由——智谱数字码错误体（套餐 key 打标准端点 429/1113）**快速失败不重试风暴**（真机实测 680ms）。
+- **providers 配置组（一厂一条目 `{apiKey, apiUrl, model, auxModel}`，格式一次定稳）**：VSCode `deepseekerCode.providers` / `.provider` 设置（组 > 旧扁平四项 > env，旧扁平兼容保留）+ **CLI/VSCode 共用 `~/.deepseeker-code/config.json` 单源回退**（VSCode 设置 > config.json > env）——只维护一份配置双宿主生效，#18 加厂只添条目不改格式，未知厂静默忽略。
+- **models 全权接管（用户拍板「一切以 models 为主」）**：候选接管链 VSCode `models` 设置 > config.json `models` 键 > 自动跨厂并集——非空即全量候选（配什么弹什么，仅补当前生效模型），推翻 #16-③「只追加不隐藏」口径；CLI `/switch` 与 `/plan-model` 同源同语义。
+- **账与身份**：usageLog 增 `provider` 字段（按 run 的 effectiveModel 同源解析）；主循环身份段按路由厂（跑 GLM 不再自称 DeepSeek）；`/debug` 增可达厂商行；补 `deepseek-v4.1-flash-1214` 价格别名行（官网明示 flash 现由此 id 服务按 Flash 价——修蚂蚁网关自定义 id 费用账恒空）。
+- 验收：provider-route / provider-env 守门测试 + 全量三段绿（core 1566 / cli 125 / vscode 13）+ typecheck 四工程 + 真机 S1–S8 全过（GLM 计划轮历史进 DS 实施轮上下文、DS 缓存命中 2048→13312 跨厂穿插不回退、贴图双厂识色、混合 run 计价分列 glm 价主链 + flash 价 aux）。
+- **单源归一顺序加固（12-24 晚事故）**：VSCode activate 改为**先落 config.json（覆盖）再落设置**——旧「设置先行 + onlyIfUnset 回填」会让宿主进程启动期快照里的陈旧 env（注册表项已删但 explorer 未广播刷新 → 废弃官方 key/URL 存活）反压 config.json，蚂蚁 key 恒 401（真机两相探针：旧顺序同款 401 复现 / 新顺序蚂蚁 key 真调用「收到」）；终态优先级维持 VSCode 设置 > config.json > 裸 env，CLI 语义不变。
+- **子代理续跑身份找回（12-24 缺陷转正，真机四阶段评估循环实证）**：`resume_session_id` 不重传 name/model 时自动沿用首派声明——新派生把「显式给过的 name/model」落盘 sidecar（`<sid>.jsonl.spawn.json`），续跑据此找回声明式清单（人设/工具白名单/model）或首派显式模型，显式传参仍可覆盖。修复「首派报错后 resume 续跑静默跑成会话默认模型」——不止 model，manifest 人设与工具白名单此前也在续跑时一并丢失。
+- **跨重启偏好单源（12-24 用户报障：每次开窗都要重设 /plan-model）**：根因=用户窗口是未命名工作区形态，VSCode 每次启动发新的 workspaceStorage 身位（本机实证 37 个哈希目录、全部指向 `Code/Workspaces/<时间戳>/workspace`），workspaceState 里的 `/model`、`/plan-model`、`/lang` 每开一次窗就丢。统一为双宿主单源 `~/.deepseeker-code/prefs.json`（core 叶子 `config/userPrefs.ts` 单一实现，CLI 委托同源）：三保存点双写（workspaceState 本窗内即时 + prefs.json 跨重启）、三恢复点 workspaceState 旧值仅迁移回退；`/model` 同病一并修（此前被 config.json 默认模型兜底掩盖）。
+- **ask_question 恒超时修复（12-24 真机：用户答了/回了消息但 agent「没收到」）**：双 bug 连环——①ask_question 的「等用户作答」在 execute 内部（审批在 execute 前的门禁期，天然免疫），被非流式 120s 安全网当 hang 工具熔断：模型收到「工具执行超时」自作主张按推荐项走，而模态还挂着、用户答案 resolve 了一个孤儿 promise 凭空蒸发。修复=`awaitsUser` 工具声明（#8a 纪律），收集器安全网对声明工具豁免（abort 中止通道保留）。②提问模态键盘导航只让位 q-other-input，焦点在底部聊天框时 Enter 被劫持成「提交高亮选项/取消」——用户打的字从未发出。修复=照计划键盘导航同纪律对 input/textarea 让位（聊天框 Enter 归 inbox 排队，模态只经自身选项/Other 档作答）。
+
 ## 1.0.91
 
 **拒绝附指令 + 场景化审批选项组（#18 审批第二批，2026-12-22 当日立项评审施工验收闭环）**：

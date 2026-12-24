@@ -20,6 +20,22 @@ import { getToolOutputSidecarDir } from "@/session/sidecar.ts";
 import { parseSummarySlot } from "@/agent/truncate.ts";
 import { getRecallHitCount } from "@/tool/registry/recall.ts";
 import { activeProvider } from "@/llm/model.ts";
+import { deepseekProvider } from "@/llm/providers/deepseek/index.ts";
+import { zhipuProvider } from "@/llm/providers/zhipu/index.ts";
+
+/**
+ * 可达厂商概览（#17 跨厂路由方案 §3，2026-12-23）：按【对方家族 key 在场】列另一家族及其在售档——
+ * 双 key 配置下用户不用猜跨厂是否已生效；缺对方 key 不列（防列出不可达 id）。replay 下恒「无」。
+ */
+const reachableOtherFamily = (t: (k: string, ...args: any[]) => string): string => {
+    if (activeProvider.id === "deepseek" && process.env.ZHIPU_API_KEY) {
+        return `zhipu [${zhipuProvider.selectableModels.join(", ")}]`;
+    }
+    if (activeProvider.id === "zhipu" && process.env.DEEP_SEEK_API_KEY) {
+        return `deepseek [${deepseekProvider.selectableModels.join(", ")}]`;
+    }
+    return t("dbgReachableNone");
+};
 
 /** 观测输出语言（与 UI 层 UiLocale 同形；独立声明避免 core 依赖 vscode/cli 模块）。 */
 export type ObsLocale = "zh" | "en";
@@ -76,6 +92,8 @@ const OBS: Record<ObsLocale, Record<string, any>> = {
         dbgSessionNone: "(未初始化)",
         dbgModels: (main: string, aux: string) => `  主模型: ${main}  | 辅助模型: ${aux}`,
         dbgAuxNone: "(未配置)",
+        dbgReachable: (families: string) => `  可达厂商: ${families}`,
+        dbgReachableNone: "（无——跨厂路由需对方 key 在场）",
         dbgOn: "开",
         dbgOff: "关",
         dbgParallel: (on: string, conc: number, steps: number) =>
@@ -134,6 +152,8 @@ const OBS: Record<ObsLocale, Record<string, any>> = {
         dbgSessionNone: "(not initialized)",
         dbgModels: (main: string, aux: string) => `  Main model: ${main}  | Aux model: ${aux}`,
         dbgAuxNone: "(not configured)",
+        dbgReachable: (families: string) => `  Reachable providers: ${families}`,
+        dbgReachableNone: "(none — cross-provider routing needs the other family's key)",
         dbgOn: "on",
         dbgOff: "off",
         dbgParallel: (on: string, conc: number, steps: number) =>
@@ -343,6 +363,9 @@ export const inspectDebug = (sessionId: string, locale: ObsLocale = "zh"): strin
         t("dbgModels")(activeProvider.fallbackModel, activeProvider.auxModel ?? t("dbgAuxNone")),
         // ★ 智谱接入（方案 §1 收口 3，2026-12-21）：/debug 可见当前厂商与候选源（selectableModels 概览）
         `  provider: ${activeProvider.id}  selectable: [${activeProvider.selectableModels.join(", ")}]`,
+        // ★ #17 跨厂路由（方案 §3，2026-12-23）：双 key 下可达厂商可见——按 key 在场列另一家族，
+        //   免得用户看不到跨厂已生效（缺对方 key 不列，防列出不可达家族）
+        t("dbgReachable")(reachableOtherFamily(t)),
         `  dataDir: ${appConfig.dataDir}`,
         t("dbgParallel")(appConfig.parallelSafeTools ? t("dbgOn") : t("dbgOff"), appConfig.workflowConcurrency, appConfig.workflowMaxSteps),
         t("dbgUndo")(appConfig.undoEnabled ? t("dbgOn") : t("dbgOff"), appConfig.searchProvider || t("dbgSearchAuto")),

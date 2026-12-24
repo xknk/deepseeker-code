@@ -45,6 +45,8 @@ let sessionExistsFn: (id: string) => Promise<boolean> = async () => false;
 /** /model 选择器的内置候选清单（activate 动态 import 后赋值 = activeProvider.selectableModels——
  *  候选随 provider，智谱接入方案 §1 收口 5，2026-12-21）。模块级缺省仅覆盖 activate 前窗口。 */
 let selectableModels: string[] = ["deepseek-flash", "deepseek-v4-pro"];
+/** config.json `models` 键读取器（activate 期挂入 core 实现；未挂前空清单=回落自动并集）。 */
+let readGlobalConfigModelsForPicker: () => string[] = () => [];
 /** 全局默认模型名快照（activate 动态 import 后赋值 = activeProvider.fallbackModel；状态快照下发
  *  「生效模型」用。模块级缺省仅覆盖 activate 前窗口——扩展宿主无法提前感知 provider env）。 */
 let modelName = "deepseek-flash";
@@ -56,6 +58,13 @@ let modelName = "deepseek-flash";
 let isVisionEnabledFn: (modelId?: string) => boolean = () => true;
 /** per-workspace 持久化（模型选择等）；activate 赋值。 */
 let workspaceState: vscode.Memento | null = null;
+// ★ 跨重启偏好单源（2026-12-24）：prefs.json（双宿主与 CLI 同源）——未命名工作区窗口每次重启换
+//   workspaceStorage 身份，workspaceState 存不住偏好（用户每次开窗都得重设 /model //plan-model//lang）。
+//   恢复优先级 workspaceState 值（老用户迁移期回退）> prefs.json；保存双写（workspaceState 本窗内即时，
+//   prefs.json 跨重启）。activate step 2 动态载入 core 叶子（零 core import，chdir 前安全）。
+type UserPrefsLike = { locale?: string; model?: string; planModel?: string };
+let userPrefsCache: UserPrefsLike = {};
+let userPrefsUpdate: ((patch: Record<string, string | undefined>) => Promise<void>) | null = null;
 /** 全局状态栏 busy 指示（懒建）：任一页签执行中即显示旋转图标，面板被编辑器盖住时仍可见。 */
 let busyStatusBar: vscode.StatusBarItem | null = null;
 
@@ -359,12 +368,16 @@ const postState = (tab: ChatTab): void => {
 };
 
 /**
- * 模型候选清单（现读设置即生效；#16-③ 2026-12-22 改**并集**口径）：候选 = `models` ∪ `model` 设置值
- * ∪ 调用方传入的当前生效模型 ∪ activeProvider.selectableModels。旧语义「models 非空 = 全量替换内置」
- * 废除——默认模型/当前模型免重复登记即可被选到（自定义清单只追加，不再隐藏内置候选）。
+ * 模型候选清单（现读设置即生效；**models 主导口径**，2026-12-24 用户拍板「一切以 models 为主 +
+ * 两宿主统一 config.json」——推翻 #16-③ 的「只追加不隐藏」并集）：
+ * - 接管链（先到先接管）：VSCode `models` 设置 > **config.json `models` 键**（单源，与 CLI 同源）。
+ *   非空 → **全权接管**：候选 = 该清单 ∪ `model` 设置值 ∪ 当前生效模型——仅补后两者（防「当前模型
+ *   不在清单里」时选择器开天窗/丢「当前」标记），内置清单不再并入——配什么弹什么，多一个都不塞
+ *   （auto 并集对精心筛选清单的用户=覆盖意图，12-24 实证）。
+ * - 两层都空/未配 → 自动并集兜底：当前 ∪ model 设置值 ∪ 跨厂并集 selectableModels
+ *   （#17 双 key 发现路径，懒得配的用户开箱即得两家族）。
  * 脏条目防护沿用：设置 UI 里容易把整个 JSON 数组文本当成一个条目粘进来（含 [ ] " , 等字符），
- * 这类字符串不可能是合法模型 id，直接跳过；`current`（会话/计划期当前值）同样过防护再并入，
- * 选择器「当前」●标记才能匹配到候选（空串不并入）。剔完为空回退内置，防选择器开天窗。
+ * 这类字符串不可能是合法模型 id，直接跳过；`current` 同样过防护再并入。
  */
 function modelCandidates(current?: string): string[] {
   const cfg = vscode.workspace.getConfiguration("deepseekerCode");
@@ -374,10 +387,12 @@ function modelCandidates(current?: string): string[] {
     const t = m.trim();
     if (t && !/[[\]",]/.test(t) && !list.includes(t)) list.push(t);
   };
-  for (const m of cfg.get<unknown[]>("models") ?? []) push(m);
+  const configured = (cfg.get<unknown[]>("models") ?? []).filter((m) => typeof m === "string" && m.trim() && !/[[\]",]/.test(String(m).trim()));
+  const globalModels = readGlobalConfigModelsForPicker();
+  for (const m of (configured.length > 0 ? configured : globalModels)) push(m);
   push(cfg.get<string>("model"));
   push(current);
-  for (const m of selectableModels) push(m);
+  if (configured.length === 0 && globalModels.length === 0) for (const m of selectableModels) push(m);   // 两层都没配才并内置（跨厂并集）
   return list.length ? list : [...selectableModels];
 }
 
@@ -475,9 +490,10 @@ const makeCallbacks = (tab: ChatTab, revived?: ChatTabState): ChatHostCallbacks 
   },
 });
 
-/** 页签默认 UI 语言：/lang 持久化（workspaceState）> 设置项 deepseekerCode.locale > VS Code 显示语言。 */
+/** 页签默认 UI 语言：/lang 持久化（workspaceState 迁移回退 > prefs.json 单源）> 设置项 deepseekerCode.locale > VS Code 显示语言。 */
 const resolveDefaultLocale = (): "zh" | "en" => {
-  const saved = workspaceState?.get<string>("deepseekerCode.locale");
+  const saved = workspaceState?.get<string>("deepseekerCode.locale")
+    ?? (typeof userPrefsCache.locale === "string" ? userPrefsCache.locale : undefined);
   if (saved === "en" || saved === "zh") return saved;
   const cfg = vscode.workspace.getConfiguration("deepseekerCode").get<string>("locale");
   if (cfg === "en" || cfg === "zh") return cfg;
@@ -525,10 +541,12 @@ const adoptPanel = (
   persistedRestored = true;
   // 页签默认值：语言/模型（每个 Tab 的 host 各自应用同一份持久化偏好）
   tab.host.setLocale(defaultLocale);
-  const savedModel = workspaceState?.get<string>("deepseekerCode.model");
+  const savedModel = workspaceState?.get<string>("deepseekerCode.model")
+    ?? (typeof userPrefsCache.model === "string" && userPrefsCache.model ? userPrefsCache.model : undefined);
   if (savedModel) tab.host.setModel(savedModel);
-  // ★ /plan-model 跨重载恢复（方案 A，与 /model 同款）：键缺失/空串=未设
-  const savedPlanModel = workspaceState?.get<string>("deepseekerCode.planModel");
+  // ★ /plan-model 跨重载恢复（方案 A，与 /model 同款）：workspaceState 迁移回退 > prefs.json 单源；键缺失/空串=未设
+  const savedPlanModel = workspaceState?.get<string>("deepseekerCode.planModel")
+    ?? (typeof userPrefsCache.planModel === "string" && userPrefsCache.planModel ? userPrefsCache.planModel : undefined);
   if (savedPlanModel) tab.host.setPlanModel(savedPlanModel);
   return tab;
 };
@@ -1018,7 +1036,8 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
       break;
     case "setModel":
       h.setModel(String(msg.model ?? ""));
-      void workspaceState?.update("deepseekerCode.model", String(msg.model ?? "")); // 持久化收口：/model 直输与选择器两条路都落盘
+      void workspaceState?.update("deepseekerCode.model", String(msg.model ?? "")); // 持久化收口：/model 直输与选择器两条路都落盘（本窗内即时）
+      void userPrefsUpdate?.({ model: String(msg.model ?? "") || undefined }); // ★ 跨重启单源 prefs.json（未命名工作区窗口换 storage 身份存不住 workspaceState）
       postState(tab);
       break;
     case "pickModel":
@@ -1026,10 +1045,12 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
       break;
     case "setPlanModel": {
       // ★ /plan-model 收口（CC 多模型对齐方案 A，2026-12-18）：webview 直输/选择器/清除三条路统一走这里
-      //   （与 setModel 同款收口）。空串/undefined=清除；存 workspaceState 跨重载记住（与 /model 恒持久化同哲学）。
+      //   （与 setModel 同款收口）。空串/undefined=清除；双写 workspaceState（本窗）+ prefs.json（跨重启单源，
+      //   与 CLI 同键；清除=undefined 移除键，匹配 CLI「off/首项移除」语义）。
       const pm = typeof msg.model === "string" ? msg.model.trim() : "";
       h.setPlanModel(pm || undefined);
       void workspaceState?.update("deepseekerCode.planModel", pm);
+      void userPrefsUpdate?.({ planModel: pm || undefined });
       postState(tab);
       break;
     }
@@ -1050,10 +1071,11 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
       h.setThinkingLevel(msg.level as never);
       break;
     case "setLocale": {
-      // /lang 选择持久化（workspaceState，优先级最高）：重开页签/重载窗口不丢（与模型选择同模式）
+      // /lang 选择持久化（workspaceState 本窗 + prefs.json 跨重启单源，与 CLI 同键同语义）
       const l = msg.locale === "en" ? "en" : "zh";
       h.setLocale(l);
       void workspaceState?.update("deepseekerCode.locale", l);
+      void userPrefsUpdate?.({ locale: l });
       postState(tab); // 快照下发 locale：webview 比对后派发 ds-locale 重建静态文案
       break;
     }
@@ -1159,17 +1181,48 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   void context.workspaceState.update("deepseekerCode.activeProjectRoot", initialRoot);
   cleanImageTmp(); // 激活期清扫：上次会话/崩溃残留在用户临时目录里的过期贴图（>24h）
 
-  // —— 2. API Key 校验 + 注入（★ 必须在 step 4 动态 import core 之前——core 加载期即把 env 拍成定值）——
+  // —— 2. providers 配置组归一 + API Key 校验（★ 必须在 step 4 动态 import core 之前——core 加载期即把 env 拍成定值）——
   const cfg = vscode.workspace.getConfiguration("deepseekerCode");
-  // ★ 智谱接入（2026-12-21）：DEEP_SEEK_PROVIDER=zhipu 时改认 ZHIPU_API_KEY（仅 env——zhipu 下
-  //   VSCode 设置项不生效，方案 §3.6 定案）；此前只查 DEEP_SEEK_API_KEY，只配智谱 key 的机器
-  //   会被 initError 拦下。deepseek 路径原样不变（设置项 > env，真值才写回 env）。
+  // ★ providers 动态组（2026-12-24「一次改好」，#18 配置面前置）：deepseekerCode.providers（键=厂 id，
+  //   值 {apiKey, apiUrl, model, auxModel}）+ deepseekerCode.provider（默认厂）。优先级（逐字段，真值才写）：
+  //   组 > 旧扁平四项（apiKey/apiUrl/model/auxModel，deepseek 语义，兼容保留）> 裸 env。
+  //   统一经 core 的 applyProvidersConfig 写 env——env 仍是 core 唯一事实源，zhipu 从此也可经设置组配置
+  //   （取代旧「zhipu 不读设置、只走 env」口径；旧扁平四项维持 deepseek-only 语义不扩）。
+  //   providerEnv.ts 只依赖 node 内建，此处提前 import 不拉 core 链（chdir 前加载安全）。
+  const { applyProvidersConfig, applyGlobalProvidersConfig, readGlobalConfigModels } = await import("@/llm/providerEnv.ts");
+  // ★ 偏好单源叶子（同 providerEnv 纪律：node 内建 only）：activate 期读一次缓存（adoptPanel 是同步路径）
+  const prefsLeaf = await import("@/config/userPrefs.ts");
+  userPrefsCache = prefsLeaf.readUserPrefs() as UserPrefsLike;
+  userPrefsUpdate = prefsLeaf.updateUserPrefs;
+  readGlobalConfigModelsForPicker = readGlobalConfigModels;
+  const flat = {
+    apiKey: cfg.get<string>("apiKey"),
+    apiUrl: cfg.get<string>("apiUrl"),
+    model: cfg.get<string>("model"),
+    auxModel: cfg.get<string>("auxModel"),
+  };
+  const group = cfg.get<Record<string, unknown>>("providers") ?? {};
+  const merged: Record<string, unknown> = {
+    // 组字段覆盖扁平（同字段组值胜出；扁平独有字段照旧生效——现有配置零迁移）
+    deepseek: { ...flat, ...(typeof group.deepseek === "object" && group.deepseek !== null ? group.deepseek : {}) },
+  };
+  if (typeof group.zhipu === "object" && group.zhipu !== null) merged.zhipu = group.zhipu;
+  // ★ 单源（2026-12-24 用户拍板「合到一个地方」+ 当晚 401 事故加固）：**先落 config.json（覆盖语义），
+  //   再落 VSCode 设置（真值覆盖）**——终态优先级 VSCode 设置（组>扁平）> config.json > 裸 env。
+  //   顺序反不得：旧实现「设置先行 + onlyIfUnset 回填」会让宿主进程启动期快照里的陈旧 env（注册表项
+  //   已删但 explorer 未收广播刷新 → 旧官方 key/URL 在进程 env 里一直活着）反压 config.json——
+  //   12-24 蚂蚁 key 恒 401 的根因（报错 key 尾 3c4c=已废弃官方 key，config.json 的蚂蚁 key 没进场）。
+  //   CLI 不受影响（preload-config 维持 env 逃生通道语义）。
+  applyGlobalProvidersConfig();
+  applyProvidersConfig(merged, { defaultProvider: cfg.get<string>("provider") });
+
+  // ★ 智谱接入（2026-12-21）：DEEP_SEEK_PROVIDER=zhipu 时改认 ZHIPU_API_KEY（组归一后 env 即含组值，
+  //   此处只读 env）。此前只查 DEEP_SEEK_API_KEY，只配智谱 key 的机器会被 initError 拦下。
   const isZhipuProvider = (process.env.DEEP_SEEK_PROVIDER || "").trim() === "zhipu";
   const apiKey = isZhipuProvider
     ? (process.env.ZHIPU_API_KEY || "").trim()
-    : (cfg.get<string>("apiKey") || process.env.DEEP_SEEK_API_KEY || "").trim();
+    : (process.env.DEEP_SEEK_API_KEY || "").trim();
   initError = apiKey ? null : envT(isZhipuProvider ? "initErrorNoZhipuKey" : "initErrorNoKey");
-  if (!isZhipuProvider && apiKey) process.env.DEEP_SEEK_API_KEY = apiKey; // ★ 修原 bug：仅在真值时写，避免空串覆盖 env
 
   // —— 3. 注入其余配置（VSCode 设置项 → env；优先级：设置项 > 环境变量 > core 默认）——
   /** 仅在配置值为真值时写 env（空串/0=未配置，保留 env 回退）。 */
@@ -1177,9 +1230,6 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
     const s = (v ?? "").trim();
     if (s) process.env[envKey] = s;
   };
-  setEnvIfSet("DEEP_SEEK_API_URL", cfg.get<string>("apiUrl"));
-  setEnvIfSet("DEEP_SEEK_MODEL", cfg.get<string>("model"));
-  setEnvIfSet("DEEP_SEEK_AUX_MODEL", cfg.get<string>("auxModel"));
   setEnvIfSet("SEARCH_PROVIDER", cfg.get<string>("searchProvider")); // web_search 后端（web.ts pickSearchProvider 直读 env）
   setEnvIfSet("DEEP_SEEK_REASONING_EFFORT", cfg.get<string>("reasoningEffort"));
   if (cfg.get<string>("thinking") === "off") process.env.DEEP_SEEK_THINKING = "0"; // 默认开；仅 off 关
@@ -1193,7 +1243,7 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
 
   // —— 4. 加载 core 模块（chdir 已完成；但 config 可能已被顶部静态 import 链提前加载，
   //     模块加载期 cwd 口径不可信——存储分桶键以下方钩子重导为准，勿依赖此处 cwd） ——
-  const [{ initEngine }, { agentTools }, { setAllowedWorkspaceRoots }, { trustDir, readTrustedDirs, untrustDir }, { listCommands }, inspect, { listOutputStyles }, {}, { activeProvider }, { appConfig: coreAppConfig, deriveWorkspaceKey }, { sessionExists: coreSessionExists }] = await Promise.all([
+  const [{ initEngine }, { agentTools }, { setAllowedWorkspaceRoots }, { trustDir, readTrustedDirs, untrustDir }, { listCommands }, inspect, { listOutputStyles }, {}, { activeProvider }, { crossProviderSelectableModels }, { appConfig: coreAppConfig, deriveWorkspaceKey }, { sessionExists: coreSessionExists }] = await Promise.all([
     import("@/bootstrap.ts"),
     import("@/tool/index.ts"),
     import("@/tool/guard.ts"),
@@ -1203,6 +1253,7 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
     import("@/outputStyles/registry.ts"),
     import("@/llm/createModel.ts"),
     import("@/llm/model.ts"),   // ★ activeProvider（智谱接入方案 §1 收口 5，2026-12-21——createModel 无此导出）
+    import("@/llm/providerRoute.ts"),   // ★ #17 跨厂并集候选（2026-12-23：CLI picker 与本快照同源读取，勿两处各写一份）
     import("@/config/index.ts"),
     import("@/session/store.ts"),
   ]);
@@ -1238,7 +1289,11 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   readTrustedDirsFn = readTrustedDirs;
   untrustDirFn = untrustDir;
   sessionExistsFn = coreSessionExists;
-  selectableModels = activeProvider.selectableModels;   // ★ 候选随 provider（智谱接入方案 §1 收口 5，2026-12-21）
+  // ★ #17 跨厂路由（方案 §4 / S8，2026-12-23）：快照升级为跨厂并集 helper（对方 key 在场才并对方
+  //   家族）——双 key 下 VSCode 选择器列得出对方家族 id，与 CLI picker 同源（core 单一实现）。
+  //   注意 activate 期快照语义不变：追加 key 后需 reload 才刷新（与既有快照口径一致）。
+  //   VSCode 设置项 model/auxModel 在 zhipu 下不生效（走 env）——切模型走 /model 或本选择器。
+  selectableModels = crossProviderSelectableModels();
   modelName = activeProvider.fallbackModel;             // ★ 初始「生效模型」= 厂商默认（zhipu 下不再错显 deepseek id）
   // ★ 后台任务指示器：注册表访问器（同批动态 import，引擎未就绪期间胶囊恒隐藏）
   const bgRegistry = await import("@/tool/registry/background.ts");
