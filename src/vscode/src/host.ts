@@ -379,7 +379,11 @@ export class ChatHost {
     registerWakeDriver(regSid, async () => {
       if (this.sessionId !== regSid) return;
       this.sink({ type: "info", text: "🤖 子代理完成，自动唤醒主会话继续…" });
-      await this.runOnce(AGENT_DONE_SENTINEL, false);
+      // ★ 唤醒轮跟随当前计划模式态 + 结束后消费计划信号（2026-12-24 真机发现：旧代码硬编码 false 且
+      //   不消费 enter/exit_plan_mode——评估循环中唤醒轮调 enter_plan_mode 信号被丢，host 没切计划模式，
+      //   修订在普通轮裸跑、/plan-model 计划期模型失效；与 submit 同构，详见 drainPlanSignals）。
+      await this.runOnce(AGENT_DONE_SENTINEL, this.planMode);
+      await this.drainPlanSignals();
     });
     try {
       await handleUnifiedChat(
@@ -523,24 +527,30 @@ export class ChatHost {
       }
     } else {
       await this.runOnce(wireText, false, false, attachments);
-      // ★ 模型在普通轮可能：(a) 调 exit_plan_mode 直接提交方案（系统提示词鼓励，自行只读调研后）；
-      //   (b) 调 enter_plan_mode 请求进入计划模式。先看方案（exit）——若已提交则直接走方案审批弹窗，
-      //   否则看是否请求进入计划模式。与 CLI useChatState 一致，避免退回纯文本方案而无按钮可点。
-      const proposed = this.takeProposedPlan();
-      if (proposed != null) {
-        await this.presentPlanAndImplement(proposed);
-      } else {
-        const enterReason = this.takeEnterPlanRequest();
-        if (enterReason != null) {
-          this.sink({ type: "info", text: this.t("planEnterSwitched")(enterReason) });
-          this.planMode = true;
-          const kept = await this.runPlanStage(ENTER_PLAN_RESEARCH_PROMPT);
-          // 仅「已接受执行」恢复原模式；拒绝（继续规划）保持计划模式开启（对齐 Claude Code）。
-          if (kept) {
-            this.planMode = false;
-            this.sink({ type: "mode.change", planMode: false });
-          }
-        }
+      await this.drainPlanSignals();
+    }
+  }
+
+  /** 普通轮结束后的计划信号消费（2026-12-24 从 submit 抽出——唤醒轮共用）：exit_plan_mode 直提方案
+   *  → 方案审批条；enter_plan_mode → 切计划模式补调研轮（走 /plan-model 计划期模型）。
+   *  ★ 真机实证（用户评估循环测试）：旧代码只在 submit 消费信号——子代理完成后的唤醒轮调
+   *    enter_plan_mode 时信号被丢，host 没切计划模式，修订在普通轮裸跑、计划期模型失效
+   *    （usageLog 实证修订轮走会话模型而非 planModel）。唤醒轮与 submit 同构消费，两端（VSCode/CLI）同修。 */
+  private async drainPlanSignals(): Promise<void> {
+    const proposed = this.takeProposedPlan();
+    if (proposed != null) {
+      await this.presentPlanAndImplement(proposed);
+      return;
+    }
+    const enterReason = this.takeEnterPlanRequest();
+    if (enterReason != null) {
+      this.sink({ type: "info", text: this.t("planEnterSwitched")(enterReason) });
+      this.planMode = true;
+      const kept = await this.runPlanStage(ENTER_PLAN_RESEARCH_PROMPT);
+      // 仅「已接受执行」恢复原模式；拒绝（继续规划）保持计划模式开启（对齐 Claude Code）。
+      if (kept) {
+        this.planMode = false;
+        this.sink({ type: "mode.change", planMode: false });
       }
     }
   }

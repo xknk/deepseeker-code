@@ -659,7 +659,11 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
             setBusy(true);
             pushInfo("🤖 子代理完成，自动唤醒主会话继续…");
             try {
-                await runOnce(sid, AGENT_DONE_SENTINEL, false);
+                // ★ 唤醒轮跟随当前计划模式态（2026-12-24 真机发现：唤醒轮曾硬编码 false——计划模式中
+                //   子代理完成后的唤醒会以普通轮裸跑），并在结束后消费计划信号（enter/exit_plan_mode），
+                //   与 submit 同构——否则唤醒轮里的 enter_plan_mode 信号被丢，修订轮吃不到 /plan-model。
+                await runOnce(sid, AGENT_DONE_SENTINEL, planModeRef.current);
+                await drainPlanSignals(sid);
             } finally {
                 if (turnGenRef.current === myGen) setBusy(false);
             }
@@ -716,6 +720,7 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
 
     /** 计划模式一轮：只读调研 → 取方案 → 审批 → 接受则实现。researchPrompt 为发起新一轮的文本。
      *  返回 true=已接受执行 / false=拒绝（留在计划模式）或未产出方案。 */
+
     const runPlanStage = useCallback(async (sid: string, researchPrompt: string): Promise<boolean> => {
         await runOnce(sid, researchPrompt, true);
         const plan = takeProposedPlan();
@@ -739,7 +744,27 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
     }, [pushUser, pushInfo]);
 
     /** 提交一轮对话。计划模式下走两阶段（调研 → 方案审批 → 实现）；模型亦可在普通轮主动请求进入计划模式。 */
-    const submit = useCallback(async (content: string) => {
+        /** 普通轮结束后的计划信号消费（2026-12-24 从 submit 抽出——唤醒轮共用）：exit_plan_mode 直提方案
+     *  → 方案审批弹窗；enter_plan_mode → 切计划模式补调研轮（走 /plan-model 计划期模型）。真机发现：
+     *  评估循环中子代理完成唤醒轮调 enter_plan_mode，旧代码只在 submit 消费信号——唤醒轮信号被丢，
+     *  host 没切计划模式，修订在普通轮裸跑、计划期模型失效（usageLog 实证修订轮走会话模型）。 */
+    const drainPlanSignals = useCallback(async (sid: string): Promise<void> => {
+        const proposedPlan = takeProposedPlan();
+        if (proposedPlan != null) {
+            await approveAndImplement(sid, proposedPlan);
+            return;
+        }
+        const enterReason = takeEnterPlanRequest();
+        if (enterReason != null) {
+            pushInfo(S.planEnterSwitched(enterReason));
+            planModeRef.current = true;
+            const kept = await runPlanStage(sid, ENTER_PLAN_RESEARCH_PROMPT);
+            // 仅「已接受执行」恢复原模式；拒绝（继续规划）保持计划模式开启（对齐 CC 闭环）
+            if (kept) planModeRef.current = false;
+        }
+    }, [pushInfo, runPlanStage, takeEnterPlanRequest, takeProposedPlan, approveAndImplement]);
+
+const submit = useCallback(async (content: string) => {
         const text = content.trim();
         if (!text || busy) return;
         // ★ busy 在此显式置 true 并以 try/finally 兜底复位：保证任何 await 抛错时 busy 不被遗留为 true
@@ -761,23 +786,7 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
                 if (kept) planModeRef.current = false;
             } else {
                 await runOnce(sid, text, false);
-                // ★ 模型在普通轮可能：(a) 调 exit_plan_mode 直接提交方案（自行只读调研后）；(b) 调 enter_plan_mode
-                //   请求进入计划模式。两者都在 runOnce 返回后处理。先看方案（exit）——若已提交则直接走审批弹窗，
-                //   否则看是否请求进入计划模式。这样无论模型走哪条路径都收敛到方案审批，不会退回纯文本方案。
-                const proposedPlan = takeProposedPlan();
-                if (proposedPlan != null) {
-                    await approveAndImplement(sid, proposedPlan);
-                } else {
-                    const enterReason = takeEnterPlanRequest();
-                    if (enterReason != null) {
-                        pushInfo(S.planEnterSwitched(enterReason));
-                        planModeRef.current = true;
-                        const kept = await runPlanStage(sid, ENTER_PLAN_RESEARCH_PROMPT);
-                        // ★ 仅「已接受执行」恢复原模式；拒绝（继续规划）则保持计划模式开启，
-                        //   用户继续输入修订反馈即可（对齐 Claude Code 拒绝后留在计划模式的闭环）。
-                        if (kept) planModeRef.current = false;
-                    }
-                }
+                await drainPlanSignals(sid);
             }
         } finally {
             // ★ 代际守卫：被中止安全网强制复位、或已被新一轮接管时（gen 变化）不再复位 busy，避免误伤新轮。
