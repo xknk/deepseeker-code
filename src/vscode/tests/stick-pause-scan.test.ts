@@ -22,8 +22,8 @@ const stateSrc = readFileSync(join(HERE, "..", "src", "webview", "state.js"), "u
 
 test("守门：wheel 上滚打 stickPaused 暂停标（打架治理）", () => {
     assert.ok(
-        /addEventListener\("wheel", \(e\) => \{\s*if \(e\.deltaY < 0\) state\.stickPaused = true;/.test(rowsSrc),
-        "rows.js 须监听 #messages 的 wheel：deltaY<0（上滚）→ stickPaused=true（用户显式停跟随）",
+        /addEventListener\("wheel", \(e\) => \{\s*if \(e\.deltaY < 0 && messagesEl\(\)\.scrollTop > 0\) state\.stickPaused = true;/.test(rowsSrc),
+        "rows.js 须监听 #messages 的 wheel：deltaY<0 且 scrollTop>0 → stickPaused=true（用户显式停跟随；无滚动条时滚轮上滚不算意图，否则标记永无解除口）",
     );
     assert.ok(
         /stickPaused: false, \/\/ 用户上滚暂停跟随/.test(stateSrc),
@@ -40,8 +40,12 @@ test("守门：stickNow 恒等入 !state.stickPaused（暂停时一切自动落�
 
 test("守门：回到底部即解除暂停（scroll 解除口）+ 程序化落底解除", () => {
     assert.ok(
-        /if \(state\.stickPaused && nearBottom\(\)\) state\.stickPaused = false;/.test(rowsSrc),
-        "scroll 监听须在回到底部时解除暂停（否则发送后的流式不再跟底）",
+        /if \(state\.stickPaused && movedDown && elNow\.scrollHeight - topNow - elNow\.clientHeight <= 2\) state\.stickPaused = false;/.test(rowsSrc),
+        "scroll 解除口必须是「向下滚(movedDown) 且 距底≤2px」——nearBottom() 的 100px 窗与打架窗口同宽，会当场清掉 wheel 刚打的标（矩阵实锤）",
+    );
+    assert.ok(
+        /const movedDown = topNow >= lastMsgsTop;/.test(rowsSrc),
+        "解除口须带方向判定（movedDown，lastMsgsTop 前值对比）——纯「在底部」不含向下滚语义",
     );
     const scrollIdx = rowsSrc.indexOf('addEventListener("scroll"');
     const wheelIdx = rowsSrc.indexOf('addEventListener("wheel"');

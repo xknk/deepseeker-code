@@ -91,17 +91,17 @@ test("守门：mdDenyNotePh 词表串 zh/en 两表各存在（#18-B2）", () => 
 });
 
 test("守门：选项组同源 optionGroupFor——导航+渲染共用、窄组收窄（#18-A1）", () => {
-    assert.ok(/const optionGroupFor = \(toolName\)/.test(modalsSrc), "modals.js 须定义 optionGroupFor（A1 场景化选项组）");
+    assert.ok(/const optionGroupFor = \(toolName, cause\)/.test(modalsSrc), "modals.js 须定义 optionGroupFor（A1 场景化选项组；2026-12-25 起 cause 同源——sensitive-file 窄组）");
     assert.ok(
         /toolName === "read_mcp_resource" \|\| toolName === "get_mcp_prompt"/.test(modalsSrc),
         "read_mcp_resource/get_mcp_prompt 须收窄至 允许本次/拒绝（假按钮，已拍板）",
     );
     const navFn = modalsSrc.slice(modalsSrc.indexOf("function bindApprovalKeydown"), modalsSrc.indexOf("function sendApproval"));
     assert.ok(
-        navFn.includes("optionGroupFor(state.pendingApproval.toolName)"),
+        navFn.includes("optionGroupFor(state.pendingApproval.toolName, state.pendingApproval.cause)"),
         "键盘导航须取 optionGroupFor 同源组（防选到隐藏项/下标错位）",
     );
     const renderFn = modalsSrc.slice(modalsSrc.indexOf("function renderApproval"), modalsSrc.indexOf("// ———————— 提问条"));
-    assert.ok(renderFn.includes("optionGroupFor(p.toolName)"), "renderApproval 渲染须取 optionGroupFor 同源组");
+    assert.ok(renderFn.includes("optionGroupFor(p.toolName, p.cause)"), "renderApproval 渲染须取 optionGroupFor 同源组");
     assert.ok(!/const APPROVAL_DECISIONS = \[/.test(modalsSrc), "旧静态 APPROVAL_DECISIONS 全表须退役（防两份清单分叉）");
 });

@@ -57,9 +57,15 @@ const syncStuckRows = () => {
     h.classList.toggle("stuck", pinned);
   }
 };
+let lastMsgsTop = messagesEl().scrollTop;
 messagesEl().addEventListener("scroll", () => {
-  // ★ 上滚暂停跟随的解除口：用户滚回底部即恢复自动跟随（否则暂停标记会让发送后的流式不再跟底）
-  if (state.stickPaused && nearBottom()) state.stickPaused = false;
+  // 解除口：必须「向下滚 且 真到底（≤2px）」才解除——nearBottom() 的 100px 窗口与打架窗口同宽，
+  //   上滚 60px 后的首个 scroll 事件同样命中它，会把 wheel 刚打的暂停标当场清掉（12-25 浏览器矩阵实锤）。
+  const elNow = messagesEl();
+  const topNow = elNow.scrollTop;
+  const movedDown = topNow >= lastMsgsTop;
+  lastMsgsTop = topNow;
+  if (state.stickPaused && movedDown && elNow.scrollHeight - topNow - elNow.clientHeight <= 2) state.stickPaused = false;
   // ★ backlog 懒补挂：接近顶部即补一批（同步执行——补挂自身平移 scrollTop，用户继续上滚无缝衔接）
   if (state.backlog.length && messagesEl().scrollTop < BACKLOG_TRIGGER_PX) prependBacklogChunk();
   requestAnimationFrame(syncStuckRows);
@@ -68,9 +74,11 @@ messagesEl().addEventListener("scroll", () => {
 //   「变更前 100px 内贴底就落底」，用户在阈值窗口内上滚（一两格滚轮 ~60px）会被下一次 flush
 //   拉回底部——反复打架直到一次滚出窗口才能逃逸。wheel 上滚是显式用户意图信号（程序化 stickTo
 //   只改 scrollTop 不产生 wheel 事件，不会自触），打上暂停标记后 stickNow 恒 false，视口归用户；
-//   滚回底部（scroll 判定）/发送消息（user 行强制 stick → scrollToBottom 解除）自然恢复。
+//   ★ scrollTop > 0 门：内容不满一屏（无滚动条）时滚轮上滚不产生 scroll 事件，若此时也打标，
+//   标记永无解除口 → 下条长回复不再跟随（同日矩阵回归实锤）——没滚动的上滚不算意图。
+//   滚回底部（向下滚且距底≤2px）/发送消息（user 行强制 stick → scrollToBottom 解除）自然恢复。
 messagesEl().addEventListener("wheel", (e) => {
-  if (e.deltaY < 0) state.stickPaused = true;
+  if (e.deltaY < 0 && messagesEl().scrollTop > 0) state.stickPaused = true;
 }, { passive: true });
 // ★ 兜底重刷：rebuildRow（整行 replaceWith）/turn 折叠/回放重建都会变更行几何但不触发 scroll
 //   事件——只靠滚动打标的话，钉住态滞留/缺失直到下次滚动。监听 childList 兜底（本函数只切
