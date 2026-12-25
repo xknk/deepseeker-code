@@ -220,31 +220,28 @@ const diagnoseOldStr = (content: string, oldBlock: string): string => {
  * edit_file 写入前的「缩进基线对齐」：以 old_str 在文件里的真实缩进为基线，重新对齐 new_str。
  *
  * 解决痛点：模型给的 new_str 常丢失基础缩进（本该 2 层缩进却写成顶格），工具原样写入 → 代码顶格、与上下文错位。
- * 算法：去掉 new_str 所有非空行的「公共前导空白」（dedent，保留内部相对层级），再统一补上真实基线 baseIndent。
- *   - new_str 缩进本来就正确：公共前导恰好等于基线，dedent 后补回 → 原样不破坏；
+ * 算法：以 new_str【首个非空行】的前导空白为模型的残基（dedent 基准，保留内部相对层级），再统一补上真实基线。
+ *   - new_str 缩进本来就正确：首行前导恰好等于基线，dedent 后补回 → 原样不破坏；
  *   - new_str 丢了基线（顶格 / 基线偏浅）：dedent 去残基 + 补真实基线 → 修复顶格。
- * 不做 tab↔空格深度折算（避免猜 tabSize 改坏代码），仅对齐基线；内部增量若与基线单位不同可能略歪，但绝不顶格。
+ * ★ 基准取首行而非全块公共前缀（2026-12-25 lg-wms-admin 255 轮死循环实证）：块内合法的更浅行
+ *   （如收尾 `}` 回到顶层）会把公共前缀拉塌成空 → 旧行为给全块强加基线（`}` 被顶进缩进、字段被
+ *   再压一层）→ 模型照坏状态重写 → 再被改坏，复利式恶化直至整文件重写。现更浅于首行基准的行
+ *   （不含公共前缀者）原样透传，不做平移——收尾括号类合法 dedent 得以幸存。
+ * 不做 tab↔空格深度折算（避免猜 tabSize 改坏代码），仅对齐基线；空行原样（不补前导，避免无意义尾随空白）。
  *
  * @param newStr    模型给的 new_str（已去 CRLF）
  * @param baseIndent old_str 第一非空行在文件里的真实前导空白（缩进基线，如 "\t\t" / "    "）
  */
 const reindentToBase = (newStr: string, baseIndent: string): string => {
     const lines = newStr.split("\n");
-    const nonBlank = lines.filter(l => l.trim() !== "");
-    if (nonBlank.length === 0) return newStr; // 全空行，不动
-    // 求所有非空行前导空白的最长公共前缀（字符级，不折算 tab 宽度）
-    let common = nonBlank[0].match(/^[ \t]*/)?.[0] ?? "";
-    for (const l of nonBlank) {
-        const lead = l.match(/^[ \t]*/)?.[0] ?? "";
-        let i = 0;
-        while (i < common.length && i < lead.length && common[i] === lead[i]) i++;
-        common = common.slice(0, i);
-        if (common === "") break;
-    }
-    // dedent 去掉公共前导，再统一补真实基线；空行原样（不补前导，避免无意义尾随空白）
+    const first = lines.find(l => l.trim() !== "");
+    if (!first) return newStr; // 全空行，不动
+    // 模型残基 = 首个非空行的前导空白（非全块公共前缀——防合法浅行拉塌，见上注）
+    const common = first.match(/^[ \t]*/)?.[0] ?? "";
+    // dedent 去掉首行基准，再统一补真实基线；不含基准前缀的更浅行（收尾括号等）原样透传不平移
     return lines.map(l => {
         if (l.trim() === "") return l;
-        return baseIndent + (l.startsWith(common) ? l.slice(common.length) : l);
+        return l.startsWith(common) ? baseIndent + l.slice(common.length) : l;
     }).join("\n");
 };
 

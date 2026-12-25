@@ -66,3 +66,50 @@ describe("applyOneEditToContent — 行尾空白归一路径：前导缩进可�
         assert.equal(lines[3], "\t\t\textra: 1,", "相对层级可信：3tab 原样保留（非锚定回 2tab）");
     });
 });
+
+describe("reindentToBase 首行基准（2026-12-25 lg-wms-admin 255 轮 ¥70 死循环回归）", () => {
+    it("块内合法浅行（收尾 } 顶格）不再被公共前缀拉塌强加基线——死循环起点", () => {
+        const file = [
+            "export interface MoveStockItem {",
+            "  id: string;",
+            "  checkTime: string;",
+            "  texture: string;",
+            "}",
+        ].join("\n");
+        const r = applyOneEditToContent(file, "  checkTime: string;\n  texture: string;\n}",
+            "  checkTime: string;\n  texture: string;\n  originInTime?: string;\n}", false);
+        assert.ok(r.ok, "精确命中");
+        const lines = (r.content ?? "").split("\n");
+        assert.equal(lines[4], "  originInTime?: string;");
+        assert.equal(lines[5], "}", "收尾 } 保持 0 缩进（旧行为被公共前缀塌陷顶到 2 空格）");
+        assert.ok(!(r.content ?? "").includes("\n  }"), "不得出现被缩进的大括号");
+    });
+
+    it("复利恶化回归：文件已被旧 bug 改坏（字段 4 空格 + } 2 空格）→ 模型写对的干净块原样落盘", () => {
+        const corrupted = [
+            "export interface MoveStockItem {",
+            "  id: string;",
+            "  checkUserName: string;",
+            "    checkTime: string;",
+            "    texture: string;",
+            "    originInTime?: string;",
+            "  }",
+        ].join("\n");
+        const r = applyOneEditToContent(corrupted,
+            "  checkUserName: string;\n    checkTime: string;\n    texture: string;\n    originInTime?: string;\n  }",
+            "  checkUserName: string;\n  checkTime: string;\n  texture: string;\n  originInTime?: string;\n}", false);
+        assert.ok(r.ok);
+        const lines = (r.content ?? "").split("\n");
+        assert.equal(lines[3], "  checkTime: string;", "模型修复的 2 空格原样保留（旧行为再压到 4 空格）");
+        assert.equal(lines[6], "}");
+    });
+
+    it("顶格修复语义保留：new_str 全顶格 + 文件基线 2 空格 → 仍统一补基线", () => {
+        const file = "export interface A {\n  b: string;\n  c: string;\n}";
+        const r = applyOneEditToContent(file, "  b: string;\n  c: string;", "b: string;\nc: string;\nd: string;", false);
+        assert.ok(r.ok);
+        const lines = (r.content ?? "").split("\n");
+        assert.equal(lines[1], "  b: string;");
+        assert.equal(lines[3], "  d: string;", "顶格块仍被补上基线（原修复目标不回归）");
+    });
+});
