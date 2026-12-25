@@ -96,6 +96,10 @@ export interface TraceBase {
                                                             //   只记不动作）；其余 fence 恒 'fired'（§2.2② 施工单 2026-11-13）
         zeroInfoStreakAtFire?: number;  // 卡 A v2 would_fire 随附：触发时刻连续零新信息轮数（影子期回测定 K1/K2 用）
         v1CollisionsAtFire?: number;    // 卡 A v2 would_fire 随附：触发时刻 v1 字面撞键累计（对照指标，§二-27 仅记录不触发）
+        // —— llm.error 消息形状指纹（2026-12-25「压缩完不干活」取证）——
+        // 400 类端点拒绝定位毒消息的地面真值：每条消息 role/tool_calls 配对 id/内容形态与长度/扩展字段，
+        // 串接截断 1600。离线用盘上数据重建全 200、活对象才 400 的教训：没有形状指纹只能黑盒猜。
+        msgShape?: string;
     };
     // 商业级大模型 Agent 上下文可观测性的灵魂计费数据资产
     usage?: {

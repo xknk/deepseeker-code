@@ -552,7 +552,22 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
         events({
             sessionId,
             eventType: 'llm.error',
-            metadata: { depth, decisionSource: llmDecisionSource, ok: false, durationMs: performance.now() - startTime, attempt: round },
+            metadata: {
+                depth, decisionSource: llmDecisionSource, ok: false, durationMs: performance.now() - startTime, attempt: round,
+                // ★ 消息形状指纹（2026-12-25「压缩完不干活」取证）：400 类端点拒绝需要知道请求里每条消息的
+                //   形状（role/tool_calls 配对 id/内容形态与长度/扩展字段）才能定位毒消息——离线用盘上数据
+                //   重建全 200、活对象才 400 的教训：没有形状指纹就没有地面真值，只能整段黑盒猜。
+                msgShape: (message as any[]).map((m: any) => {
+                    const tc = Array.isArray(m?.tool_calls) ? `+tc[${m.tool_calls.map((c: any) => c?.id ?? '?').join(',')}]` : '';
+                    const tid = m?.tool_call_id ? `(${m.tool_call_id})` : '';
+                    const c = m?.content;
+                    const cs = Array.isArray(c) ? `parts[${c.map((p: any) => p?.type ?? '?').join(',')}]`
+                        : typeof c === 'string' ? `str${c.length}`
+                        : c == null ? 'null' : typeof c;
+                    const extra = Object.keys(m ?? {}).filter(k => !['role', 'content', 'tool_calls', 'tool_call_id'].includes(k)).join('/');
+                    return `${m?.role}${tc}${tid}:${cs}${extra ? `!${extra}` : ''}`;
+                }).join(' | ').slice(0, 1600),
+            },
             payload: { input: msgText(message[message.length - 1].content), output: err.message },   // ★ 多模态：文本视图
         });
         // ★ Sentry Agent Tracing（挑战赛集成，默认关闭）：推理失败上报 Sentry Issues（带轮次/会话上下文）；

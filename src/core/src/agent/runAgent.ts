@@ -148,6 +148,8 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
     let round = 0;
     let lastContent: string | undefined = "";
     let stopReason: 'normal' | 'aborted' | 'error' | 'repeat' | 'limit' = 'normal';
+    // ★ 压缩后 400 恢复重试标记（2026-12-25「压缩完不干活」韧性）：每 run 至多一次——见错误分支注。
+    let postCompact400Retried = false;
     // ★ 预算硬截断标记（成本信任链第二环 E2）：true 时 final 提示 /budget 可调，结算单行同步标注
     let budgetTruncated = false;
     // ★ D5 三轮（8bdb712 遗留项工单 2026-11-03）：degraded/markDegraded 上提到函数体顶部——主循环里
@@ -347,6 +349,11 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             // ★ M1（缓存塌方治理，2026-11-04）：本轮窗口治理判定快照——ensureFitsWindow 每轮必经
             //   onWindowCheck 产出（含 noop，全路径覆盖），随下方 streamInference 的 llm.request 落 trace 三值。
             let lastWindowCheck: WindowCheckInfo | undefined;
+            // ★ 压缩后 400 恢复重试的快照（2026-12-25「压缩完不干活」韧性）：窗口治理前留一份【结构】快照
+            //   （纯引用拷贝，零内容成本）——压缩把 messageArr 重排/裁剪后，若紧随的请求被端点 400 拒
+            //   （4955399f 实证：压缩提交成功→请求 12 条消息被拒「messages 参数非法」→170 轮 run 即死），
+            //   恢复快照结构重试一次。压缩前的结构本就被端点接受（上一轮同构请求 200），毒必在重排产物。
+            const preWindowSnapshot = [...message];
             try {
                 // 判断是否需要压缩上下文并触发摘要
                 await ensureFitsWindow(
@@ -417,7 +424,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             // ★ 流式推理抽出到 streamInference.ts：yield text.delta/thinking.delta/text.reset，return InferenceResult。
             //   yield* 委托透传流式事件并取 return value（内含 idle/API/context_length 三道有限重试、abort partial 落盘、
             //   llm.request/response/error 埋点、assistantMessage 拼装）。final 永远在此处 yield，streamInference 不 yield final。
-            const infResult: InferenceResult = yield* streamInference({
+            let infResult: InferenceResult = yield* streamInference({
                 message, nudgeMsg, sessionId, depth, round, startTime,
                 userDecisionSource, llmDecisionSource, signal,
                 cleanedToolSchemas, model: options.model, thinkingLevel: options.thinkingLevel,
@@ -432,6 +439,36 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 return;
             }
             if (infResult.kind === 'error') {
+                const errMsg = infResult.error instanceof Error ? infResult.error.message : String(infResult.error ?? '');
+                // ★ 压缩后 400 恢复重试（2026-12-25 真机 4955399f「压缩完不干活」韧性）：压缩提交成功、
+                //   紧随请求被端点 400 拒（「messages 参数非法」）→ 170 轮 run 即死。而盘上同一份历史经
+                //   恢复链重建的请求全部 200（离线双探针实证）——毒在压缩重排的活结构里。恢复 preWindow
+                //   快照结构（压缩前形态，上一轮同构请求刚被接受过）重试一次；再失败才走原 error 收尾。
+                //   错误发生在流式首字节之前（无 text.delta 已发），重试 UI 干净。每 run 至多一次防循环。
+                if (depth === 0 && !postCompact400Retried
+                    && lastWindowCheck?.decision === 'compact'
+                    && /\b400\b|参数非法|messages 参数/.test(errMsg)) {
+                    postCompact400Retried = true;
+                    console.warn(`⚠️ [压缩后 400 恢复] ${errMsg.slice(0, 160)}——恢复压缩前结构重试一次`);
+                    message.length = 0;
+                    message.push(...preWindowSnapshot);
+                    infResult = yield* streamInference({
+                        message, nudgeMsg, sessionId, depth, round, startTime,
+                        userDecisionSource, llmDecisionSource, signal,
+                        cleanedToolSchemas, model: options.model, thinkingLevel: options.thinkingLevel,
+                        events, keepRecentUnits, compactRatio, modelWindow, toolsTokens,
+                        onUIEvent: options.onUIEvent,
+                        onAuxUsage: reportAuxUsage,
+                        windowCheck: lastWindowCheck,
+                    });
+                }
+            }
+            if (infResult.kind === 'aborted') {
+                // partialText 由 streamInference 在仅文本无半截 tool_call 时落盘后带回；异常路径中止则空，回落 lastContent
+                yield { type: 'final', text: infResult.partialText || lastContent || agentT().abortedFinal };
+                return;
+            }
+            if (infResult.kind === 'error') {
                 stopReason = 'error';
                 // ★ 连接级失败单独成 final（2026-12-09 代理关闭实证）：streamInference 已把 cause 根因拼进
                 //   message，这里带出取代无信息的「发生错误」——用户当场可见 ECONNREFUSED 127.0.0.1:7897
@@ -440,9 +477,12 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 // ★ 流中断单独成档（2026-12-14 生产 eea88ee6 实证）：undici 在响应体传输中途被掐断时抛裸
                 //   `terminated`，与「连接建立失败」的处置不同——重试预算已自动耗尽，需给用户可判断的提示，
                 //   而不是无信息的「（发生错误）」。判定前缀与 provider.isTransientError 的 terminated 口径一致。
+                // ★ 400 端点拒绝单独成档（2026-12-25）：恢复重试已自动尝试，失败仍要让用户看到根因而非
+                //   无信息的「（发生错误）」——trace llm.error 的 msgShape 指纹同步落地供定位毒消息。
                 yield { type: 'final', text: lastContent
                     || (/^(Connection error\.|Request timed out\.)/.test(errMsg) ? agentT().errorFinalConn(errMsg)
                         : /^terminated/i.test(errMsg) ? agentT().errorFinalStreamCut(errMsg)
+                        : /\b400\b|参数非法/.test(errMsg) ? agentT().errorFinalBadRequest(errMsg.slice(0, 160))
                         : agentT().errorFinal) };
                 return;
             }

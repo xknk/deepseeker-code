@@ -25,7 +25,7 @@ const STR_LIT = /(['"`])[^'"`\n]*[一-鿿][^'"`\n]*\1/;
  */
 const WHITELIST: Record<string, number> = {
     // —— agent 域（模型面提示词串为残留主体：truncate/systemPrompt/agentNudges/subagent/recall 等整文件不动）——
-    "src/core/src/agent/runAgent.ts": 1,   // 残留 1 行=模块头注释式字符串表（模型面），已核
+    "src/core/src/agent/runAgent.ts": 2,   // 残留 2 行=模块头注释式字符串表（模型面）+ 压缩后 400 恢复 console.warn 诊断行（2026-12-25，仅终端/输出面板，非上屏文案），已核
     "src/core/src/agent/toolExecution.ts": 0,
     "src/core/src/agent/toolScheduling.ts": 0,
     "src/core/src/agent/backgroundTool.ts": 0,
