@@ -2254,48 +2254,21 @@ body {
   padding: 10px;
   margin: 12px;
   background: transparent;
-  transition: border-color 0.12s, box-shadow 0.12s;
-}
+    transition: border-color 0.12s;
+  }
 
-.composer-shell:focus-within {
-  border-color: var(--vscode-focusBorder);
-  box-shadow: 0 0 0 1px var(--vscode-focusBorder);
-}
+  .composer-shell:focus-within {
+    border-color: var(--vscode-focusBorder); /* 聚焦指示只走边框变色；光圈(box-shadow)已收——focusBorder 为紫的主题下曾被误认成计划模式残留（2026-12-25 去钉化批） */
+  }
 
-/* ★ 模式标识（对齐 Claude Code）：计划/自动模式下输入框高亮边框 + 悬浮徽标。
-   徽标骑在边框上（实底背景遮住边框线），故 position:relative 的 shell 已就位。 */
-.composer-shell.plan-on,
-.composer-shell.plan-on:focus-within {
-  border-color: var(--vscode-charts-purple, #c586c0);
-  box-shadow: 0 0 0 1px var(--vscode-charts-purple, #c586c0);
+/* 模式标识去钉化（2026-12-25 拍板方案 B）：输入框悬浮徽标与边框高亮均已移除；
+   模式态由底栏模式胶囊高亮承担（plan=计划色 / auto=warn 琥珀），
+   切模式时消息流已有一次性 info 提示（composer.js addInfo）。 */
+.mode-toggle.on.plan {
+  color: var(--vscode-focusBorder); /* 计划色与聚焦边框同源（2026-12-25 拍板）：主题焦点色即计划模式色 */
 }
-.composer-shell.auto-on,
-.composer-shell.auto-on:focus-within {
-  border-color: var(--warn);
-  box-shadow: 0 0 0 1px var(--warn);
-}
-.mode-badge {
-  display: none;
-  position: absolute;
-  top: -9px;
-  right: 14px;
-  padding: 0 8px;
-  border-radius: 8px;
-  font-size: 11px;
-  line-height: 17px;
-  background: var(--bg-deep);
-  border: 1px solid var(--vscode-input-border);
-  pointer-events: none;
-}
-.composer-shell.plan-on .mode-badge.plan {
-  display: inline-block;
-  color: var(--vscode-charts-purple, #c586c0);
-  border-color: var(--vscode-charts-purple, #c586c0);
-}
-.composer-shell.auto-on .mode-badge.auto {
-  display: inline-block;
+.mode-toggle.on.auto {
   color: var(--warn);
-  border-color: var(--warn);
 }
 
 /* 上：输入行（prompt + textarea），独占一整行 */

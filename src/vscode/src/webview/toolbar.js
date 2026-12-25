@@ -107,12 +107,9 @@ label.textContent = S.tbModeLabel(m);
 const ic = btnMode.querySelector(".codicon");
 if (ic) ic.className = "codicon " + (m === "plan" ? "codicon-list-tree" : m === "auto" ? "codicon-sync" : "codicon-comment");
 btnMode.classList.toggle("on", m !== "manual");
-// 输入框模式标识：计划/自动 → 边框高亮 + 悬浮徽标（对齐 Claude Code 的模式提示）
-const shell = $("#composer .composer-shell");
-if (shell) {
-shell.classList.toggle("plan-on", m === "plan");
-shell.classList.toggle("auto-on", m === "auto");
-}
+// 输入框模式标识去钉化（拍板方案 B 2026-12-25）：徽标与边框已移除，模式态=模式胶囊 plan/auto 类高亮
+btnMode.classList.toggle("plan", m === "plan");
+btnMode.classList.toggle("auto", m === "auto");
 modePopover.querySelectorAll(".mode-option").forEach((row) => {
 row.classList.toggle("on", row.dataset.mode === m);
 });

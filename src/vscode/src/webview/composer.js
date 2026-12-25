@@ -234,8 +234,6 @@ c.innerHTML = `
 <div class="attach-item" data-kind="file" title="${S.cpAttachFileTitle}"><span class="codicon codicon-new-file"></span><span class="attach-label">${S.cpAttachFile}</span></div>
 <div class="attach-item" data-kind="image" title="${S.cpAttachImgTitle}"><span class="codicon codicon-file-media"></span><span class="attach-label">${S.cpAttachImg}</span></div>
 </div>
-<span class="mode-badge plan">${S.cpBadgePlan}</span>
-<span class="mode-badge auto">⏻ auto-accept edits on</span>
 </div>
 `;
 const input = $("#input");
