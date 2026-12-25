@@ -935,7 +935,8 @@ const isRateLimitFailure = (e: unknown): boolean => {
 /**
  * 各批次并行行式压缩（交换格式，不落槽）：map 保序 + Promise.all 保序 → join 顺序确定。
  * compactBatch → chatWithModelWithSummary 每次独立请求、无共享状态，并行安全；abort 经 signal
- * 传入每个子请求，任一失败 Promise.all reject 冒泡至 ensureFitsWindow 的 try/catch 熔断计数。
+ * 传入每个子请求。★ 单批失败降级保全不连坐（2026-12-25 lg-wms 15/16 实证，见循环内 catch 注）：
+ * 失败批落确定性原文摘录行、成功批照常保全；abort 仍冒泡走调用方中止路径。
  * 末批（紧邻保留区）传 tailContext 框定：摘要模型知道自己在「为保留区补背景」，写出的背景才可
  * 直接被续接模型使用（否则只是正确但无用的流水账）。
  * ★ 并发闸（2026-12-21）：并行 ≠ 全量并发——超出首批 compactConcurrency() 路的批次排队等空位（信号量
@@ -970,11 +971,43 @@ const compactBatches = async (batches: Msg[][], signal?: AbortSignal, onUIEvent?
             done++;
             onUIEvent?.({ type: 'compact.progress', done, total: batches.length });
             return line;
+        } catch (e) {
+            // ★ 单批失败不再连坐整轮（2026-12-25 lg-wms 真机 15/16 实证）：16 批中 1 批 aux 调用失败
+            //   （429/超时）→ 旧代码 Promise.all 快速失败 → 已完成的 15 份摘要【全部丢弃】→ 整轮白跑、
+            //   上下文原样超限（用户视角：进度走到 15/16 然后「直接返回」，水位环仍橙）。现改为降级保全：
+            //   失败批落确定性原文摘录行（见 salvageLine），成功批的成果照常进合成——15 份摘要不再陪葬。
+            //   abort 照旧冒泡：中止语义（调用方 emitCompactFail('已中止') 收敛）不变。
+            //   实体索引不受降级影响：索引由代码从待压缩原文确定性提取（调用方 extractArchiveEntities），
+            //   行只是叙述合成的交换格式——降级行缺摘要有损仅叙述段，索引无损硬约束不破。
+            if (signal?.aborted) throw e;
+            const line = salvageLine(b, e);
+            console.warn(`⚠️ 压缩批 ${i + 1}/${batches.length} 摘要失败，已降级为原文摘录: ${e instanceof Error ? e.message : String(e)}`);
+            done++;
+            onUIEvent?.({ type: 'compact.progress', done, total: batches.length });
+            return line;
         } finally {
             release();
         }
     }));
     return lines.join("\n");
+}
+
+/**
+ * 单批摘要失败的确定性降级行（2026-12-25 lg-wms 15/16 连坐事故治理）：批内消息原文短摘录
+ * （role 前缀 + 空白折叠 + 头部截断防劈代理对），仍走「- 」行式交换格式交叙述合成模型折叠。
+ * 有意有损：降级行只保叙事线索（干过什么），全文不丢——被归档原文经 recall 工具可检索取回。
+ */
+const salvageLine = (batch: Msg[], err: unknown): string => {
+    const excerpt = batch.slice(0, 8).map((m) => {
+        const calls = Array.isArray((m as any).tool_calls)
+            ? ` [工具调用 ${(m as any).tool_calls.map((c: any) =>
+                `${c?.function?.name ?? '?'}(${sliceHeadNoSplit(String(c?.function?.arguments ?? ''), 80)})`).join('; ')}]`
+            : '';
+        const text = String((collapseToText(m) as any)?.content ?? '').replace(/\s+/g, ' ').trim();
+        return `${m.role}: ${sliceHeadNoSplit(text, 200)}${calls}`;
+    }).join(' ⋯ ');
+    const reason = err instanceof Error ? err.message : String(err);
+    return `- （该批摘要生成失败，已降级为原文摘录——全文可 recall 取回: ${sliceHeadNoSplit(reason, 120)}）${sliceHeadNoSplit(excerpt, 600)}`;
 }
 
 /**

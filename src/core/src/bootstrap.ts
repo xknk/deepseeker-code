@@ -38,23 +38,31 @@ export const initEngine = async (into: CustomTool[], opts?: { includeProject?: b
     //   握手（通常最慢），其余多为目录扫描 + JSON/MD 读取，串行下逐项叠加。下列 loader 互不依赖：各自读独立
     //   配置文件、写各自模块级 registry；并行阶段【只有 initMcpTools 写 into】（其余 6 个不接收 into 参数），
     //   故无并发写冲突。改 Promise.all → 总耗时 ≈ max(各步) 而非 sum。
+    // ★ 启动期逐 loader 计时埋点（2026-12-25 引擎悬挂取证）：每条 loader 完成/失败即打一行 [init] 日志
+    //   （名字+耗时）。宿主「引擎加载中」永挂时，缺哪条完成行悬挂点就在哪条——不再整块黑盒。
+    const t0 = Date.now();
+    const timedLoader = (name: string, p: Promise<unknown>): Promise<unknown> =>
+        p.then(
+            () => console.log(`[init] ${name} ok ${Date.now() - t0}ms`),
+            (e: any) => { console.error(`[init] ${name} FAIL ${Date.now() - t0}ms: ${e?.message ?? e}`); throw e; },
+        );
     await Promise.all([
         // P2-13 worktree 孤儿清扫：进程重启 = 上次 run_workflow 未清理的 worktree 全是孤儿。best-effort，失败不阻断。
         sweepOrphanedWorktrees().catch((e: any) => console.warn(`worktree 启动期清扫失败（已忽略）: ${e?.message ?? e}`)),
         // 连接配置的 MCP 服务器并注入其工具（★ 通常最慢：spawn 子进程 + stdio 握手；无配置静默跳过）。仅读全局 mcp.json，不受 includeProject 影响。
-        initMcpTools(into),
+        timedLoader("mcp", initMcpTools(into)),
         // 加载声明式 hooks（settings.json；无配置时静默跳过）。未信任时跳过项目级（hooks 会 spawn 执行命令，高风险）
-        initHooks(includeProject),
+        timedLoader("hooks", initHooks(includeProject)),
         // 加载细粒度权限规则（settings.json permissions.{allow,deny,ask}；无配置时静默跳过）。未信任时跳过项目级（防 auto-approve 绕审批）
-        initPermissions(includeProject),
+        timedLoader("permissions", initPermissions(includeProject)),
         // 缓存项目指引（CLAUDE.md/AGENTS.md/AGENT.md）到内存，供每轮自动注入 system prompt。未信任时整体跳过（无全局源，防提示注入）
-        initProjectGuide(includeProject),
+        timedLoader("project-guide", initProjectGuide(includeProject)),
         // 加载斜杠命令（builtin/global/project；用户输入 /<name> 时前置展开）。未信任时跳过项目级
-        initCommands(includeProject),
+        timedLoader("commands", initCommands(includeProject)),
         // 加载输出风格（builtin/global/project；用户经 CLI /output-style <name> 选用，runAgent 注入 persona）。未信任时跳过项目级
-        initOutputStyles(includeProject),
+        timedLoader("output-styles", initOutputStyles(includeProject)),
         // 加载持久记忆（global/project；runAgent 注入一行索引，memory_read 按需召回全文）。未信任时跳过项目级（防提示注入）
-        initMemories(includeProject),
+        timedLoader("memories", initMemories(includeProject)),
     ]);
 
     // ★ skills → agents 串行收尾（不可并入并行组）：两者都读 into 做工具白名单校验，依赖 mcp__* / load_skill

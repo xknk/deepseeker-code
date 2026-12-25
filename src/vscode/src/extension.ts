@@ -719,60 +719,75 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
     case "localObs": {
       // ★ 本地观测命令（与 CLI runLocalSlash 对齐）：/usage /context /permissions /mcp /hooks /debug /
       //   /output-style /trust ——数据在扩展宿主进程采集（trace/registry/store），结果以 info 行回显。
+      // ★ 观测命令硬超时（2026-12-25 lg-wms 真机 /context 选中后零回显实证）：inspect* 正常毫秒级，
+      //   真机上曾整链静默——挂死既无反馈也无从取证。现挂起 10s 必回一句显式超时 info（「忙/挂起拒绝
+      //   静默 return」同族红线：宿主侧任何静默都是丢反馈），并把挂起命令留痕输出面板供取证。
       void (async () => {
         const cmd = String(msg.cmd ?? "");
         const arg = String(msg.arg ?? "").trim();
         const sid = h.activeSessionId ?? "";
-        let text = "";
-        try {
-          if (cmd === "usage") text = await inspectUsage(sid, h.currentLocale);
-          else if (cmd === "context") text = await inspectContext(sid, h.currentLocale);
-          else if (cmd === "permissions") text = inspectPermissions(h.currentLocale);
-          else if (cmd === "mcp") text = await inspectMcp(h.currentLocale);
-          else if (cmd === "hooks") text = inspectHooks(h.currentLocale);
-          else if (cmd === "debug") text = inspectDebug(sid, h.currentLocale);
-          else if (cmd === "output-style") {
-            const styles = listOutputStylesForWebview();
-            const listText = styles.map((s) => `  · ${s.name} — ${s.description}`).join("\n");
-            if (!arg) text = `${t("styleCurrent")(h.currentOutputStyle ?? t("styleDefault"))}\n${listText || t("styleListEmpty")}\n${t("styleUsage")}`;
-            else {
-              const a = arg.toLowerCase();
-              if (a === "off" || a === "none" || a === "default") {
-                h.setOutputStyle(undefined);
-                text = t("styleOff");
-              } else if (styles.some((s) => s.name === a)) {
-                h.setOutputStyle(a);
-                text = t("styleSwitched")(a);
-              } else text = `${t("styleUnknown")(arg)}\n${listText}`;
+        const OBS_TIMEOUT_MS = 10_000;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const text = await Promise.race([
+          (async (): Promise<string> => {
+            try {
+              if (cmd === "usage") return await inspectUsage(sid, h.currentLocale);
+              if (cmd === "context") return await inspectContext(sid, h.currentLocale);
+              if (cmd === "permissions") return inspectPermissions(h.currentLocale);
+              if (cmd === "mcp") return await inspectMcp(h.currentLocale);
+              if (cmd === "hooks") return inspectHooks(h.currentLocale);
+              if (cmd === "debug") return inspectDebug(sid, h.currentLocale);
+              if (cmd === "output-style") {
+                const styles = listOutputStylesForWebview();
+                const listText = styles.map((s) => `  · ${s.name} — ${s.description}`).join("\n");
+                if (!arg) return `${t("styleCurrent")(h.currentOutputStyle ?? t("styleDefault"))}\n${listText || t("styleListEmpty")}\n${t("styleUsage")}`;
+                const a = arg.toLowerCase();
+                if (a === "off" || a === "none" || a === "default") {
+                  h.setOutputStyle(undefined);
+                  return t("styleOff");
+                }
+                if (styles.some((s) => s.name === a)) {
+                  h.setOutputStyle(a);
+                  return t("styleSwitched")(a);
+                }
+                return `${t("styleUnknown")(arg)}\n${listText}`;
+              }
+              if (cmd === "budget") {
+                // 预算制运行（成本信任链第二环 E1）：/budget 0.5 设置每主 run 上限 · /budget off 关闭 · /budget 查看
+                if (!arg) return t("budgetView")(h.currentBudgetYuan ?? null, h.lastRunCost ?? null);
+                if (arg.toLowerCase() === "off" || arg === "0") {
+                  h.setBudgetYuan(undefined);
+                  return t("budgetOff");
+                }
+                const n = Number(arg);
+                if (!Number.isFinite(n) || n <= 0) return t("budgetUsage");
+                h.setBudgetYuan(n);
+                return t("budgetSet")(n);
+              }
+              if (cmd === "trust") {
+                const trusted = await readTrustedDirsFn();
+                if (!arg) {
+                  return trusted.length === 0
+                    ? t("trustListEmpty")
+                    : t("trustList")(trusted.map((d, i) => `  [${i}] ${d}`).join("\n"));
+                }
+                const idx = Number(arg);
+                const target = Number.isInteger(idx) && idx >= 0 && idx < trusted.length ? trusted[idx] : arg;
+                const removed = await untrustDirFn(target);
+                return removed ? t("trustRemoved")(target) : t("trustMiss")(target);
+              }
+              return t("obsUnknown")(cmd);
+            } catch (e) {
+              return t("obsFail")(e instanceof Error ? e.message : String(e));
             }
-          } else if (cmd === "budget") {
-            // 预算制运行（成本信任链第二环 E1）：/budget 0.5 设置每主 run 上限 · /budget off 关闭 · /budget 查看
-            if (!arg) {
-              text = t("budgetView")(h.currentBudgetYuan ?? null, h.lastRunCost ?? null);
-            } else if (arg.toLowerCase() === "off" || arg === "0") {
-              h.setBudgetYuan(undefined);
-              text = t("budgetOff");
-            } else {
-              const n = Number(arg);
-              if (!Number.isFinite(n) || n <= 0) text = t("budgetUsage");
-              else { h.setBudgetYuan(n); text = t("budgetSet")(n); }
-            }
-          } else if (cmd === "trust") {
-            const trusted = await readTrustedDirsFn();
-            if (!arg) {
-              text = trusted.length === 0
-                ? t("trustListEmpty")
-                : t("trustList")(trusted.map((d, i) => `  [${i}] ${d}`).join("\n"));
-            } else {
-              const idx = Number(arg);
-              const target = Number.isInteger(idx) && idx >= 0 && idx < trusted.length ? trusted[idx] : arg;
-              const removed = await untrustDirFn(target);
-              text = removed ? t("trustRemoved")(target) : t("trustMiss")(target);
-            }
-          } else text = t("obsUnknown")(cmd);
-        } catch (e) {
-          text = t("obsFail")(e instanceof Error ? e.message : String(e));
-        }
+          })(),
+          new Promise<never>((_, rej) => {
+            timer = setTimeout(() => rej(new Error(`localObs ${cmd} 挂起超时`)), OBS_TIMEOUT_MS);
+          }),
+        ]).catch((e) => {
+          console.error(`[DeepSeeker-Code] /${cmd} 观测查询挂起超 ${OBS_TIMEOUT_MS / 1000}s，已中断并回显超时提示`);
+          return t("obsTimeout")(OBS_TIMEOUT_MS / 1000);
+        }).finally(() => clearTimeout(timer));
         deliverTo(tab, { type: "info", text });
       })();
       break;
@@ -1507,6 +1522,26 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   let resolveEngine: () => void = () => {};
   const engineReadyPromise = new Promise<void>((r) => { resolveEngine = r; });
   waitEngine = () => engineReadyPromise;
+  // ★ 引擎初始化看门狗（2026-12-25 引擎悬挂治理）：initEngine 任一 loader 挂死（无超时的第三方行为等）
+  //   会让 engineReadyPromise 永不 settle → waitEngineReady 闸门后的全部功能静默悬挂（转圈不停、提交无响应）。
+  //   现挂 120s 强制降级结算：引擎标记就绪、显式报错留痕（与「初始化失败」同口径的降级档——缺 MCP/skills/
+  //   自定义命令但可用）。若 initEngine 事后才完成，其注入照常生效、完成行照常推送（结算幂等无副作用）；
+  //   各 loader 各自的 [init] 完成行（bootstrap 埋点）即悬挂点取证。
+  const ENGINE_INIT_WATCHDOG_MS = 120_000;
+  const engineSettle = (): void => {
+    engineSettled = true;
+    resolveEngine();
+    // 命令目录就绪后推给各存活页签（panel 未开则跳过——ready 流程会重推）
+    for (const t of tabs) {
+      deliverTo(t, { type: "commands", commands: listCommandsForWebview().map((c) => ({ name: c.name, description: c.description })) });
+    }
+  };
+  const engineWatchdog = setTimeout(() => {
+    if (engineSettled) return;
+    console.error(`[DeepSeeker-Code] 引擎初始化超 ${ENGINE_INIT_WATCHDOG_MS / 1000}s 未结算，强制降级启动（MCP/skills/自定义命令可能缺失）；悬挂点见上方各 loader 的 [init] 完成行`);
+    void vscode.window.showErrorMessage(envT("engineInitWatchdog")(ENGINE_INIT_WATCHDOG_MS / 1000));
+    engineSettle();
+  }, ENGINE_INIT_WATCHDOG_MS);
   void (async () => {
     try {
       engineDispose = await initEngine(agentTools, { includeProject });
@@ -1516,12 +1551,8 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
       console.error("❌ DeepSeeker-Code 引擎初始化失败：" + msg);
       void vscode.window.showErrorMessage(envT("engineInitFail")(msg));
     } finally {
-      engineSettled = true;
-      resolveEngine();
-      // 命令目录就绪后推给各存活页签（panel 未开则跳过——ready 流程会重推）
-      for (const t of tabs) {
-        deliverTo(t, { type: "commands", commands: listCommandsForWebview().map((c) => ({ name: c.name, description: c.description })) });
-      }
+      clearTimeout(engineWatchdog);
+      engineSettle();
     }
   })();
 

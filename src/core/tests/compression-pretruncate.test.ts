@@ -450,6 +450,61 @@ describe("compactBatches 并发闸（RPM 限流治理，2026-12-21）", () => {
     });
 });
 
+// ==================== 单批失败降级保全（2026-12-25 lg-wms 15/16 连坐事故治理） ====================
+//
+// 病理：16 批中 1 批 aux 调用失败（429/超时）→ 旧代码 Promise.all 快速失败 → 已完成的 15 份摘要
+// 全部丢弃 → 整轮白跑、上下文原样超限（用户视角：进度 15/16 后「直接返回」，水位环仍橙）。
+// 修后：失败批落确定性原文摘录行（salvageLine，含工具调用记录），成功批照常保全进合成——
+// 部分成果不再陪葬，整轮压缩真实落地。
+
+describe("compactBatches 单批失败降级保全（15/16 连坐治理）", () => {
+    it("2 批中 m2 批摘要失败：m1 成果保全、降级摘录行进合成、整轮压缩照常落地（不白跑不熔断）", async () => {
+        const synthRequests: any[][] = [];
+        const provider: any = {
+            id: "fake-salvage", displayName: "Fake", modelLabel: "Fake",
+            streamChat: async function* () { },
+            classifyRisk: async () => "risky",
+            buildAssistantMessage: (p: any) => ({ role: "assistant", content: p.content ?? "" }) as any,
+            isContextLengthError: () => false,
+            isTransientError: () => false,
+            isImageUnsupportedError: () => false,
+            summarize: async (messages: any[]) => {
+                const body = JSON.stringify(messages);
+                // 判别「原始批」请求（含 ≥10K 原文）：m2 原始批 → 模拟 429；m1 原始批与槽合成 → 照常成功。
+                // 不可只认 m2.log：合成请求含 m2 的降级摘录行（内嵌 m2.log 线索），只认路径会误杀合成调用。
+                const isRawBatch = messages.some((m: any) => typeof m?.content === "string" && m.content.length > 10_000);
+                if (isRawBatch && body.includes("m2.log")) throw new Error("429 rpm rate limit exceeded");
+                synthRequests.push(messages);
+                return { choices: [{ message: { content: "Fake 摘要：模块问题已定位。" } }] } as any;
+            },
+        };
+        const messageArr = buildMultiBatchHistory(); // 恰 2 批（m1 / m2 各 45K）
+        const uiEvents: any[] = [];
+        const sessionId = "salvage-one-batch";
+
+        await withProvider(provider, async () => {
+            await ensureFitsWindow({
+                ...buildEvent(sessionId, messageArr),
+                onUIEvent: (e: any) => uiEvents.push(e),
+            });
+        });
+
+        // 整轮压缩真实落地：消息数组重建、compact.done 收敛（旧代码这里整轮 reject、数组原样）
+        assert.equal(messageArr.length, 3, `压缩后应只剩 system+摘要槽+保留区，实际 ${messageArr.length}`);
+        assert.ok(uiEvents.some((e) => e.type === "compact.done"), "确有释放 → compact.done");
+        const prog = uiEvents.filter((e) => e.type === "compact.progress");
+        assert.equal(prog[prog.length - 1].done, prog[0].total, "进度应走到满额（失败批计入 done）");
+        // 成功批成果保全 + 降级行进合成：合成请求同时含成功批摘要与失败批降级摘录（含原文线索与工具调用）
+        const synthBody = JSON.stringify(synthRequests[synthRequests.length - 1] ?? []);
+        assert.ok(synthBody.includes("模块问题已定位"), "m1 成功批的摘要行应进合成（不陪葬）");
+        assert.ok(synthBody.includes("该批摘要生成失败"), "失败批应落降级摘录行进合成");
+        assert.ok(synthBody.includes("m2.log"), "降级行应含失败批的动作记录（tool_calls 参数）");
+        // 整轮成功 → 连败计数清零（persistCompaction 单点）
+        const store = await getRollingState(sessionId);
+        assert.equal(store.consecutiveFailures, 0, "部分失败被降级吸收 → 整轮成功，连败计数清零");
+    });
+});
+
 // ==================== 卡 F：并发路数按端点分档（2026-12-21） ====================
 //
 // COMPACT_CONCURRENCY 常量函数化为 compactConcurrency()（调用时读 env，勿模块加载期——TDZ）：env ≥1 的数
