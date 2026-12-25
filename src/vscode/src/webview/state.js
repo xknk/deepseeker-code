@@ -41,6 +41,7 @@ planSel: 1,
 planEditing: false,
 planCollapsed: false, // 计划正文折叠态（点击标题切换）
 replaying: false, // 回放中：抑制逐条滚动，replayDone 一次性落底
+stickPaused: false, // 用户上滚暂停跟随（wheel 上滚即打标，回到底部/发送/程序化落底解除）：流式期间上滚不再被贴底跟随拉回（12-25「轻微打架」治理）
 replayBuf: null, // 回放缓冲 { rows, byKey }（replayStart 建、replayDone 消费）：回放行先进缓冲，不逐条入 DOM
 backlog: [], // 回放后未挂载的更早历史行（尾段先渲染；往上滚经 prependBacklogChunk 分批补挂到消息流最前）
 sessions: [], // 历史会话索引 [{sessionId,title?,createAt?,updatedAt?,preview,projectRoot?}]（host listSessionIndex 回包；不含消息数）

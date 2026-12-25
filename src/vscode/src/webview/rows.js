@@ -32,6 +32,7 @@ function scrollToBottom(instant = false) {
   } else {
     el.scrollTop = el.scrollHeight;
   }
+  state.stickPaused = false; // 程序化落底 = 跟随重新接管（用户行发送/回放落底后恢复贴底）
   syncStuckRows();
 }
 
@@ -57,9 +58,19 @@ const syncStuckRows = () => {
   }
 };
 messagesEl().addEventListener("scroll", () => {
+  // ★ 上滚暂停跟随的解除口：用户滚回底部即恢复自动跟随（否则暂停标记会让发送后的流式不再跟底）
+  if (state.stickPaused && nearBottom()) state.stickPaused = false;
   // ★ backlog 懒补挂：接近顶部即补一批（同步执行——补挂自身平移 scrollTop，用户继续上滚无缝衔接）
   if (state.backlog.length && messagesEl().scrollTop < BACKLOG_TRIGGER_PX) prependBacklogChunk();
   requestAnimationFrame(syncStuckRows);
+}, { passive: true });
+// ★ 用户上滚意图 = 显式停止跟随（2026-12-25「轻微打架」治理）：流式期间贴底跟随是无状态的
+//   「变更前 100px 内贴底就落底」，用户在阈值窗口内上滚（一两格滚轮 ~60px）会被下一次 flush
+//   拉回底部——反复打架直到一次滚出窗口才能逃逸。wheel 上滚是显式用户意图信号（程序化 stickTo
+//   只改 scrollTop 不产生 wheel 事件，不会自触），打上暂停标记后 stickNow 恒 false，视口归用户；
+//   滚回底部（scroll 判定）/发送消息（user 行强制 stick → scrollToBottom 解除）自然恢复。
+messagesEl().addEventListener("wheel", (e) => {
+  if (e.deltaY < 0) state.stickPaused = true;
 }, { passive: true });
 // ★ 兜底重刷：rebuildRow（整行 replaceWith）/turn 折叠/回放重建都会变更行几何但不触发 scroll
 //   事件——只靠滚动打标的话，钉住态滞留/缺失直到下次滚动。监听 childList 兜底（本函数只切
@@ -70,7 +81,7 @@ new MutationObserver(() => requestAnimationFrame(syncStuckRows)).observe(message
 //   旧实现「先插行后 nearBottom()」：单次插入 ≥100px（多行气泡+轮头/整块代码段）时距底距离被新行自身
 //   撑过阈值 → 门禁自锁，流式后续增量全被跳过且永不自愈，只能手动滚；再叠加 smooth 动画期间
 //   scrollTop 滞后，小增量也误判。先测后改 + 瞬时落底两刀全断。
-const stickNow = () => !state.replaying && nearBottom();
+const stickNow = () => !state.replaying && !state.stickPaused && nearBottom();
 const stickTo = (stick) => { if (stick) scrollToBottom(true); };
 
 // ★ 长文本一律自然流内联（对标终端风：内容就地读，不折叠头、不点击放大浮层）；
