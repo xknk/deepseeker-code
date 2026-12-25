@@ -563,7 +563,8 @@ const mime = f.type || "image/png";
 state.pendingImages.push({ name: f.name, mime, base64, dataUrl });
 appendImagePreview(dataUrl, f.name, true);
 vscode.postMessage({ type: "uploadImage", name: f.name, mime, base64 });
-addInfo(S.cpImgAdded(f.name));
+// 待发确认不打 info 行（对标 CC）：贴图 chip（缩略图+文件名+×）即反馈——消息流里的「已添加待发送
+// 图片」行是常驻噪声，删除贴图后还留在屏上误导（12-25 用户反馈「删了图行还在，删的图进上下文吗」）。
 };
 reader.onerror = () => addInfo(S.cpImgReadFail(f.name));
 reader.readAsDataURL(f);

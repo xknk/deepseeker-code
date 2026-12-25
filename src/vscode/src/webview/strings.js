@@ -68,7 +68,6 @@ const ZH = {
   cpRefsHeader: "📎 引用文件（请按需用 read_file 读取）：",
   cpImgInfo: "🖼 图片将随消息直达模型（chip 上的 × 可移除待发送的图）；若模型不支持图片会自动降级为文本处理。",
   cpImgTooLarge: (name) => `🖼 图片 ${name} 过大（>8MB），已忽略`,
-  cpImgAdded: (name) => `🖼 已添加待发送图片：${name}`,
   cpImgReadFail: (name) => `🖼 读取图片失败：${name}`,
 
   // ———————— 斜杠命令提示（sl*；SLASH 表存 hintKey，渲染时经 S 取词防加载期快照） ————————
@@ -313,7 +312,6 @@ const EN = {
   cpRefsHeader: "📎 Referenced files (read them with read_file as needed):",
   cpImgInfo: "🖼 Images go straight to the model with the message (× on the chip removes it); if the model can't take images it degrades to text automatically.",
   cpImgTooLarge: (name) => `🖼 Image ${name} is too large (>8MB), ignored`,
-  cpImgAdded: (name) => `🖼 Image queued: ${name}`,
   cpImgReadFail: (name) => `🖼 Failed to read image: ${name}`,
 
   // ———————— slash hints ————————
