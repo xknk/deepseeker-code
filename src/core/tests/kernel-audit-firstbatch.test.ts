@@ -139,10 +139,13 @@ describe("内核审查报告第一批守门", () => {
                 assert.equal(state.classifyCalls, 0);
             });
         });
-        it("敏感文件 deny / 工作区外 ask，先于快路径（围栏与 deny 清单语义不变）", async () => {
+        it("敏感文件分档（2026-12-25）：default ask 转人工 / auto deny 硬拒；工作区外 ask；均先于快路径", async () => {
             const { provider, state } = makeCountingProvider("safe");
             await withProvider(provider, async () => {
-                assert.equal(await runAutoCheck("edit_file", { path: ".env" }, ctxBase, false, EDIT_DECL), "deny");
+                assert.equal(await runAutoCheck("edit_file", { path: ".env" }, ctxBase, false, EDIT_DECL), "ask",
+                    "default（人在场）档：清单命中转人工（强制人工由 sensitivePinned 闩锁钉死）");
+                assert.equal(await runAutoCheck("edit_file", { path: ".env" }, ctxBase, true, EDIT_DECL), "deny",
+                    "auto（无人值守）档：清单命中硬拒不放宽");
                 assert.equal(await runAutoCheck("edit_file", { path: "../outside.txt" }, ctxBase, false, EDIT_DECL), "ask");
                 assert.equal(state.classifyCalls, 0);
             });

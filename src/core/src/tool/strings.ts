@@ -22,6 +22,7 @@ export const TOOL_STRINGS = {
         approvalPersisted: (rule: string) => `📌 [审批记忆] 已写持久 allow 规则：${rule}（项目 .deepseeker-code/settings.json），后续命中该作用域免审`,
         approvalAllowedNoPersist: (name: string, level: string) => `♻️ [审批] ${name} 本次放行${level ? ` (${level})` : ""}（未持久化：未信任目录或写入失败）`,
         approvalAllowedUnsafeScope: (name: string, level: string) => `♻️ [审批] ${name} 本次放行${level ? ` (${level})` : ""}（未持久化：无法安全生成作用域，避免裸工具名静默放行全部调用）`,
+        sensitiveFileOnceOnly: (name: string) => `♻️ [审批] ${name} 本次放行（敏感文件不落「不再询问」记忆——每次编辑都会再次确认；无人值守档仍硬拒）`,
         // —— guard.ts 围栏外写入批准（2026-12-11）——
         fenceRootOnce: (paths: string) => `♻️ [围栏批准] 本次放行精确路径：${paths}（未记忆目录）`,
         fenceRootSessionRemembered: (dirs: string) => `📌 [围栏批准] 本会话内该目录免审：${dirs}（会话结束失效，不写配置文件）`,
@@ -80,6 +81,7 @@ export const TOOL_STRINGS = {
         approvalPersisted: (rule: string) => `📌 [Approval memory] Persistent allow rule written: ${rule} (project .deepseeker-code/settings.json); matching calls will be auto-approved`,
         approvalAllowedNoPersist: (name: string, level: string) => `♻️ [Approval] ${name} allowed this time${level ? ` (${level})` : ""} (not persisted: untrusted directory or write failed)`,
         approvalAllowedUnsafeScope: (name: string, level: string) => `♻️ [Approval] ${name} allowed this time${level ? ` (${level})` : ""} (not persisted: no safe scope could be derived — a bare tool name would silently approve all calls)`,
+        sensitiveFileOnceOnly: (name: string) => `♻️ [Approval] ${name} allowed for this call only (sensitive files never record "don't ask again" memory — every edit asks again; unattended modes still hard-deny)`,
         // —— guard.ts outside-fence write approvals (2026-12-11) ——
         fenceRootOnce: (paths: string) => `♻️ [Fence approval] Allowed exact paths for this call: ${paths} (directory not memorized)`,
         fenceRootSessionRemembered: (dirs: string) => `📌 [Fence approval] Directory auto-approved for this session: ${dirs} (expires when the session ends; not written to config)`,

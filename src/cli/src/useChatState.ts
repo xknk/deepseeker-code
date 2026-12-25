@@ -40,7 +40,7 @@ export type { ChatRow } from "./replay.ts";
 
 /** 待审批请求（模态驱动）。★ I-6 第四批：fullDetail=截断前全文（core guard meta 透传），供「查看完整内容」展开。
  *  ★ #18 拒绝附指令：resolve 值放宽为 ApprovalOutcome（deny 可携带用户原话对象形态回灌模型）。 */
-export type PendingApproval = { detail: string; toolName: string; fullDetail?: string; resolve: (v: ApprovalOutcome) => void };
+export type PendingApproval = { detail: string; toolName: string; fullDetail?: string; cause?: ApprovalMeta["cause"]; resolve: (v: ApprovalOutcome) => void };
 /** P2-12 待答提问：ask_question 工具 → requestQuestion → 弹模态 → resolveQuestion 回传选择。 */
 export type PendingQuestion = { req: QuestionRequest; resolve: (a: QuestionAnswer) => void };
 /** 计划审批决策：accept=执行（plan 缺省=原方案，带 plan=编辑后方案；autoExecute=实现阶段免审批）；
@@ -583,8 +583,8 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
 
     // —— 工具审批（RequestApprovalFn → Ink 模态） ——
     // ★ I-6 第四批：fullDetail（截断前全文）随 meta 透传进模态，「查看完整内容」展开用
-    const askApproval = useCallback((detail: string, toolName: string, fullDetail?: string): Promise<ApprovalOutcome> =>
-        new Promise<ApprovalOutcome>((resolve) => setPendingApproval({ detail, toolName, fullDetail, resolve })), []);
+    const askApproval = useCallback((detail: string, toolName: string, fullDetail?: string, cause?: ApprovalMeta["cause"]): Promise<ApprovalOutcome> =>
+        new Promise<ApprovalOutcome>((resolve) => setPendingApproval({ detail, toolName, fullDetail, cause, resolve })), []);
     const resolveApproval = useCallback((v: ApprovalOutcome) => {
         setPendingApproval((prev) => { prev?.resolve(v); return null; });
     }, []);
@@ -594,6 +594,9 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
     const autoRequestApproval = useCallback(async (_detail: string, meta: ApprovalMeta): Promise<ApprovalOutcome> => {
         const t = findTool(meta.toolName);
         if (!t || t.function.safetyLevel === ToolSafetyLevel.DANGER) return askApproval(_detail, meta.toolName, meta.fullDetail);
+        // ★ 敏感文件不得借「接受并自动执行」静默放行（2026-12-25 分档）：MUTATION 编辑类本会被上面
+        //   直接 allow-once，.env/密钥类必须落真实人工卡（sensitivePinned 语义在自动执行钩子同口径）。
+        if (meta.cause === 'sensitive-file') return askApproval(_detail, meta.toolName, meta.fullDetail, meta.cause);
         return 'allow-once';
     }, [askApproval]);
 

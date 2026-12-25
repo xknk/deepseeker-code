@@ -721,6 +721,12 @@ export const requestApproval = async (
                 }
             }
         }
+    } else if (cause === 'sensitive-file') {
+        // ★ 敏感文件批准=仅本次（2026-12-25 拍板「默认模式降为人工审批」）：会话/持久记忆豁免刻意不落——
+        //   toolExecution 的 sensitivePinned 闩锁会顶掉任何 allow 规则，落规则只会制造「已记住却不生效」
+        //   的误导（拒绝必须可见反馈的同族纪律：记忆语义降级必须说出口）。无人值守档在此前已硬拒，
+        //   走不到本分支。
+        console.log(toolT().sensitiveFileOnceOnly(toolName));
     } else if (outcome === 'allow-session') {
         // ★ I-4（内核审查报告第三批，2026-10-20；第四批 2026-10-21 真会话级）：会话级记忆——与 allow-always
         //   同一套保守作用域（buildScopedAllowRule），区别只在存储层：纯内存（addSessionPermissionRule

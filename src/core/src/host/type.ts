@@ -35,8 +35,11 @@ export interface ApprovalMeta {
          *  ★ 'outside-fence'（2026-12-11 围栏外写入审批制）：写目标落在全部围栏根之外——
          *  交互场景照常弹审批（批准记忆 = 目录级并入围栏）；无人值守场景与 provenance 同口径
          *  直接拒绝（写工作区外 = 工单外越权落盘）。宿主无感知可忽略，行为由 cause 消费方定义。
-         *  缺省 undefined = 常规 safetyLevel / 权限规则触发（宿主既有行为不变）。 */
-        cause?: 'provenance' | 'safety' | 'permission' | 'classifier' | 'outside-fence';
+         *  缺省 undefined = 常规 safetyLevel / 权限规则触发（宿主既有行为不变）。
+         *  ★ 'sensitive-file'（2026-12-25 分档）：目标命中敏感文件清单（.env/密钥/credentials）——
+         *  无人值守场景（batch）与 provenance/outside-fence 同口径直接拒；交互场景弹审批，
+         *  批准仅本次（宿主「会话/总是」记忆按钮对此 cause 不生效，guard 侧刻意不落豁免规则）。 */
+        cause?: 'provenance' | 'safety' | 'permission' | 'classifier' | 'outside-fence' | 'sensitive-file';
     }
 
 /**

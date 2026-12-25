@@ -206,6 +206,9 @@ switch (evt.type) {
           toolsId: String(evt.toolsId ?? ""),
           toolName: String(evt.toolName ?? ""),
           detail: String(evt.detail ?? ""),
+          // ★ 审批原因透传（2026-12-25）：sensitive-file → 选项组收窄「允许本次/拒绝」（批准仅本次，
+          //   会话/总是记忆对敏感文件不生效——假按钮不展示，A1 场景化同款纪律）
+          ...(evt.cause ? { cause: String(evt.cause) } : {}),
           // ★ I-6：截断前全文（VSCode in-process 链路附带；「查看完整 diff」overlay 优先用它渲染）
           ...(typeof evt.fullDetail === "string" && evt.fullDetail ? { fullDetail: evt.fullDetail } : {}),
         };

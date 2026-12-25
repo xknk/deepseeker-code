@@ -18,12 +18,15 @@ import { syncToolbar } from "./toolbar.js";
 //   - read_mcp_resource / get_mcp_prompt：session/always 两档是「点了也不记忆」的假按钮
 //     （core permissions.ts 审批记忆白名单 buildBareAllowRule 注释「刻意不收录」——外部内容注入面
 //     逐次审批）→ 收窄「允许本次/拒绝」（已拍板）；
+//   - cause='sensitive-file'（2026-12-25 分档）：敏感文件批准仅本次（core 侧 sensitivePinned 顶掉
+//     allow 规则 + guard 不落豁免规则）→ session/always 同为假按钮 → 收窄「允许本次/拒绝」；
 //   - MCP 外部工具（mcp__ 前缀）：A0 拍板不裁（per-tool 裸名规则与手写等价）→ 全四项；其余全四项。
 //   键盘导航（bindApprovalKeydown）与渲染（renderApproval opts）共用同一结果，防「选到隐藏项/下标错位」。
 const FULL_DECISIONS = ["allow-once", "allow-session", "allow-always", "deny"];
 const NARROW_DECISIONS = ["allow-once", "deny"];
-const optionGroupFor = (toolName) =>
-    (toolName === "read_mcp_resource" || toolName === "get_mcp_prompt") ? NARROW_DECISIONS : FULL_DECISIONS;
+const optionGroupFor = (toolName, cause) =>
+    ((toolName === "read_mcp_resource" || toolName === "get_mcp_prompt") || cause === "sensitive-file")
+        ? NARROW_DECISIONS : FULL_DECISIONS;
 const DENY_NOTE_ID = "approval-deny-note"; // ★ #18 拒绝附指令：备注输入框 id（键盘路由分流锚点）
 let approvalKeydownBound = false;
 /** 注册一次审批键盘导航（↑↓ 切换 / Enter 确认 / Esc 拒绝），首次渲染审批条时绑定。
@@ -49,7 +52,7 @@ function bindApprovalKeydown() {
       return; // 其余按键（含 ↑↓）归输入框自理
     }
     // ★ A1：导航与渲染同源——每次按键现场取组（同一 pendingApproval 的 toolName 恒定 → 组稳定）
-    const decisions = optionGroupFor(state.pendingApproval.toolName);
+    const decisions = optionGroupFor(state.pendingApproval.toolName, state.pendingApproval.cause);
     if (e.key === "ArrowUp" || e.key === "ArrowDown") {
       e.preventDefault();
       const n = decisions.length;
@@ -89,7 +92,7 @@ function renderApproval() {
   const p = state.pendingApproval;
   const sel = state.approvalSel ?? 0;
   // ★ A1：渲染与导航同源——组内下标与键序一致（read_mcp_resource/get_mcp_prompt 只剩两档）
-  const decisions = optionGroupFor(p.toolName);
+  const decisions = optionGroupFor(p.toolName, p.cause);
   const OPT_META = {
     "allow-once": { cls: "ok", label: S.mdAllowOnce },
     "allow-session": { cls: "ok", label: S.mdAllowSession },

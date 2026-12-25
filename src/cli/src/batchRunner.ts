@@ -113,6 +113,10 @@ export const makeInterpreterGateWrapper = (opts: {
  *  后写 global 记忆会被应答器 auto allow。无人值守场景没有「人工确认」可言，只能拒。 */
 export const isProvenanceApproval = (cause?: string): boolean => cause === "provenance";
 
+/** ★ 敏感文件审批（2026-12-25 分档拍板）：cause='sensitive-file' 恒拒自动放行——与 provenance 同构的
+ *  纯函数（守门与复用）：无人值守无「人工确认」可言，.env/密钥/credentials 类编辑绝不静默放行。 */
+export const isSensitiveFileApproval = (cause?: string): boolean => cause === "sensitive-file";
+
 /** batch 工具策略单一真相源（runOneTask 装配与全量矩阵测试共用，2026-11-10）：
  *  可见性 = 精确/通配解锁 ∪（声明未收权 batchAllowed≠false 且 不在缺省禁用清单）；
  *  审批自动放行 = 编辑类白名单 ∪ 精确/通配解锁（放行者不问，其余按 SAFETY 等级走卡片/夜间自动拒）。 */
@@ -821,6 +825,14 @@ const runOneTask = async (task: { id: string; path: string }): Promise<{ status:
             if (meta.cause === "outside-fence") {
                 deniedTools.push({ tool: meta.toolName, detail: detail.replace(/\n+/g, " ").slice(0, 140) });
                 emit(`⛔ [${task.id}] 围栏外写入拒放行：${meta.toolName}（工作区外路径，挂机场景不自动放行）`);
+                return "deny";
+            }
+            // ★ 敏感文件编辑（2026-12-25 分档拍板）：.env/密钥/credentials 类——default 档转人工，
+            //   无人值守档同 provenance/outside-fence 口径恒拒。batch 不设 permissionMode（=default 档），
+            //   toolExecution 的敏感闸走「转人工」分支 → 本分支就是挂机的实际拒点（无人工确认，绝不自动放行）。
+            if (isSensitiveFileApproval(meta.cause)) {
+                deniedTools.push({ tool: meta.toolName, detail: detail.replace(/\n+/g, " ").slice(0, 140) });
+                emit(`⛔ [${task.id}] 敏感文件编辑拒放行：${meta.toolName}（.env/密钥类，挂机场景不自动放行）`);
                 return "deny";
             }
             const route = batchApprovalRoute({ unlocked: policy.isApprovalAllowed(meta.toolName), windowActive: inWaitWindow(activeWaitWindow, nowMinutes()) });

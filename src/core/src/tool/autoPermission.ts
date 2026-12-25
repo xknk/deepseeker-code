@@ -726,7 +726,10 @@ export const runAutoCheck = async (name: string, args: any, ctx: ToolContext, ag
                 const abs = path.isAbsolute(s) ? s : path.resolve(getActiveWorkspaceRoot(), s);
                 if (isOutsideBoundaryRoots(abs)) return 'ask';
             } catch { return 'ask'; /* 解析失败转人工（与旧判定同向） */ }
-            if (matchBuiltinDeny(s)) return 'deny';
+            // ★ 2026-12-25 拍板分档：清单命中在无人值守档（aggressive=/auto）维持硬拒；default（人在场）
+            //   转人工（'ask'）——强制人工由 toolExecution 的 sensitivePinned 闩锁钉死（allow 规则/本分类器
+            //   快路径都顶不掉，见其 L426/L528 两处回拉），本分支的 'ask' 只是让 default 档走到审批卡。
+            if (matchBuiltinDeny(s)) return aggressive ? 'deny' : 'ask';
         }
         // ★ P0-3 二元快路径（缺一不可，全部来自工具声明）：工作区内 + 非敏感文件后，
         //   非 DANGER 且有 overwrite/create undo 兜底 → 确定性放行（快路径放行同样触发执行层

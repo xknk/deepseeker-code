@@ -129,7 +129,10 @@ export interface Todo {
  * - 工具进度（tool.start/end）不在此处，由 AgentEvent 负责，避免重复
  */
 export type UIEvent =
-    | { type: 'approval_request'; sessionId: string; toolsId: string; toolName: string; detail: string; fullDetail?: string }
+    | { type: 'approval_request'; sessionId: string; toolsId: string; toolName: string; detail: string; fullDetail?: string;
+        /** 审批触发原因（ApprovalMeta.cause 透传）：'sensitive-file' 时前端据此收窄选项组为「允许本次/拒绝」
+         *  （敏感文件批准仅本次、会话/总是记忆不生效——假按钮不展示，A1 场景化同款纪律）。缺省=常规触发。 */
+        cause?: 'provenance' | 'safety' | 'permission' | 'classifier' | 'outside-fence' | 'sensitive-file' }
     | { type: 'tool.denied'; toolsId: string; toolName: string }
     | { type: 'tool.progress'; toolsId?: string; toolName?: string; message: string }
     | { type: 'todo.update'; todos: Todo[] }

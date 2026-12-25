@@ -32,6 +32,7 @@ export const createWebRequestApproval = (
             toolsId: meta.toolCallId,
             toolName: meta.toolName,
             detail,
+            ...(meta.cause ? { cause: meta.cause } : {}),
             ...(opts?.includeFullDetail && meta.fullDetail ? { fullDetail: meta.fullDetail } : {}),
         });
 

@@ -588,9 +588,10 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
     useInput((ch, key) => {
         if (key.ctrl && ch === "c") { exit(); return; }
         if (state.pendingApproval) {
-            // ★ A1 场景化选项组（#18）：导航与 ApprovalModal 渲染共用 optionGroupFor(toolName) 同源结果，
-            //   防「键盘选到隐藏项 / 下标错位」（read_mcp_resource/get_mcp_prompt 收窄两档，其余全四项）。
-            const decisions = optionGroupFor(state.pendingApproval.toolName).map((o) => o.value);
+            // ★ A1 场景化选项组（#18）：导航与 ApprovalModal 渲染共用 optionGroupFor(toolName, cause) 同源结果，
+            //   防「键盘选到隐藏项 / 下标错位」（read_mcp_resource/get_mcp_prompt 与 cause=sensitive-file
+            //   收窄两档，其余全四项）。
+            const decisions = optionGroupFor(state.pendingApproval.toolName, state.pendingApproval.cause).map((o) => o.value);
             // ★ #18 拒绝附指令：备注编辑态（denyNoteFocus）——MultilineInput 接管字符/↑↓/Enter，
             //   本层只认 Esc（清空失焦回导航态）。Enter 由 MultilineInput onSubmit 进 confirmApprovalNote。
             if (denyNoteFocusRef.current) {
@@ -761,7 +762,7 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
 
                 <Box flexDirection="column" paddingX={1} flexShrink={0}>
                     {state.pendingApproval ? (
-                        <ApprovalModal toolName={state.pendingApproval.toolName} detail={state.pendingApproval.detail} fullDetail={state.pendingApproval.fullDetail} expanded={approvalFull} selectedIndex={selectIdx} wrapW={wrapW}
+                        <ApprovalModal toolName={state.pendingApproval.toolName} detail={state.pendingApproval.detail} fullDetail={state.pendingApproval.fullDetail} cause={state.pendingApproval.cause} expanded={approvalFull} selectedIndex={selectIdx} wrapW={wrapW}
                             noteEditing={approvalEditing} noteDraft={approvalNote} noteDraftCursor={approvalNoteCursor}
                             onNoteChange={(v, c) => { setApprovalNote(v); setApprovalNoteCursor(c); }} onNoteSubmit={confirmApprovalNote} />
                     ) : null}

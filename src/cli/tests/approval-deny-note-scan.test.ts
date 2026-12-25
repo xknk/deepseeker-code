@@ -95,15 +95,15 @@ test("守门：选项组同源 optionGroupFor——导航+渲染共用、窄组�
     );
     const appApproval = appSrc.slice(appSrc.indexOf("if (state.pendingApproval)"), appSrc.indexOf("if (state.pendingQuestion)"));
     assert.ok(
-        appApproval.includes("optionGroupFor(state.pendingApproval.toolName)"),
-        "App 键盘导航须取 optionGroupFor 同源组（防选到隐藏项/下标错位）",
+        appApproval.includes("optionGroupFor(state.pendingApproval.toolName, state.pendingApproval.cause)"),
+        "App 键盘导航须取 optionGroupFor 同源组（防选到隐藏项/下标错位；2026-12-25 起 cause 一并同源——sensitive-file 窄组）",
     );
     assert.ok(
         !/APPROVAL_DECISIONS\s*=\s*\['allow-once'/.test(appApproval),
         "App 局部静态四态表须退役（防两份清单分叉）",
     );
     assert.ok(
-        /const group = optionGroupFor\(toolName\)/.test(approvalModalSrc),
-        "ApprovalModal 渲染须取 optionGroupFor 同源组",
+        /const group = optionGroupFor\(toolName, cause\)/.test(approvalModalSrc),
+        "ApprovalModal 渲染须取 optionGroupFor 同源组（2026-12-25 起 cause 一并同源——sensitive-file 窄组）",
     );
 });

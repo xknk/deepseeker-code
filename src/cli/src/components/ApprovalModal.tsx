@@ -14,10 +14,10 @@ import { S } from "../strings.ts";
 import { truncateMiddle, wrapText } from "../util.ts";
 import { parseApprovalDiff, pairsToDisplayRows } from "../diffView.ts";
 import { MultilineInput } from "./MultilineInput.tsx";
-import type { ApprovalDecision } from "@/host/type.ts";
+import type { ApprovalDecision, ApprovalMeta } from "@/host/type.ts";
 
 type Props = {
-    toolName: string; detail: string; fullDetail?: string; expanded: boolean; selectedIndex: number; wrapW: number;
+    toolName: string; detail: string; fullDetail?: string; cause?: ApprovalMeta["cause"]; expanded: boolean; selectedIndex: number; wrapW: number;
     /** ★ #18 拒绝附指令：备注输入（选中拒绝项时渲染；editing=true 时 MultilineInput 接管打字）。 */
     noteEditing: boolean;
     noteDraft: string;
@@ -41,12 +41,14 @@ const OPTIONS: ApprovalOption[] = [
  *    （core permissions.ts 审批记忆白名单 buildBareAllowRule 注释原文「刻意不收录」——外部内容注入面
  *    逐次审批是对的设计）→ 收窄至
  *    「允许本次 / 拒绝」（用户 12-22 已拍板）；
+ *  - cause='sensitive-file'（2026-12-25 分档）：敏感文件批准仅本次（core 侧 sensitivePinned 顶掉
+ *    allow 规则 + guard 不落豁免规则）→ session/always 同为假按钮 → 收窄「允许本次 / 拒绝」；
  *  - MCP 外部工具（mcp__ 前缀）：A0 拍板不裁（per-tool 裸名规则与用户手写等价、无越权放大）→ 全四项；
  *  - 其余工具全四项。
  *  导航（App useInput）与渲染（本组件）共用同一结果，防「键盘选到隐藏项 / 下标错位」。
  */
-export const optionGroupFor = (toolName: string): ApprovalOption[] =>
-    (toolName === "read_mcp_resource" || toolName === "get_mcp_prompt")
+export const optionGroupFor = (toolName: string, cause?: string): ApprovalOption[] =>
+    ((toolName === "read_mcp_resource" || toolName === "get_mcp_prompt") || cause === "sensitive-file")
         ? [OPTIONS[0], OPTIONS[3]]
         : OPTIONS;
 
@@ -55,10 +57,10 @@ const MAX_DIFF_LINES = 18;
 /** 展开完整内容时的绝对上限（截断前全文可能是上千行 diff；仍有界，只是宽绰得多）。 */
 const MAX_FULL_LINES = 400;
 
-export const ApprovalModal = ({ toolName, detail, fullDetail, expanded, selectedIndex, wrapW, noteEditing, noteDraft, noteDraftCursor, onNoteChange, onNoteSubmit }: Props): React.ReactElement => {
+export const ApprovalModal = ({ toolName, detail, fullDetail, cause, expanded, selectedIndex, wrapW, noteEditing, noteDraft, noteDraftCursor, onNoteChange, onNoteSubmit }: Props): React.ReactElement => {
     const contentW = Math.max(16, wrapW);
-    // ★ A1：渲染与导航同源——选项组按 toolName 场景化（拒绝项下标也随组取，防收窄组下标错位）
-    const group = optionGroupFor(toolName);
+    // ★ A1：渲染与导航同源——选项组按 toolName+cause 场景化（拒绝项下标也随组取，防收窄组下标错位）
+    const group = optionGroupFor(toolName, cause);
     const denyIdx = group.findIndex((o) => o.value === 'deny');
     // ★ I-6 展开态优先：有 fullDetail 且按 f 展开时渲染截断前全文（同一套解析/红绿管线，仅封顶不同）
     const showFull = expanded && !!fullDetail;

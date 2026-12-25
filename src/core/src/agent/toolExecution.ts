@@ -195,8 +195,12 @@ type ToolCallState = {
 
 /** 审批触发原因（ApprovalMeta.cause 的取值源）。
  *  ★ 'outside-fence'（2026-12-11）：写类工具的目标路径落在全部围栏根之外——批准后的记忆是
- *    「并入围栏根」（guard.fenceApproval 分支），且 batch 无人值守对此类与 provenance 同口径直接拒。 */
-export type ApprovalCause = 'provenance' | 'safety' | 'permission' | 'classifier' | 'outside-fence';
+ *    「并入围栏根」（guard.fenceApproval 分支），且 batch 无人值守对此类与 provenance 同口径直接拒。
+ *  ★ 'sensitive-file'（2026-12-25 拍板「默认模式降为人工审批」）：.env/密钥/credentials 类目标——
+ *    无人值守档（auto/batch）维持 A3 硬拒；default（人在场）转人工审批，sensitivePinned 闩锁钉死
+ *    「不可被 allow 规则/分类器快路径顶掉」（堵 11-23 A3 的 move_file(*) 洗白洞的性质不变：永不静默放行），
+ *    批准=仅本次（guard 侧不落记忆豁免）。 */
+export type ApprovalCause = 'provenance' | 'safety' | 'permission' | 'classifier' | 'outside-fence' | 'sensitive-file';
 
 /** 置失败文案 + 状态（errorCategory 缺省 runtime；syntax 收模型调用形态错）。 */
 const failResult = (state: ToolCallState, text: string, cat: ToolExecuteResult['errorCategory'] = 'runtime'): void => {
@@ -307,6 +311,11 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
     //   改回 false 的分支（路径型 allow 规则、分类器 allow 快路径、只读免审）都结构性无法覆盖
     //   「围栏外写入必须人工点头一次」。批准落地经 guard 的 fenceApproval 分支并入围栏根。
     let outsideFencePinned = false;
+    // ★ 敏感文件强制人工闩锁（2026-12-25 拍板「默认模式降为人工审批」，outsideFencePinned 同款纪律）：
+    //   .env/密钥/credentials 类目标在 default（人在场）档不再硬拒而是转人工，但必须钉死——allow 规则
+    //   （checkPermission 'allow'）与分类器快路径（runAutoCheck 'allow'）都结构性无法覆盖（下方两处
+    //   重新拉回 needApproval=true）。无人值守档（permissionMode==='auto'）维持 A3 硬拒不放宽。
+    let sensitivePinned = false;
     // ★ 改写型 PreToolUse（第二梯队 #3，开关开时的正确位置）：位于全部安全门禁之前——
     //   改写后的 args 才是被保护路径/权限规则/灾难命令/互斥锁/审批/undo 备份评估的对象
     //   （否则 hook 改写会绕过门禁，或用户批了 X 而 hook 已改成 Y）。deny 亦前置（省无谓审批
@@ -357,12 +366,14 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
         state.denied = true;
         failResult(state, agentT().protectedPathDenied(hitProtected), 'permission');
     }
-    // ★ 评审修复 A3（2026-11-23）：文件类内置敏感清单【无条件硬闸】——保护路径检查之后、checkPermission
-    //   之前无条件执行，与 allow 规则是否命中、分类器是否运行都无关（对称参照：命令类 matchCommandDeny
-    //   硬闸）。修前口子：allow 规则命中后 runAutoCheck 整段被跳过，其内置敏感清单判定随之失效——
-    //   手写 move_file(*) 可把 .env 改名洗白（审批未请求直接改写成功，随后 read_file 读出内容）。
+    // ★ 评审修复 A3（2026-11-23）→ 2026-12-25 拍板分档：文件类内置敏感清单硬闸分两档——
+    //   无人值守档（permissionMode==='auto'，batch 走独立 cause 恒拒）维持无条件硬拒（堵 move_file(*)
+    //   改名洗白洞的原语义：命中即拒，与 allow 规则/分类器无关）；default（人在场）档降为【强制人工
+    //   审批】——sensitivePinned 闩锁保证后续 allow 规则/分类器快路径都无法顶掉（见 L426/L528 两处
+    //   重新拉回），批准=仅本次（guard 不落记忆豁免）。修复的口子不变：11-23 实锤 allow 规则命中后
+    //   审批整段被跳过、.env 可被静默改写读出——本闸保证敏感文件在任何档位都【绝无静默放行】。
     //   判定：工具声明 autoApproval==='file' 时，对 pathArgs 的每个路径串（原始串与归一化相对路径各查
-    //   一次）执行 matchBuiltinDeny，命中即 denied（'permission'）。runAutoCheck 里原有的清单判定保留不动。
+    //   一次）执行 matchBuiltinDeny。runAutoCheck 里原有的清单判定保留（分档语义见其内注）。
     if (!state.denied && matchedTool.function.autoApproval === 'file') {
         const gatePaths = pathArgs
             .map(k => state.calledArgs?.[k])
@@ -376,8 +387,14 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
             } catch { /* 解析失败只查原始串 */ }
             const hitSensitive = candidates.find(c => matchBuiltinDeny(c));
             if (hitSensitive) {
-                state.denied = true;
-                failResult(state, agentT().sensitiveFileDenied(calledName, hitSensitive), 'permission');
+                if (permissionMode === 'auto') {
+                    state.denied = true;
+                    failResult(state, agentT().sensitiveFileDenied(calledName, hitSensitive), 'permission');
+                } else {
+                    sensitivePinned = true;
+                    needApproval = true;
+                    state.approvalCause = 'sensitive-file';
+                }
                 break;
             }
         }
@@ -426,6 +443,8 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
         else if (perm === 'allow') { needApproval = false; }
         else if (perm === 'ask') { needApproval = true; }
     } catch { perm = null; /* fail-safe：权限裁决异常 → 走默认 safetyLevel 行为 */ }
+    // ★ sensitivePinned 闩锁回拉其一：allow 规则（含手写 move_file(*) 洗白形态）不得顶掉敏感文件强制人工
+    if (sensitivePinned && !state.denied) needApproval = true;
     // ★ P0-A provenance 门（评审修复批 2026-11-19；终审 P1-A 改为恒调用 + 三态）：声明 provenanceGate
     //   的工具在 checkPermission 之后获得一次「覆盖既有授权」的机会：
     //   'confirm' = 既有 allow 规则（含 allow-always 持久规则）本次不生效、强制人工过目一次；
@@ -525,7 +544,10 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
         else if (auto === 'deny') { state.denied = true; failResult(state, `❌ [auto] 内置高危清单拦截：[${calledName}] ${state.calledArgs?.path ?? ''}。`, 'permission'); }
         else { autoGateAsked = true; } // ★ I-5：'ask'（risky/不确定/超时/异常/未声明 autoApproval/工作区外）→ 落人工，审批 detail 补说明
     }
-    if ((needApproval || provenancePinned || outsideFencePinned) && !state.denied) {
+    // ★ sensitivePinned 闩锁回拉其二：分类器 allow 快路径（autoApproval='file'+非 DANGER+有 undo 的确定性放行）
+    //   同样不得顶掉敏感文件强制人工
+    if (sensitivePinned && !state.denied) needApproval = true;
+    if ((needApproval || provenancePinned || outsideFencePinned || sensitivePinned) && !state.denied) {
         const ra = matchedTool.function.requireApproval;
         let detail = agentT().approvalDetailBase(calledName);
         try { if (ra) detail = typeof ra === 'function' ? await ra(state.calledArgs, toolCtx) : ra; }
@@ -536,6 +558,8 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
         if (autoGateAsked) detail += agentT().autoGateNote;
         // ★ 围栏外写入说明（2026-12-11）：列目标路径 + 各档记忆语义（once=仅此路径 / session·always=目录）。
         if (fenceApproval) detail += agentT().approvalOutsideFenceNote(fenceApproval.outsidePaths.join("\n  "), fenceApproval.rememberDirs.join("、"));
+        // ★ 敏感文件说明（2026-12-25 分档）：点明为何拦到人工 + 「批准仅本次」语义（记忆豁免刻意不落）。
+        if (sensitivePinned) detail += agentT().approvalSensitiveFileNote;
         if (!state.denied) {
             // ★ B 拒绝附指令（2026-12-22 双点其二）：guard 返回三态 true | false | {denied, note}（ApprovalGateResult）。
             //   统一 `gate !== true` 判拒绝——对象形态 deny 在 guard 已归一，此处不可能被旧写法 `!== 'deny'` 放跑。

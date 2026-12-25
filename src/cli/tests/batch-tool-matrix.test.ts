@@ -224,6 +224,18 @@ test("batch provenance 审批拦截：cause='provenance' 即拒绝自动放行�
     assert.equal(isProvenanceApproval("safety"), false);
 });
 
+// ★ 敏感文件分档（2026-12-25）：cause='sensitive-file' 同 provenance 口径恒拒——edit_file 走白名单
+//  也拦（与工具名无关），无人值守对 .env/密钥类编辑绝不自动放行。
+test("batch sensitive-file 审批拦截：cause='sensitive-file' 即拒绝自动放行（与工具名无关）", async () => {
+    const { isSensitiveFileApproval } = await import("../src/batchRunner.ts");
+    assert.equal(isSensitiveFileApproval("sensitive-file"), true);
+    assert.equal(isSensitiveFileApproval(undefined), false);
+    assert.equal(isSensitiveFileApproval("safety"), false);
+    const policy = buildBatchToolPolicy([]);
+    assert.equal(policy.isApprovalAllowed("edit_file"), true, "edit_file 在编辑类白名单内（故必须靠 cause 拦，不能靠工具名）");
+    assert.equal(isSensitiveFileApproval("sensitive-file"), true, "sensitive-file 在 isApprovalAllowed 之前拦");
+});
+
 test("memory_save 在编辑类白名单内（故必须靠 cause 拦，不能靠工具名）", () => {
     const policy = buildBatchToolPolicy([]);
     assert.equal(policy.isApprovalAllowed("memory_save"), true, "白名单确实收编了 memory_save");

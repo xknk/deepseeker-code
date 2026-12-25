@@ -81,9 +81,12 @@ describe("工具策略声明化防漂移（#8a：新增工具只声明不动名�
     it("④ 分类器：声明 autoApproval='file' 即进入 file 类作用域（原 AUTO_SCOPE 名单退役）", async () => {
         const ctx = { cwd: SANDBOX, abortSignal: undefined } as any;
         const fileDecl = { autoApproval: 'file' as const, primaryArg: 'path' };
-        // 敏感文件 deny 是确定性分支（不触达辅助模型分类器）：能到 deny = 已过 inScope 关 + 围栏按声明取参
-        assert.equal(await runAutoCheck('fake_write_tool', { path: '.env' }, ctx, false, fileDecl), 'deny',
-            "进 file 作用域 + 敏感文件清单硬拒（若范围外则应是 ask，故 deny 证明声明生效）");
+        // 敏感文件清单判定是确定性分支（不触达辅助模型分类器）：auto 档 'deny' / default 档 'ask'
+        // （2026-12-25 分档）都能到 = 已过 inScope 关 + 围栏按声明取参
+        assert.equal(await runAutoCheck('fake_write_tool', { path: '.env' }, ctx, true, fileDecl), 'deny',
+            "auto 档进 file 作用域 + 敏感清单硬拒（若范围外则应是 ask，故 deny 证明声明生效）");
+        assert.equal(await runAutoCheck('fake_write_tool', { path: '.env' }, ctx, false, fileDecl), 'ask',
+            "default 档清单命中转人工（sensitivePinned 闩锁在 toolExecution 侧钉死）");
         // 工作区外 → 围栏 ask（确定性）
         assert.equal(await runAutoCheck('fake_write_tool', { path: '../outside.txt' }, ctx, false, fileDecl), 'ask',
             "工作区外路径 → 围栏转人工");
@@ -254,16 +257,34 @@ describe("工具策略声明化防漂移（#8a：新增工具只声明不动名�
                     "list_dir 不得声明 primaryArg（2026-10-21 漂移钉零；2026-11-10 path 已成为真实参数，但 SAFE 只读工具仍不需 allow-always）");
             });
 
-            it("⑦ 敏感清单硬闸：声明 autoApproval='file' 即获得无条件硬闸——allow 规则命中也拦（评审修复 A3，2026-11-23）", async () => {
+            it("⑦ 敏感清单分档闸：声明 autoApproval='file' 即获得清单闸——auto 档无条件硬拒 / default 档强制人工（allow 规则命中也拦）（评审修复 A3 + 2026-12-25 分档）", async () => {
                 await fs.writeFile(path.join(SANDBOX, ".env"), "ENV_SECRET=1", "utf-8");
                 // allow-always 真实入内存规则集（对标 Claude Code「总是允许」的持久化路径）
                 assert.equal(await addPermissionRule('global', 'allow', 'fake_write_tool(*)'), true, "通配 allow 规则已加载");
+                const mkCtx = (mode: 'auto' | 'default', approvals: any[] = []) => ({
+                    sessionId: 'sess_drv', cwd: SANDBOX, depth: 0, round: 1, startTime: performance.now(), llmDecisionSource: 'tool' as any,
+                    rawTools: [fakeWriteTool], events: (() => { }) as any, keepRecentUnits: 6, compactRatio: 0.7, modelWindow: 128000,
+                    parentSystemPrompt: '', planMode: false,
+                    permissionMode: mode === 'auto' ? 'auto' as const : undefined,
+                    requestApproval: async (_d: string, meta: any) => { approvals.push(meta); return 'deny' as const; },
+                } as any);
                 // 硬闸在 checkPermission 之前：规则命中与否、分类器是否运行都无关——autoApproval='file'
                 // 声明本身即触发 pathArgs（缺省 ['path']）逐串查内置清单。
-                const outcome = await processToolCall(
+                const autoOut = await processToolCall(
                     { id: 'call_drv_5', type: 'function', function: { name: 'fake_write_tool', arguments: '{"path":".env"}' } },
-                    { sessionId: 'sess_drv', cwd: SANDBOX, depth: 0, round: 1, startTime: performance.now(), llmDecisionSource: 'tool' as any, rawTools: [fakeWriteTool], events: (() => { }) as any, keepRecentUnits: 6, compactRatio: 0.7, modelWindow: 128000, parentSystemPrompt: '', planMode: false } as any);
-                assert.equal(outcome.ok, false, "通配 allow 规则命中也拦（修前：审批未请求直接改写成功）");
-                assert.match(outcome.resultForModel, /清单拦截/, "文件类敏感清单硬闸文案");
+                    mkCtx('auto'));
+                assert.equal(autoOut.ok, false, "auto 档：通配 allow 规则命中也拦（修前：审批未请求直接改写成功）");
+                assert.match(autoOut.resultForModel, /清单拦截/, "auto 档文件类敏感清单硬闸文案");
+                // default 档：不再硬拒而是强制人工——审批必须被请求（cause=sensitive-file），且通配 allow
+                // 规则命中也拦不住这次弹卡（sensitivePinned 闩锁=堵 11-23 洗白洞的新形态）
+                const approvals: any[] = [];
+                const dOut = await processToolCall(
+                    { id: 'call_drv_6', type: 'function', function: { name: 'fake_write_tool', arguments: '{"path":".env"}' } },
+                    mkCtx('default', approvals));
+                assert.equal(dOut.ok, false, "stub 拒绝 → 拒绝回灌");
+                assert.equal(approvals.length, 1, "default 档审批恰被请求一次");
+                assert.equal(approvals[0].cause, 'sensitive-file', "cause=sensitive-file");
+                assert.match(String(approvals[0].fullDetail ?? ''), /敏感文件/, "审批 detail 带敏感文件说明");
+                assert.equal(await fs.readFile(path.join(SANDBOX, ".env"), 'utf-8'), "ENV_SECRET=1", ".env 未被改写");
             });
         });

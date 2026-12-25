@@ -6,7 +6,7 @@
  *  本函数把「问用户 + 等结果」委托给 askApproval（由 useChatState 提供：弹模态、返回 Promise<boolean>）。
  *  完全 in-process：无 token、无端口、无 HTTP，模型无法程序化自批准。
  */
-import type { RequestApprovalFn, ApprovalOutcome, RequestQuestionFn, QuestionRequest, QuestionAnswer } from "@/host/type.ts";
+import type { RequestApprovalFn, ApprovalOutcome, RequestQuestionFn, QuestionRequest, QuestionAnswer, ApprovalMeta } from "@/host/type.ts";
 
 /**
  * 构造 CLI 宿主审批钩子。
@@ -16,9 +16,9 @@ import type { RequestApprovalFn, ApprovalOutcome, RequestQuestionFn, QuestionReq
  * @returns RequestApprovalFn，注入 RunAgentOptions.requestApproval。
  */
 export const createCliRequestApproval = (
-    askApproval: (detail: string, toolName: string, fullDetail?: string) => Promise<ApprovalOutcome>,
+    askApproval: (detail: string, toolName: string, fullDetail?: string, cause?: ApprovalMeta["cause"]) => Promise<ApprovalOutcome>,
 ): RequestApprovalFn => {
-    return async (detail, meta) => askApproval(detail, meta.toolName, meta.fullDetail);
+    return async (detail, meta) => askApproval(detail, meta.toolName, meta.fullDetail, meta.cause);
 };
 
 /**
