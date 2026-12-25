@@ -220,3 +220,19 @@ describe("providers 配置组：CLI 回填语义（applyConfigToEnv 纯函数，
         assert.equal(env.MINIMAX_API_KEY, undefined);              // 未知厂静默忽略
     });
 });
+
+describe("计划模式批准即退出（2026-12-25 真机实证 lg-wms-admin：胶囊常亮 + 实现期唤醒轮误带 planModel）", () => {
+    it("双宿主 accept 分支在实现轮 runOnce 之前复位 planMode（防实现期间字段/胶囊仍亮）", async () => {
+        const host = await fs.readFile(path.join(REPO_ROOT, "src", "vscode", "src", "host.ts"), "utf8");
+        const acc = host.indexOf('res.action === "accept"');
+        const reset = host.indexOf("this.planMode = false;", acc);
+        const impl = host.indexOf("（用户已批准以下方案，请严格按方案开始实现）", acc);
+        assert.ok(acc > 0 && reset > acc && impl > reset, "VSCode host：accept → planMode=false → 实现轮，顺序不得倒");
+
+        const cli = await fs.readFile(path.join(REPO_ROOT, "src", "cli", "src", "useChatState.ts"), "utf8");
+        const accC = cli.indexOf("res.action === 'accept'");
+        const resetC = cli.indexOf("planModeRef.current = false;", accC);
+        const implC = cli.indexOf("（用户已批准以下方案，请严格按方案开始实现）", accC);
+        assert.ok(accC > 0 && resetC > accC && implC > resetC, "CLI useChatState：同款顺序");
+    });
+});

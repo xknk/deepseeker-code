@@ -426,6 +426,11 @@ export class ChatHost {
       this.callbacks.onPlan(plan);
     });
     if (res.action === "accept") {
+      // ★ 批准瞬间即退出计划模式（宿主字段 + webview 同步，2026-12-25 真机实证 lg-wms-admin）：旧代码在
+      //   调用点等实现轮跑完才复位——实现期间胶囊常亮（调研/审批/实现全程 plan mode on）、且实现期的
+      //   子代理唤醒轮按 this.planMode=true 跑会误带 planModel（9b358c1 唤醒修复的镜像面）。
+      this.planMode = false;
+      this.sink({ type: "mode.change", planMode: false });
       // 编辑后方案不在 transcript，必须把最终方案全文塞进实现轮 prompt。
       const finalPlan = res.plan ?? plan;
       if (res.autoExecute) this.sink({ type: "info", text: this.t("autoExecuteOn") });

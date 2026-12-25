@@ -707,6 +707,9 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
     const approveAndImplement = useCallback(async (sid: string, plan: string): Promise<boolean> => {
         const res = await setPlan(plan);
         if (res.action === 'accept') {
+            // ★ 批准瞬间即退出计划模式（2026-12-25 与 VSCode host 同款修复）：旧代码在调用点等实现轮
+            //   跑完才复位——实现期唤醒轮按 planModeRef=true 跑会误带 planModel（9b358c1 的镜像面）。
+            planModeRef.current = false;
             // ★ 编辑后方案不在 transcript，必须把最终方案全文塞进实现轮 prompt，否则模型按原方案执行。
             const finalPlan = res.plan ?? plan;
             if (res.autoExecute) pushInfo(S.planAutoExecute);

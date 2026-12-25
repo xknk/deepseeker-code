@@ -1,3 +1,11 @@
+## 1.0.93
+
+**计划模式批准即退出（真机实证 lg-wms-admin）**：
+
+- **修复胶囊常亮**：方案批准后 `planMode` 复位旧代码在调用点等实现轮跑完才执行——调研/审批/实现全程「plan mode on」胶囊不灭（用户真机截图实证）；现改为 **accept 瞬间即复位宿主字段并同步 webview**，胶囊在批准那刻熄灭。
+- **顺修镜像面**：实现期间宿主 `planMode=true` 会让实现期的子代理唤醒轮误按计划模式跑（误带 planModel——9b358c1 唤醒修复的镜像缺口）；CLI `approveAndImplement` 同款双修。
+- 守门：provider-env.test.ts 增双宿主源码顺序扫描（accept → planMode 复位 → 实现轮 runOnce，顺序不得倒）。
+
 ## 1.0.92
 
 **跨厂路由 + providers 配置组（#17，12-22 三轮评审立项、12-23 施工、12-24 真机验收 S1–S8 全过）**：
