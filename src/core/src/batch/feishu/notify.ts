@@ -73,13 +73,18 @@ export const recordMsgMap = async (msgId: string, ticketId: string): Promise<voi
             map[msgId] = ticketId;
             const keys = Object.keys(map);
             for (const k of keys.slice(0, Math.max(0, keys.length - MSG_MAP_CAP))) delete map[k]; // 丢最旧
+            const payload = JSON.stringify({ map, updatedAt: new Date().toISOString() }, null, 2);
             const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-            await fs.writeFile(tmp, JSON.stringify({ map, updatedAt: new Date().toISOString() }, null, 2), "utf-8");
-            await renameWithRetry(tmp, target); // EPERM 瞬时锁重试（2026-11-19 CI 事故：登记失败 → 回执 id 缺席映射表 → 全链测试假超时）
+            await fs.writeFile(tmp, payload, "utf-8");
+            // EPERM 瞬时锁重试（2026-11-19 CI 事故）+ 重试耗尽后就地写兜底（2026-12-25 CI 三轮复发定根因：
+            // 目标被同进程探针连续读持锁时 rename 恒 EPERM，重试预算治不了持续持有者——登记不可丢，
+            // 撕裂读由 loadMsgMap catch→{} 容忍，见 fsRetry.ts fallbackWrite 注释）。
+            await renameWithRetry(tmp, target, { fallbackWrite: async () => { await fs.writeFile(target, payload, "utf-8"); } });
         });
     } catch (e) {
         // 映射失败只影响回复路由（降级为当新票），不阻塞建票主流程——但必须留痕：
         // 全静默曾让丢更新/写盘失败无从发现（2026-11-11 测试全量并行下 om_out 登记静默丢失实锤）。
+        // 12-25 兜底后本 catch 只剩「兜底也失败」的极端形态（磁盘错误等），见 fsRetry.ts。
         console.error(`[feishu] msg-map 登记失败（${msgId}）：`, e);
     }
 };
@@ -120,9 +125,11 @@ export const recordDaSession = async (msgId: string, sessionId: string): Promise
             map[msgId] = sessionId;
             const keys = Object.keys(map);
             for (const k of keys.slice(0, Math.max(0, keys.length - MSG_MAP_CAP))) delete map[k];
+            const payload = JSON.stringify({ map, updatedAt: new Date().toISOString() }, null, 2);
             const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
-            await fs.writeFile(tmp, JSON.stringify({ map, updatedAt: new Date().toISOString() }, null, 2), "utf-8");
-            await renameWithRetry(tmp, target); // 同 recordMsgMap：EPERM 瞬时锁重试
+            await fs.writeFile(tmp, payload, "utf-8");
+            // 同 recordMsgMap：EPERM 瞬时锁重试 + 耗尽后就地写兜底（12-11 da-sessions 撞过同款 EPERM 耗尽）。
+            await renameWithRetry(tmp, target, { fallbackWrite: async () => { await fs.writeFile(target, payload, "utf-8"); } });
         });
     } catch (e) {
         // 映射失败只影响追问粘住（降级为新会话），不阻塞直答主流程——留痕同理（静默曾无从发现）。

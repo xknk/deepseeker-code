@@ -19,6 +19,15 @@ import fs from "fs/promises";
  * 结构性错误（ENOENT 等）立即抛出不拖延。调用方的 catch/留痕语义不变——重试只是把
  * 「偶发失败」修成「偶发多等几秒」。renameWithRetry 是它的 rename 薄封装；
  * 同族瞬时锁（fs.rm 兜底等）直接用 withLockRetry 包任意异步操作。
+ *
+ * ★ 2026-12-25 第三轮复发定根因（16 次/8.4s 预算仍耗尽）：持有者可以是**同进程的持续循环**——
+ *   全量并发下测试探针每 4ms 连续读目标文件，线程池饱和把每次 readFile 的「打开→关闭」窗口
+ *   拉长到 ≥ 轮询间隔 = 目标被近连续持有，rename-replace 恒 EPERM（Windows 实测钉死：持有方
+ *   grants FILE_SHARE_DELETE 也不放行 rename）。持续持有者面前重试预算永远打不赢——
+ *   8→16→更大都一样。治法 = fallbackWrite 就地写兜底：rename 耗尽后直接 writeFile 目标，
+ *   写打开者只要求 share-write（持有方 grants，实测可写），绕开 rename 的替换语义。
+ *   撕裂读窗口由调用方读侧容忍（映射类 loadMsgMap catch→{} 自愈；「登记丢失」不可自愈所以
+ *   只有映射类登记启用兜底——游标/通知类保持纯原子换，撕裂代价更高）。
  */
 
 const TRANSIENT_LOCK_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
@@ -48,10 +57,24 @@ export const withLockRetry = async <T>(fn: () => Promise<T>, opts: LockRetryOpts
 
 export interface RenameRetryOpts extends LockRetryOpts {
     rename?: (from: string, to: string) => Promise<void>;  // 测试注入假 fs
+    /**
+     * 重试耗尽后的就地写兜底（可选，opt-in）。仅用于「登记不可丢、撕裂读可容忍」的映射类文件：
+     * 目标被**持续**持锁（同进程探针连续读 / 杀软扫描积压）时 rename 恒 EPERM，重试预算治不了；
+     * 就地 writeFile 只要求 share-write（node 读写方都 grants，实测持有态下可写）。
+     * 兜底也吃瞬时锁重试；成功后清走 tmp（防残留泄漏）。未传时耗尽照旧抛错（既有语义不变）。
+     */
+    fallbackWrite?: () => Promise<void>;
 }
 
 /** rename 专用薄封装：tmp+rename 原子写盘路径统一走它，勿再裸调 fs.rename。 */
 export const renameWithRetry = async (from: string, to: string, opts: RenameRetryOpts = {}): Promise<void> => {
     const rename = opts.rename ?? fs.rename.bind(fs);
-    await withLockRetry(() => rename(from, to), opts);
+    try {
+        await withLockRetry(() => rename(from, to), opts);
+    } catch (e) {
+        if (!opts.fallbackWrite) throw e;
+        // 就地写兜底：绕开 rename 的替换语义（持有读句柄/杀软扫描句柄挡替换、不挡写）。
+        await withLockRetry(opts.fallbackWrite, opts);
+        await fs.rm(from, { force: true }).catch(() => { }); // 兜底成功后 tmp 已无用，清走防泄漏
+    }
 };

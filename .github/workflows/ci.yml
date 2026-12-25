@@ -19,6 +19,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Windows runner 杀软实时扫描是测试家族瞬时锁 EPERM 的外部放大源（11-19/12-11/12-25 feishu
+      # 映射登记三起）：排除 TEMP 与工作区，从源头削掉 node_modules/测试 tmp 文件的扫描锁竞争。
+      # runner 是一次性 VM，排除范围仅本仓库工作区与 TEMP，不改变其余安全面。
+      - name: Exclude TEMP & workspace from Defender real-time scan
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath "$env:TEMP"
+          Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE"
+
       - uses: pnpm/action-setup@v4
         with:
           version: 9.15.9

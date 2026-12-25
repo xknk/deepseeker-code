@@ -102,6 +102,19 @@ const until = async (probe: () => Promise<boolean> | boolean, what: string, budg
         await tick();
     }
 };
+/**
+ * 映射文件撕裂读容忍解析（msg-map 与 da-sessions 同构 {map}）。2026-12-25 治 flake 附带：
+ * 登记侧 renameWithRetry 耗尽后就地写兜底（fsRetry.ts fallbackWrite）后，rename 不再是唯一
+ * 落盘口——轮询可读到半截 JSON。JSON 不合法 = 「还没看见」（返回空表继续轮询），
+ * 不能炸成 SyntaxError 把 until 的超时语义变成抛错假死。
+ */
+const readJsonMap = async (file: string): Promise<Record<string, string>> => {
+    try {
+        return ((JSON.parse(await fs.readFile(file, "utf-8")).map ?? {}) as Record<string, string>);
+    } catch {
+        return {};
+    }
+};
 
 // ============ 启动三缺（一句人话退出，不触后续步骤） ============
 
@@ -646,7 +659,7 @@ test("反馈闭环全链：建票即回执（带票号）；回复回执消息=�
                 },
                 sender: { sender_id: { open_id: "ou_alice" } },
             });
-            const readMap = async (): Promise<Record<string, string>> => JSON.parse(await fs.readFile(path.join(dir, "feishu-msg-map.json"), "utf-8")).map;
+            const readMap = async (): Promise<Record<string, string>> => readJsonMap(path.join(dir, "feishu-msg-map.json"));
             let lastMap: Record<string, string> = {};
             await until(async () => {
                 lastMap = await readMap().catch(() => ({}) as Record<string, string>);
@@ -787,14 +800,19 @@ test("B3 闸接线：整句确认语 → 「👍 收到」不开票不登记映�
                 "清单外照旧建票 + 建票回执", LOOP_BUDGET,
             );
             assert.equal((await queue.snapshotQueue()).pending.length, 1, "票已落 pending");
-            const mapA = (JSON.parse(await fs.readFile(path.join(dir, "feishu-msg-map.json"), "utf-8").catch(() => "{}")).map ?? {}) as Record<string, string>;
-            const ticketA = mapA["om_t1"]!;
-            assert.ok(/^2026\d{4}-[\w-]+$/.test(ticketA), "票号从路由映射表取（回执不再带完整票号）");
+            // 建票路由映射登记等待化（12-25 治 flake 附带收口）：回执卡片可见 ≠ recordMsgMap 已落盘
+            // （create 先于登记，饱和负载下登记可滞后数秒）——一次性裸读把毫秒级窗口变成假失败面。
+            let ticketA = "";
+            await until(async () => {
+                const all = await readJsonMap(path.join(dir, "feishu-msg-map.json"));
+                ticketA = all["om_t1"] ?? "";
+                return /^2026\d{4}-[\w-]+$/.test(ticketA);
+            }, "建票路由映射登记", LOOP_BUDGET);
+            assert.ok(ticketA, "票号从路由映射表取（回执不再带完整票号）");
             // 票 A 的回执 om_out 序号不硬编码（B3 的「👍 收到」回执也占号）——扫映射表拿实际键
             let ackMsgId = "";
             await until(async () => {
-                const raw = await fs.readFile(path.join(dir, "feishu-msg-map.json"), "utf-8").catch(() => "{}");
-                const all = (JSON.parse(raw).map ?? {}) as Record<string, string>;
+                const all = await readJsonMap(path.join(dir, "feishu-msg-map.json"));
                 ackMsgId = Object.entries(all).find(([k, v]) => v === ticketA && k.startsWith("om_out"))?.[0] ?? "";
                 return !!ackMsgId;
             }, "建票回执映射登记", LOOP_BUDGET);
@@ -986,8 +1004,7 @@ test("C1 直答链路（假 SDK 全链）：问句→注入 runDa 回话+会话�
             await until(async () => (await lookupDaSession("om_q1")) === "batch-da-first", "提问消息映射会话（recordDaSession 异步落表，回执可见≠映射已落）", LOOP_BUDGET);
             let ansId = "";
             await until(async () => {
-                const raw = await fs.readFile(path.join(dir, "feishu-da-sessions.json"), "utf-8").catch(() => "{}");
-                const all = (JSON.parse(raw).map ?? {}) as Record<string, string>;
+                const all = await readJsonMap(path.join(dir, "feishu-da-sessions.json"));
                 ansId = Object.entries(all).find(([k, v]) => v === "batch-da-first" && k.startsWith("om_out"))?.[0] ?? "";
                 return !!ansId;
             }, "回答回执也映射会话", LOOP_BUDGET);
