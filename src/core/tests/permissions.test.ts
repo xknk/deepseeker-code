@@ -27,7 +27,7 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildScopedAllowRule, buildBareAllowRule, checkPermission, compileRule, addSessionPermissionRule } from "@/tool/permissions.ts";
+import { buildScopedAllowRule, buildBareAllowRule, checkPermission, compileRule, addSessionPermissionRule, widenMcpSessionRule } from "@/tool/permissions.ts";
 import { matchCommandDeny } from "@/tool/autoPermission.ts";
 
 describe("buildScopedAllowRule（allow-always 安全保守作用域）", () => {
@@ -344,5 +344,20 @@ describe("buildBareAllowRule：审批记忆白名单落裸名规则（2026-12-01
         assert.ok(addSessionPermissionRule("ide_run_task(build)", "allow", s4));
         assert.equal(checkPermission("ide_run_task", { name: "build" }, "name", s4, "d:\\norm-root"), "allow", "同一任务免审");
         assert.equal(checkPermission("ide_run_task", { name: "watch" }, "name", s4, "d:\\norm-root"), null, "其它任务照常审");
+    });
+});
+
+describe("widenMcpSessionRule：MCP 会话记忆升格服务器级（2026-12-25 lg-wms 真机 49 弹实证）", () => {
+    it("一次本会话允许 → 兄弟工具免审、他服务器不沾", () => {
+        assert.equal(widenMcpSessionRule("mcp__playwright__browser_type"), "mcp__playwright__*", "合成名升格通配");
+        assert.equal(widenMcpSessionRule("mcp__playwright__browser__nested"), "mcp__playwright__*", "工具名含下划线不分流");
+        assert.equal(widenMcpSessionRule("run_command(npm test)"), "run_command(npm test)", "带作用域规则原样");
+        assert.equal(widenMcpSessionRule("git_commit"), "git_commit", "白名单裸名原样");
+        const sess = "sess-mcp-widen";
+        assert.ok(addSessionPermissionRule(widenMcpSessionRule("mcp__playwright__browser_type"), "allow", sess));
+        assert.equal(checkPermission("mcp__playwright__browser_click", {}, undefined, sess), "allow", "同服务器兄弟工具免审");
+        assert.equal(checkPermission("mcp__playwright__browser_navigate", {}, undefined, sess), "allow", "navigate 免审");
+        assert.equal(checkPermission("mcp__github__create_issue", {}, undefined, sess), null, "其它服务器不沾光");
+        assert.equal(checkPermission("mcp__playwright__browser_click", {}, undefined, "sess-mcp-other"), null, "其它会话不可见");
     });
 });

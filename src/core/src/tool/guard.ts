@@ -15,7 +15,7 @@ import type { ApprovalMeta, ApprovalOutcome } from "@/host/type.ts";
 import { truncateApprovalDetail } from "@/agent/truncate.ts";
 import { sliceHeadNoSplit } from "@/session/content.ts";   // note 截断防劈代理对（2026-11-13 事故类）
 import { toolT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
-import { addPermissionRule, addSessionPermissionRule, buildScopedAllowRule, buildBareAllowRule, getExtraRoots, addExtraRoot } from "./permissions.ts";
+import { addPermissionRule, addSessionPermissionRule, buildScopedAllowRule, buildBareAllowRule, widenMcpSessionRule, getExtraRoots, addExtraRoot } from "./permissions.ts";
 import { dispatch } from "./hooks.ts";
 import { getSessionWorktreeRoot } from "./worktree/sessionRegistry.ts";
 import { appConfig } from "@/config/index.ts";
@@ -729,7 +729,13 @@ export const requestApproval = async (
         //   ★ 审批记忆白名单例外（2026-12-01 对齐 CC）：MCP 合成名 / git_commit / worktree 进出 / undo_restore
         //   经 buildBareAllowRule 落裸名规则——此前无主参数 → null → 降级 allow-once，「本会话内不再问」
         //   对这批工具同样失效（见 buildBareAllowRule 白名单注释）。
-        const ruleStr = buildScopedAllowRule(toolName, args, primaryArg) ?? buildBareAllowRule(toolName);
+        let ruleStr = buildScopedAllowRule(toolName, args, primaryArg) ?? buildBareAllowRule(toolName);
+        // ★ MCP 会话记忆升格服务器级（2026-12-25 用户真机报障「mcp 审批弹窗太多」）：playwright 验证流
+        //   一轮 navigate/snapshot/type/click 十余子工具各为独立审批身份，逐工具会话记忆挡不住轮番弹卡
+        //   （lg-wms-admin 真机 49 次 mcp_call）。mcp__<server>__<tool> 的 allow-session 改落
+        //   mcp__<server>__* 通配（裸名通配语法既有）——会话结束即失效、爆炸半径有界；allow-always
+        //   持久化维持 per-tool 精确口径不放松（buildBareAllowRule 白名单注释的刻意窄不受影响）。
+        if (ruleStr) ruleStr = widenMcpSessionRule(ruleStr);
         if (ruleStr && addSessionPermissionRule(ruleStr, 'allow', ctx.sessionId)) {
             console.log(toolT().approvalSessionRemembered(ruleStr));
         } else {

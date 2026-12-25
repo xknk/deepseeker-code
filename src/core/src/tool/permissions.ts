@@ -442,6 +442,18 @@ export const buildBareAllowRule = (toolName: string): string | null => {
     return null;
 };
 
+/**
+ * MCP 会话记忆升格服务器级（2026-12-25 用户真机报障「mcp 审批弹窗太多」）：MCP 合成名的 allow-session
+ * 规则改落 mcp__<server>__* 通配——playwright 验证流一轮十余子工具各为独立审批身份，逐工具记忆挡不住
+ * 轮番弹卡（lg-wms-admin 真机 49 次 mcp_call 实证）。会话桶纯内存、会话结束即失效，爆炸半径有界；
+ * allow-always 持久化维持 per-tool 精确口径（buildBareAllowRule 白名单的刻意窄不受影响）。
+ * 非 MCP 裸名 / 带作用域规则原样返回。
+ */
+export const widenMcpSessionRule = (ruleStr: string): string => {
+    const m = ruleStr.match(/^(mcp__[a-zA-Z0-9_]+?)__[a-zA-Z0-9_]+$/);
+    return m ? `${m[1]}__*` : ruleStr;
+};
+
 /** 解析 settings.json 路径：global=~/.deepseeker-code，project=<cwd>/.deepseeker-code */
 const resolveSettingsPath = (scope: 'global' | 'project'): string =>
     scope === 'global'
