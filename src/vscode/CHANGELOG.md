@@ -6,6 +6,11 @@
 - **顺修镜像面**：实现期间宿主 `planMode=true` 会让实现期的子代理唤醒轮误按计划模式跑（误带 planModel——9b358c1 唤醒修复的镜像缺口）；CLI `approveAndImplement` 同款双修。
 - 守门：provider-env.test.ts 增双宿主源码顺序扫描（accept → planMode 复位 → 实现轮 runOnce，顺序不得倒）。
 
+**计划模式样式（去钉化）+ 审批卡通栏化**：
+
+- **计划模式徽标去钉化**（12-24 拍板方案 B）：composer 输入框悬浮徽标（⏻ plan/auto）与 plan-on/auto-on 边框高亮全撤；聚焦光圈 box-shadow 同收（focusBorder 紫主题下曾被误认成计划模式残留），聚焦指示只走边框变色；模式态=模式胶囊 plan/auto 类高亮承担，切模式一次性 info 提示既有不动；清 cpBadgePlan 死键（中英两表）。
+- **审批弹窗去掉 520px 定宽**：`.modal.approval` 撤 `max-width: 520px; margin: 0 auto`，卡片自然撑满锚点（left/right:12px）——与输入框同宽，不再比输入框窄一截。
+
 ## 1.0.92
 
 **跨厂路由 + providers 配置组（#17，12-22 三轮评审立项、12-23 施工、12-24 真机验收 S1–S8 全过）**：

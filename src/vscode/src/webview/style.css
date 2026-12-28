@@ -1701,14 +1701,14 @@ body {
 }
 
 /* ———————— 审批卡片化（#16-④，2026-12-22 纯样式对标 CC 弹出式审批卡） ————————
-   居中定宽卡片 + 选项纵向堆叠主次分明：主操作（允许本次）强调描边淡底；拒绝红调描边；
+   通栏卡片（与输入框同宽，2026-12-28 用户拍板：锚点 left/right:12px 已与输入框外沿同宽，
+   旧版 max-width:520px + margin:0 auto 居中定宽是照 CC 抄的，面板宽时比输入框窄一截→撤掉）
+   + 选项纵向堆叠主次分明：主操作（允许本次）强调描边淡底；拒绝红调描边；
    两个记忆档保持中性。只作用 .modal.approval——提问/计划/模型选择器共用 .modal/.modal-actions
    零波及。键盘 ↑↓/Enter/Esc 与四态语义不动（JS 零改动）；:not(.selected) 让选中高亮恒赢主次配色。 */
 .modal.approval {
   display: flex;
   flex-direction: column;
-  max-width: 520px;
-  margin: 0 auto;
   /* ★ 高度帽（2026-12-23 定稿，与 #approval-anchor 同式）：calc(100vh - 170px) = 视口减
      composer（实测 74~101）+ 顶栏（28~36）+ 锚隙 6 + 附件 chip/多行草稿余量。必须是**确定长度**，
      不能写百分比——锚点高度自适应（无确定 height），子项 max-height:100% 会被解析为 none。
