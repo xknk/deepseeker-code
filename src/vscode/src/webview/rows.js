@@ -198,27 +198,27 @@ function buildRowEl(row) {
       break;
     }
     case "thinking": {
-const lines = (row.text || "").split("\n").length;
-if (row.expanded) {
-wrap.classList.add("expanded");
-const dur = row.durationMs ?? (row.startedAt ? Date.now() - row.startedAt : 0);
-wrap.innerHTML =
-`<div class="think-head"><span class="think-caret">▾</span> Thought for ${Math.round(dur / 1000)}s</div>` +
-`<div class="think-body">${escapeHtml(row.text)}</div>`;
-} else if (row.streaming) {
-const elapsed = row.startedAt ? Math.max(0, Math.round((Date.now() - row.startedAt) / 1000)) : 0;
-wrap.innerHTML = `<div class="think-head"><span class="think-caret">›</span> Thinking... ${elapsed}s</div>`;
-} else if (row.durationMs != null) {
-wrap.innerHTML = `<div class="think-head"><span class="think-caret">›</span> Thought for ${Math.round(row.durationMs / 1000)}s</div>`;
-} else {
-wrap.innerHTML = `<div class="think-head"><span class="think-caret">›</span> ${S.rwThoughts(lines)}</div>`;
-}
-wrap.querySelector(".think-head")?.addEventListener("click", () => {
-row.expanded = !row.expanded;
-rebuildRow(row);
-});
-break;
-}
+      const lines = (row.text || "").split("\n").length;
+      if (row.expanded) {
+        wrap.classList.add("expanded");
+        const dur = row.durationMs ?? (row.startedAt ? Date.now() - row.startedAt : 0);
+        wrap.innerHTML =
+          `<div class="think-head"><span class="think-caret">▾</span><span class="think-head-label">Thought for ${Math.round(dur / 1000)}s</span></div>` +
+          `<div class="think-body">${escapeHtml(row.text)}</div>`;
+      } else if (row.streaming) {
+        const elapsed = row.startedAt ? Math.max(0, Math.round((Date.now() - row.startedAt) / 1000)) : 0;
+        wrap.innerHTML = `<div class="think-head"><span class="think-caret">›</span><span class="think-head-label">Thinking... ${elapsed}s</span></div>`;
+      } else if (row.durationMs != null) {
+        wrap.innerHTML = `<div class="think-head"><span class="think-caret">›</span><span class="think-head-label">Thought for ${Math.round(row.durationMs / 1000)}s</span></div>`;
+      } else {
+        wrap.innerHTML = `<div class="think-head"><span class="think-caret">›</span><span class="think-head-label">${S.rwThoughts(lines)}</span></div>`;
+      }
+      wrap.querySelector(".think-head")?.addEventListener("click", () => {
+        row.expanded = !row.expanded;
+        rebuildRow(row);
+      });
+      break;
+    }
 case "tool": {
       const level = toolLevel(row.toolName);
       const running = row.status === "running";
@@ -394,6 +394,31 @@ function rebuildRow(row) {
     el.replaceWith(fresh);
   }
   ensurePinHolder(row); // 钉卡克隆随行重灌（ts/检查点等变更同步进卡片）
+}
+
+/** 思考行流式增量就地刷新（不整行重建）：flush 每 60ms 一次 rebuildRow 会整块换 DOM，
+ *  重播 .row-thinking.expanded .think-body 的 thinkIn 入场动画（opacity 0→1 + 下移）并丢选区
+ *  → 展开思考块时持续闪屏（2026-12-28 用户反馈）。对齐 assistant 分支的定点更新：只改
+ *  正文 textContent 与头行 label；行元素缺失（异常态）才退回整行重建。
+ *  展开/收起点击仍走 rebuildRow——一次性重建，thinkIn 只在首次展开时播一次。 */
+function patchThinkingRow(row) {
+  const el = messagesEl().querySelector(`[data-key="${CSS.escape(row.key)}"]`);
+  if (!el) {
+    rebuildRow(row);
+    return;
+  }
+  const body = el.querySelector(".think-body");
+  if (body) body.textContent = row.text || "";
+  const label = el.querySelector(".think-head-label");
+  if (label) {
+    if (row.expanded) {
+      const dur = row.durationMs ?? (row.startedAt ? Date.now() - row.startedAt : 0);
+      label.textContent = `Thought for ${Math.round(dur / 1000)}s`;
+    } else if (row.streaming) {
+      const elapsed = row.startedAt ? Math.max(0, Math.round((Date.now() - row.startedAt) / 1000)) : 0;
+      label.textContent = `Thinking... ${elapsed}s`;
+    }
+  }
 }
 
 // ★ 钉卡占位（零布局占位设计见 syncStuckRows 注）：每个 user 行前挂 height:0 的 sticky 占位，
@@ -638,7 +663,11 @@ export function resetStreams() {
   }
   if (state.currentThinking != null) {
     const trow = state.rowMap.get(state.currentThinking);
-    if (trow) trow.text = "";
+    if (trow) {
+      trow.text = "";
+      const body = messagesEl().querySelector(`[data-key="${CSS.escape(trow.key)}"] .think-body`);
+      if (body) body.textContent = "";
+    }
   }
 }
 
@@ -709,7 +738,7 @@ function flush() {
     const row = state.rowMap.get(state.currentThinking);
     if (row) {
       row.text += th;
-      rebuildRow(row);
+      patchThinkingRow(row);
     }
   }
   stickTo(stick);
