@@ -18,7 +18,9 @@ import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const rowsSrc = readFileSync(join(HERE, "..", "src", "webview", "rows.js"), "utf-8");
+// ★ 换行归一化：Windows CI checkout 常把工作副本转成 CRLF，本文件的正则锚点（`break;\n    }` 等）
+//   只认 LF——2026-12-28 CI 首跑实锤（本地 LF 绿、runner CRLF 挂第 3 例），统一折平再匹配。
+const rowsSrc = readFileSync(join(HERE, "..", "src", "webview", "rows.js"), "utf-8").replace(/\r\n/g, "\n");
 
 test("守门：flush 的 thinking 分支不得 rebuildRow（走 patchThinkingRow 定点更新）", () => {
   const m = rowsSrc.match(/if \(th && state\.currentThinking != null\) \{[\s\S]*?\n  \}/);
