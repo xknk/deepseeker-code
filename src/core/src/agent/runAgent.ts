@@ -365,6 +365,9 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                         lastRealPromptTokens,
                         lastCachedTokens,
                         toolsTokens,
+                        // ★ 卡 3（2026-12-29 调研阶段收敛治理）：计划模式压缩保住调研事实——检查点带
+                        //   「已查实事实」清单，压缩后模型凭原词事实直接写方案，不再重读归档原文。
+                        planMode: !!options.planMode,
                         // ★ P0-2：压缩摘要（summarize）的 aux usage 回传计价（见 reportAuxUsage 声明处）
                         onAuxUsage: reportAuxUsage,
                         // ★ H1：旁路数 compact.done 供 context.usage.compactCount（透传不拦截）

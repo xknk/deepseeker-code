@@ -26,13 +26,16 @@ import type { AuxUsageReporter } from "@/agent/type.ts";
 const summarize = async (
     messages: Msg[],
     tools: toolMsg[] | undefined,
-    opts: { signal?: AbortSignal; onAuxUsage?: AuxUsageReporter },
+    opts: { signal?: AbortSignal; onAuxUsage?: AuxUsageReporter; maxOutputTokens?: number },
 ): Promise<outMsg> => {
     try {
         const requestBody = {
             messages: sanitizeChatMessages(stripHistoricalReasoning(messages)),   // ★ 出口剥离历史思考记录（压缩输入全价计费，省得最实）+ 孤立代理守门（2026-11-13 事故终防线）
             model: AUX_MODEL_NAME,
             ...SAMPLING_PIN_PARAMS,   // ★ 实验 0（复核空转治理 §11.2）：显式钉采样，绕开网关默认差异（摘要链路同钉，client.ts 有说明与回退）
+            // ★ 卡 3（2026-12-29）：显式输出上限——缺省 undefined 不带该键（请求体逐字节不变，端点默认）；
+            //   计划模式 6000 字事实清单按上限要（端点默认常为 4K，装不下即被静默掐断），8192 = deepseek 系硬上限。
+            ...(opts.maxOutputTokens ? { max_tokens: opts.maxOutputTokens } : {}),
             tool_choice: "auto",
             tools: tools,
             // 摘要/归并是直白的文本压缩任务，走轻量辅助模型（AUX_MODEL_NAME）+ 显式关闭思考，控成本。

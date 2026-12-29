@@ -70,8 +70,10 @@ export interface LLMProvider {
     streamChat: (messages: Msg[], tools: toolMsg[] | undefined, opts: ProviderStreamOpts) => AsyncGenerator<ProviderStreamChunk>;
 
     /** 非流式摘要（走辅助模型、关思考）。签名对齐 chatWithModelWithSummary。
-     *  opts.onAuxUsage：成功响应后回传 aux usage（成本信任链 P0-2，runAgent 计价入账）。 */
-    summarize: (messages: Msg[], tools: toolMsg[] | undefined, opts: { signal?: AbortSignal; onAuxUsage?: AuxUsageReporter }) => Promise<outMsg>;
+     *  opts.onAuxUsage：成功响应后回传 aux usage（成本信任链 P0-2，runAgent 计价入账）。
+     *  opts.maxOutputTokens（卡 3，2026-12-29）：显式输出上限（请求体 max_tokens）；缺省 undefined
+     *  = 请求体不带该键（端点默认，普通模式行为逐字节不变）。计划模式 6000 字事实清单用。 */
+    summarize: (messages: Msg[], tools: toolMsg[] | undefined, opts: { signal?: AbortSignal; onAuxUsage?: AuxUsageReporter; maxOutputTokens?: number }) => Promise<outMsg>;
 
     /** 工具调用风险分类器（走辅助模型、关思考、fail-closed）。签名对齐 classifyToolRisk。
      *  onAuxUsage：成功响应后回传 aux usage（P0-2）。注意 P0-3 后文件类不再进本分类器（上游二元分流）。 */

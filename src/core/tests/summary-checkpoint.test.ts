@@ -358,3 +358,163 @@ describe("renderLedgerText（写入账本渲染 · 卡 2）", () => {
         assert.deepEqual(p.constraints, ["- 只接 API"], "约束段照常");
     });
 });
+
+// ==================== 卡 3（2026-12-29 调研阶段收敛治理）：计划模式压缩保住调研事实 ====================
+
+describe("checkpointPrompt / batchSummaryPrompt 计划模式变体（卡 3）", () => {
+    it("计划模式：格式骨架追加「已查实事实」节 + 6000 字预算；800 字预算不再出现", () => {
+        for (const [name, p] of [["checkpointPrompt(false, true)", checkpointPrompt(false, true)], ["checkpointPrompt(true, true)", checkpointPrompt(true, true)]] as const) {
+            assert.ok(p.includes("## 已查实事实（供方案使用，原词保留，不要概括）"), `${name} 应含事实清单节`);
+            assert.ok(p.includes("接口：路径、方法、入参与出参字段名及类型、必填与校验"), `${name} 事实节应列接口要素`);
+            assert.ok(p.includes("原型与表格结构：行列、分组、合计、单位"), `${name} 事实节应列表格要素`);
+            assert.ok(p.includes("文件路径:行号 + 关键签名或片段"), `${name} 事实节应列代码位置要素`);
+            assert.ok(p.includes("仍未查明项"), `${name} 事实节应列未查明项`);
+            assert.ok(p.includes("只列对话里有原文依据的内容并标明出处，不臆测"), `${name} 应含不臆测规则`);
+            assert.ok(p.includes("全文不超过 6000 字"), `${name} 应用 6000 字预算`);
+            assert.ok(!p.includes("全文不超过 800 字"), `${name} 不应再用 800 字预算`);
+        }
+    });
+
+    it("普通模式：提示词与改前逐字节相同（零回归钉——改前全文写死在本用例内）", () => {
+        const LEGACY_CP_FALSE =
+            '用户消息是本会话本轮归档出的摘要行。请把它们整理为一份结构化检查点，供后续模型续接工作（实体索引、任务锚与约束保护位由系统另行确定性维护，无需你输出；但「约束与偏好」段请如实整理本轮可见的用户约束）。'
+            + '严格按以下格式输出：\n\n'
+            + '## 目标\n[用户要完成什么；多任务分段列出。用户对范围/时限的限定须原词保留——原话是「先记录、以后再改」就只能写「登记待办（用户原话「记录一下，后面改」→ 本轮不改代码）」，不得写成「修复」，更不得凭空标「已修」]\n'
+            + '## 约束与偏好\n- [用户明示的约束、偏好与技术要求；无则写"(无)"]\n'
+            + '  （用户明确撤销/取消某条旧约束时，写 `- [撤销] <该约束原文>`；这类行不进保护位，仅用于剔除）\n'
+            + '## 进度\n### 已完成\n- [x] [已完成的事项；只收有工具结果或提交佐证的，仅讨论过/打算过的不算]\n### 进行中\n- [ ] [进行中的事项及其最新状态]\n### 受阻\n- [卡点；无则写"(无)"]\n'
+            + '## 关键决策\n- **[决策]**: [简要理由]\n'
+            + '## 下一步\n1. [按顺序列出接下来该做什么]\n'
+            + '## 关键上下文\n- [续接所需的数据、结论与参照；无则写"(无)"]\n\n'
+            + '规则：对记不准的细节不要臆测，标注"(细节已归档)"即可（细节可经 recall 检索）；「已完成」里的建/改文件项必须出现在 ⟦DSC:LEDGER⟧（系统写入账本）里，账本为 0 时不得写任何此类项；原样保留文件路径、函数/类名、报错关键词等实体名；全文不超过 800 字；直接输出检查点，不要任何解释。';
+        const LEGACY_CP_TRUE =
+            '以上是本会话的归档档案：⟦DSC:ARCHIVE-INDEX⟧ 实体索引（检索线索，不要改动其内容）、⟦DSC:TASK⟧ 最近用户指令原文（系统维护，无需你输出；「目标/下一步」须与它一致）、⟦DSC:CONSTRAINTS⟧ 约束保护位（系统维护，无需你输出）与 ⟦DSC:ARCHIVE-NOTES⟧ 既有检查点。请把既有检查点与用户消息中的本轮新归档摘要行合并改写为一份新的结构化检查点，供后续模型续接工作。'
+            + '严格按以下格式输出：\n\n'
+            + '## 目标\n[用户要完成什么；多任务分段列出。用户对范围/时限的限定须原词保留——原话是「先记录、以后再改」就只能写「登记待办（用户原话「记录一下，后面改」→ 本轮不改代码）」，不得写成「修复」，更不得凭空标「已修」]\n'
+            + '## 约束与偏好\n- [用户明示的约束、偏好与技术要求；无则写"(无)"]\n'
+            + '  （用户明确撤销/取消某条旧约束时，写 `- [撤销] <该约束原文>`；这类行不进保护位，仅用于剔除）\n'
+            + '## 进度\n### 已完成\n- [x] [已完成的事项；只收有工具结果或提交佐证的，仅讨论过/打算过的不算]\n### 进行中\n- [ ] [进行中的事项及其最新状态]\n### 受阻\n- [卡点；无则写"(无)"]\n'
+            + '## 关键决策\n- **[决策]**: [简要理由]\n'
+            + '## 下一步\n1. [按顺序列出接下来该做什么]\n'
+            + '## 关键上下文\n- [续接所需的数据、结论与参照；无则写"(无)"]\n\n'
+            + '规则：保留既有检查点与新归档行中的全部有效信息，只整理、不改写事实；已完成事项移入"已完成"，进行中事项刷新到最新状态；被取代的过期细节可删除（细节可经 recall 检索，无需恋战）；「已完成」里的建/改文件项必须出现在 ⟦DSC:LEDGER⟧（系统写入账本）里，账本为 0 时不得写任何此类项；原样保留文件路径、函数/类名、报错关键词等实体名；全文不超过 800 字；直接输出检查点，不要任何解释。';
+        assert.equal(checkpointPrompt(false), LEGACY_CP_FALSE, "checkpointPrompt(false) 逐字节不变");
+        assert.equal(checkpointPrompt(true), LEGACY_CP_TRUE, "checkpointPrompt(true) 逐字节不变");
+    });
+
+    it("batchSummaryPrompt：普通模式逐字节不变；计划模式含「原词保留具体事实」变体", () => {
+        const LEGACY_BASE =
+            '概括以上对话与工具调用，按「完成了什么 → 正在做什么 → 下一步/受阻」的顺序写成一段。'
+            + '必须原样保留关键实体名（文件路径、函数/类名、报错关键词）以便后续检索；'
+            + '「已完成」里的建/改文件项必须出现在 ⟦DSC:LEDGER⟧（系统写入账本）里，账本为 0 时不得写任何此类项；'
+            + '对记不准的细节不要臆测，标注"(细节已归档)"即可。不要调用工具。';
+        assert.equal(batchSummaryPrompt(false), LEGACY_BASE, "batchSummaryPrompt(false) 逐字节不变");
+        assert.equal(batchSummaryPrompt(false, true).includes("接口字段名与类型、表格结构与行列、代码位置等供方案使用的具体事实"), true,
+            "计划模式变体应要求原词保留具体事实");
+        assert.equal(batchSummaryPrompt(false, true).includes("不要概括成「讨论了某接口」式的流水账"), true, "计划模式变体应禁流水账概括");
+    });
+});
+
+// 卡 3 端到端用的模块（node:test 的 describe 回调是同步的，await import 须在顶层）
+const { ensureFitsWindow } = await import("@/agent/truncate.ts");
+const { setActiveProvider, resetActiveProvider } = await import("@/llm/model.ts");
+
+describe("ensureFitsWindow planMode 透传（卡 3 端到端）", () => {
+
+    /** est ≈10K token 的历史（40K ASCII ÷4）：单批直通合成（批内 ≈10K < 16K 预算）。 */
+    const buildHistory = (): any[] => [
+        { role: "system", content: "SYS" },
+        { role: "system", content: "" },   // 摘要槽
+        { role: "user", content: "读接口文档并整理表格结构" },
+        {
+            role: "assistant", content: null,
+            tool_calls: [{ id: "call_1", type: "function", function: { name: "run_command", arguments: '{"command":"cat huge.log"}' } }],
+        },
+        { role: "tool", tool_call_id: "call_1", content: "A".repeat(40_000) },
+        { role: "assistant", content: "已读取完毕，开始整理" },
+        { role: "user", content: "继续" },
+    ];
+
+    const runCompact = async (opts: { sessionId: string; summarize: any; planMode?: boolean; window?: number }): Promise<void> => {
+        setActiveProvider({
+            id: "fake-planmode", displayName: "Fake", modelLabel: "Fake",
+            streamChat: async function* () { },
+            isContextLengthError: () => false,
+            isTransientError: () => false,
+            isImageUnsupportedError: () => false,
+            classifyRisk: async () => "risky",
+            summarize: opts.summarize,
+            buildAssistantMessage: (p: any) => ({ role: "assistant", content: p.content ?? "" }) as any,
+        } as any);
+        try {
+            await ensureFitsWindow({
+                sessionId: opts.sessionId,
+                depth: 0,
+                messageArr: buildHistory(),
+                modelWindow: opts.window ?? 30_000,
+                keepRecentUnits: 1,
+                compactRatio: 0.5,
+                forceCompact: true,
+                compactTrigger: "manual",
+                events: () => { },
+                planMode: opts.planMode,
+            } as any);
+        } finally {
+            resetActiveProvider();
+        }
+    };
+
+    it("计划模式：合成请求带「已查实事实」节、6000 字预算与 maxOutputTokens=8192", async () => {
+        const captured: Array<{ text: string; maxOutputTokens: unknown }> = [];
+        await runCompact({
+            sessionId: "planmode-compact-e2e",
+            planMode: true,
+            summarize: async (messages: any[], _tools: any, o: any) => {
+                const last = String(messages[messages.length - 1]?.content ?? "");
+                captured.push({ text: last, maxOutputTokens: o?.maxOutputTokens });
+                return { choices: [{ message: { content: "## 目标\n写方案" } }] } as any;
+            },
+        });
+        assert.equal(captured.length, 1, `单批直通恰一次合成调用：${captured.length}`);
+        assert.ok(captured[0].text.includes("## 已查实事实（供方案使用，原词保留，不要概括）"), "直通合成指令带事实清单节");
+        assert.ok(captured[0].text.includes("全文不超过 6000 字"), "带 6000 字预算");
+        assert.equal(captured[0].maxOutputTokens, 8192, "aux 输出上限按计划模式拉到 8192");
+    });
+
+    it("普通模式：合成请求不含新节、maxOutputTokens 缺省（undefined）——行为逐字节不变", async () => {
+        const captured: Array<{ text: string; maxOutputTokens: unknown }> = [];
+        await runCompact({
+            sessionId: "planmode-compact-normal",
+            summarize: async (messages: any[], _tools: any, o: any) => {
+                captured.push({ text: String(messages[messages.length - 1]?.content ?? ""), maxOutputTokens: o?.maxOutputTokens });
+                return { choices: [{ message: { content: "## 目标\n普通压缩" } }] } as any;
+            },
+        });
+        assert.equal(captured.length, 1, "单批直通恰一次合成调用");
+        assert.ok(!captured[0].text.includes("已查实事实"), "不带事实清单节");
+        assert.ok(captured[0].text.includes("全文不超过 800 字"), "维持 800 字预算");
+        assert.equal(captured[0].maxOutputTokens, undefined, "不传 maxOutputTokens（provider 请求体不带 max_tokens 键）");
+    });
+
+    it("自收敛阈值：3000 字叙述（CJK 1:1 ≈3004 token）计划模式不触发自收敛、普通模式触发", async () => {
+        // 3000 字中文叙述按 CJK 1:1 ≈3004 token：普通阈值 2000 触发（→ summarize 调 2 次），
+        // 计划阈值 8000 不触发（1 次）——6000 字预算内的产物不被自收敛立刻压回去。
+        const longNotes = "查".repeat(3_000);
+        const runWithLongOutput = async (sessionId: string, planMode?: boolean): Promise<number> => {
+            let calls = 0;
+            await runCompact({
+                sessionId,
+                planMode,
+                summarize: async () => {
+                    calls++;
+                    return { choices: [{ message: { content: longNotes } }] } as any;
+                },
+            });
+            return calls;
+        };
+        const planCalls = await runWithLongOutput("planmode-selfcompact-plan", true);
+        assert.equal(planCalls, 1, `计划模式 3000 字叙述在 8000 阈值内，不应自收敛（实际 ${planCalls} 次）`);
+        const normalCalls = await runWithLongOutput("planmode-selfcompact-normal", false);
+        assert.ok(normalCalls >= 2, `普通模式同长度叙述超 2000 阈值，应触发自收敛（实际 ${normalCalls} 次）`);
+    });
+});

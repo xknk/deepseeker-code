@@ -182,9 +182,12 @@ export const truncateApprovalDetail = (detail: string, maxChars = 2000): string 
  * @param tailContext 本批是否紧邻未压缩的保留区
  * @return 摘要指令文本
  */
-export const batchSummaryPrompt = (tailContext?: boolean): string =>
+export const batchSummaryPrompt = (tailContext?: boolean, planMode = false): string =>
     '概括以上对话与工具调用，按「完成了什么 → 正在做什么 → 下一步/受阻」的顺序写成一段。'
     + '必须原样保留关键实体名（文件路径、函数/类名、报错关键词）以便后续检索；'
+    + (planMode
+        ? '这是计划模式的调研批：接口字段名与类型、表格结构与行列、代码位置等供方案使用的具体事实，请原词保留在行内，不要概括成「讨论了某接口」式的流水账——后续检查点与实现方案都靠这些原词，不再重读原文；'
+        : '')
     + '「已完成」里的建/改文件项必须出现在 ⟦DSC:LEDGER⟧（系统写入账本）里，账本为 0 时不得写任何此类项；'
     + (tailContext
         ? '这批摘要紧邻未压缩的保留区，请额外写明其中对紧随其后的近期工作有用的背景（已确认的约束、数据、结论）。'
@@ -196,12 +199,13 @@ export const batchSummaryPrompt = (tailContext?: boolean): string =>
  * @param {Msg} batch // 需要形成摘要的上下文
  * @param {AbortSignal} signal // 是否停止
  * @param {boolean} tailContext // 是否紧邻保留区（贴尾批次附加「为保留区补背景」框定）
+ * @param {boolean} planMode // 卡 3：计划模式分批摘要保事实（原词保留具体事实，不概括成流水账）
  * @return {*}
  */
-export const compactBatch = async (batch: Msg[], signal?: AbortSignal, tailContext?: boolean, onAuxUsage?: AuxUsageReporter): Promise<string> => {
+export const compactBatch = async (batch: Msg[], signal?: AbortSignal, tailContext?: boolean, onAuxUsage?: AuxUsageReporter, planMode = false): Promise<string> => {
     const resp = await chatWithModelWithSummary(
         // ★ 辅助模型是 text-only：送前把 image part 降级为占位符——base64 绝不能进摘要批（烧钱且无意义）
-        [...batch.map(degradeImagesForAux), { role: 'user', content: batchSummaryPrompt(tailContext) }],
+        [...batch.map(degradeImagesForAux), { role: 'user', content: batchSummaryPrompt(tailContext, planMode) }],
         [],
         // ★ P0-2：aux usage 回传 run 级成本账（成本信任链：摘要调用不入账则预算被压缩打穿）
         { signal, onAuxUsage }
@@ -502,6 +506,18 @@ export const mergeSummarySlot = (oldContent: string, noteLine: string, newEntiti
 /** 检查点输出字数预算：防合成结果膨胀吃窗口（中文 1 字≈1 token，约对应 800 token）。 */
 const CHECKPOINT_MAX_CHARS = 800;
 
+/**
+ * ★ 卡 3（2026-12-29 调研阶段收敛治理）：计划模式检查点字数预算。计划模式的检查点要额外带
+ * 「已查实事实」清单（接口字段名与类型、表格结构、代码位置——方案写作的原词素材），800 字装不下；
+ * 6000 字清单 ≈ 6000 token，压缩后模型凭清单直接写方案、不再重读归档原文（复测病灶：压缩后 29 次
+ * 读文件 21 次重读）。普通模式维持 800 不变。
+ */
+const CHECKPOINT_PLAN_MAX_CHARS = 6000;
+/** 计划模式合成请求的 aux 输出上限：端点默认（DS 4K / GLM 旧 flash 档 1024）装不下 6000 字清单
+ *  会被静默掐断（finish_reason=length），8192 = deepseek 系硬上限。仅计划模式传（普通模式不带
+ *  max_tokens 键，请求体逐字节不变）。 */
+const SUMMARY_PLAN_MAX_OUTPUT_TOKENS = 8192;
+
 // ==================== 约束保护位（P1-B，评审修复批 2026-11-19） ====================
 //
 // 「越聊越不听话」的根治位：用户明示的约束旧路线下躺在摘要重写区——每次压缩都是一次有损重写，
@@ -699,37 +715,56 @@ const CHECKPOINT_FORMAT =
     + '## 下一步\n1. [按顺序列出接下来该做什么]\n'
     + '## 关键上下文\n- [续接所需的数据、结论与参照；无则写"(无)"]\n\n';
 
-/** 合并/整理规则。isRaw=true（直通语义）：新归档物是对话原文而非行式摘要，措辞随之。 */
-const checkpointRules = (hasPrevious: boolean, isRaw = false): string =>
+/** 「已查实事实」节标题（卡 3，计划模式专用）：检查点计划变体在通用骨架后追加此节。 */
+const CHECKPOINT_FACTS_HEADING = '## 已查实事实（供方案使用，原词保留，不要概括）';
+/** 计划模式格式变体（卡 3）：通用骨架 + 事实清单节——压缩后模型凭原词事实直接写实现方案，
+ *  不再重读归档原文（复测病灶：压缩后只剩 800 字进度摘要，模型为写「字段列全」的方案被迫重读）。 */
+const CHECKPOINT_FORMAT_PLAN = CHECKPOINT_FORMAT
+    + CHECKPOINT_FACTS_HEADING + '\n'
+    + '- [接口：路径、方法、入参与出参字段名及类型、必填与校验]\n'
+    + '- [原型与表格结构：行列、分组、合计、单位]\n'
+    + '- [可复用或需改动的既有代码：文件路径:行号 + 关键签名或片段]\n'
+    + '- [已确认的约定与取舍]\n'
+    + '- [仍未查明项]\n\n';
+
+/** 合并/整理规则。isRaw=true（直通语义）：新归档物是对话原文而非行式摘要，措辞随之。
+ *  ★ planMode=true（卡 3）：字数预算换 6000、追加事实节的列取规则。planMode=false 时输出与旧版逐字节相同（零回归钉）。 */
+const checkpointRules = (hasPrevious: boolean, isRaw = false, planMode = false): string =>
     '规则：'
     + (hasPrevious
         ? `保留既有检查点与新归档${isRaw ? '原文' : '行'}中的全部有效信息，只整理、不改写事实；已完成事项移入"已完成"，进行中事项刷新到最新状态；被取代的过期细节可删除（细节可经 recall 检索，无需恋战）；`
         : '对记不准的细节不要臆测，标注"(细节已归档)"即可（细节可经 recall 检索）；')
     + '「已完成」里的建/改文件项必须出现在 ⟦DSC:LEDGER⟧（系统写入账本）里，账本为 0 时不得写任何此类项；'
-    + '原样保留文件路径、函数/类名、报错关键词等实体名；全文不超过 ' + CHECKPOINT_MAX_CHARS + ' 字；直接输出检查点，不要任何解释。';
+    + '原样保留文件路径、函数/类名、报错关键词等实体名；'
+    + (planMode
+        ? '「已查实事实」节只列对话里有原文依据的内容并标明出处，不臆测；全文不超过 ' + CHECKPOINT_PLAN_MAX_CHARS + ' 字；'
+        : '全文不超过 ' + CHECKPOINT_MAX_CHARS + ' 字；')
+    + '直接输出检查点，不要任何解释。';
 
 /**
  * 检查点合成指令构造（纯函数，便于单测钉住契约）。
  * @param hasPrevious 槽内是否已有有效叙述：true=更新语义（合并旧检查点与新归档行），false=生成语义
+ * @param planMode 卡 3：计划模式变体——格式骨架追加「已查实事实」节、字数预算 6000（普通模式逐字节不变）
  */
-export const checkpointPrompt = (hasPrevious: boolean): string =>
+export const checkpointPrompt = (hasPrevious: boolean, planMode = false): string =>
     (hasPrevious
         ? '以上是本会话的归档档案：⟦DSC:ARCHIVE-INDEX⟧ 实体索引（检索线索，不要改动其内容）、⟦DSC:TASK⟧ 最近用户指令原文（系统维护，无需你输出；「目标/下一步」须与它一致）、⟦DSC:CONSTRAINTS⟧ 约束保护位（系统维护，无需你输出）与 ⟦DSC:ARCHIVE-NOTES⟧ 既有检查点。请把既有检查点与用户消息中的本轮新归档摘要行合并改写为一份新的结构化检查点，供后续模型续接工作。'
         : '用户消息是本会话本轮归档出的摘要行。请把它们整理为一份结构化检查点，供后续模型续接工作（实体索引、任务锚与约束保护位由系统另行确定性维护，无需你输出；但「约束与偏好」段请如实整理本轮可见的用户约束）。')
-    + CHECKPOINT_FORMAT
-    + checkpointRules(hasPrevious);
+    + (planMode ? CHECKPOINT_FORMAT_PLAN : CHECKPOINT_FORMAT)
+    + checkpointRules(hasPrevious, false, planMode);
 
 /**
  * 单批直通合成指令：归档原文以对话消息形式附在请求中部（未经行式中转），其余语义与 checkpointPrompt 对齐。
  * 单批必然紧邻保留区 → 恒带贴尾框定（对齐 batchSummaryPrompt(true) 的「为保留区补背景」）。
+ * planMode（卡 3）：计划模式变体（事实清单节 + 6000 字预算），同 checkpointPrompt。
  */
-const checkpointDirectPrompt = (hasPrevious: boolean): string =>
+const checkpointDirectPrompt = (hasPrevious: boolean, planMode = false): string =>
     (hasPrevious
         ? 'system 消息是本会话的归档档案：⟦DSC:ARCHIVE-INDEX⟧ 实体索引（检索线索，不要改动其内容）、⟦DSC:TASK⟧ 最近用户指令原文（系统维护，无需你输出；「目标/下一步」须与它一致）、⟦DSC:CONSTRAINTS⟧ 约束保护位（系统维护，无需你输出）与 ⟦DSC:ARCHIVE-NOTES⟧ 既有检查点；其后的对话消息是本轮新归档的会话原文（未经行式压缩）。请把既有检查点与这些原文合并改写为一份新的结构化检查点，供后续模型续接工作。'
         : '本轮归档出的会话原文以对话消息形式附后（未经行式压缩）。请把它们整理为一份结构化检查点，供后续模型续接工作（实体索引、任务锚与约束保护位由系统另行确定性维护，无需你输出；但「约束与偏好」段请如实整理本轮可见的用户约束）。')
     + '这批原文紧邻未压缩的保留区，请额外写明其中对紧随其后的近期工作有用的背景（已确认的约束、数据、结论）。'
-    + CHECKPOINT_FORMAT
-    + checkpointRules(hasPrevious, true);
+    + (planMode ? CHECKPOINT_FORMAT_PLAN : CHECKPOINT_FORMAT)
+    + checkpointRules(hasPrevious, true, planMode);
 
 /**
  * 槽叙述段合成：本轮归档行（可空）+ 旧叙述 → 新检查点，输出只【替换】叙述段——
@@ -772,16 +807,17 @@ const parseSlotNarrativeState = (slotContent: string) => {
     return { index, hasPrevious };
 };
 
-export const synthesizeSlotNarrative = async (slotContent: string, newLines: string, signal?: AbortSignal, onAuxUsage?: AuxUsageReporter): Promise<string> => {
+export const synthesizeSlotNarrative = async (slotContent: string, newLines: string, signal?: AbortSignal, onAuxUsage?: AuxUsageReporter, planMode = false): Promise<string> => {
     const { index, hasPrevious } = parseSlotNarrativeState(slotContent);
     const lines = newLines.trim();
     const resp = await chatWithModelWithSummary(
         [
             { role: 'system', content: slotContent } as Msg,
-            { role: 'user', content: `${lines ? `本轮新归档的摘要行：\n${lines}\n\n` : ''}${checkpointPrompt(hasPrevious)}` },
+            { role: 'user', content: `${lines ? `本轮新归档的摘要行：\n${lines}\n\n` : ''}${checkpointPrompt(hasPrevious, planMode)}` },
         ],
         [],
-        { signal, onAuxUsage }
+        // ★ 卡 3：计划模式合成请求显式拉高 aux 输出上限（6000 字事实清单 > 端点默认 4K，会被静默掐断）
+        { signal, onAuxUsage, maxOutputTokens: planMode ? SUMMARY_PLAN_MAX_OUTPUT_TOKENS : undefined }
     );
     const newNotes = (resp.choices[0].message.content || '').trim();
     return applyConstraintProtection(slotContent, index, newNotes);
@@ -793,16 +829,16 @@ export const synthesizeSlotNarrative = async (slotContent: string, newLines: str
  *  批次消息按对话单元封批（groupUnits 保证 assistant(tool_calls)+tool 成对完整），插在 system 档案与
  *  user 指令之间 API 序列合法；贴图已降级占位（base64 绝不进摘要批）。
  */
-export const synthesizeSlotNarrativeFromBatch = async (slotContent: string, batch: Msg[], signal?: AbortSignal, onAuxUsage?: AuxUsageReporter): Promise<string> => {
+export const synthesizeSlotNarrativeFromBatch = async (slotContent: string, batch: Msg[], signal?: AbortSignal, onAuxUsage?: AuxUsageReporter, planMode = false): Promise<string> => {
     const { index, hasPrevious } = parseSlotNarrativeState(slotContent);
     const resp = await chatWithModelWithSummary(
         [
             { role: 'system', content: slotContent } as Msg,
             ...batch.map(degradeImagesForAux),
-            { role: 'user', content: checkpointDirectPrompt(hasPrevious) },
+            { role: 'user', content: checkpointDirectPrompt(hasPrevious, planMode) },
         ],
         [],
-        { signal, onAuxUsage }
+        { signal, onAuxUsage, maxOutputTokens: planMode ? SUMMARY_PLAN_MAX_OUTPUT_TOKENS : undefined }
     );
     const newNotes = (resp.choices[0].message.content || '').trim();
     return applyConstraintProtection(slotContent, index, newNotes);
@@ -811,9 +847,11 @@ export const synthesizeSlotNarrativeFromBatch = async (slotContent: string, batc
 /**
  * 自收敛安全网（仅叙述段）：槽自身超 SUMMARY_SELF_COMPACT_THRESHOLD 时就地再收敛。
  *  检查点路线下正常恒低于阈值，此函数几乎只在异常膨胀时触发；newLines 为空 → 纯改写既有叙述。
+ *  planMode（卡 3）：计划模式检查点带 6000 字事实清单，普通阈值（2000 token）会立刻把刚生成的
+ *  预算内产物压回去——阈值与提示词按计划模式口径走（传给 synthesizeSlotNarrative 透传）。
  */
-export const compactSlotNarrative = async (slotContent: string, _modelWindow: number, signal?: AbortSignal, onAuxUsage?: AuxUsageReporter): Promise<string> =>
-    synthesizeSlotNarrative(slotContent, '', signal, onAuxUsage);
+export const compactSlotNarrative = async (slotContent: string, _modelWindow: number, signal?: AbortSignal, onAuxUsage?: AuxUsageReporter, planMode = false): Promise<string> =>
+    synthesizeSlotNarrative(slotContent, '', signal, onAuxUsage, planMode);
 
 /**
  * 单批 token 预算：单元超预算不可跨批（保配对硬约束），但超预算单元必须先经 pretruncateOversizedUnit
@@ -1003,7 +1041,7 @@ const isRateLimitFailure = (e: unknown): boolean => {
  * （整轮压缩白做 + 上下文原样超限）。启动前发 {done:0,total:N}，各批完成时按完成序递增（并行批完成序
  * 与请求序无关）；完成后由 compact.done 收敛替换（前端删瞬态进度行）。门禁在调用方（仅 depth=0 且有出口）。
  */
-const compactBatches = async (batches: Msg[][], signal?: AbortSignal, onUIEvent?: (evt: UIEvent) => void, onAuxUsage?: AuxUsageReporter): Promise<string> => {
+const compactBatches = async (batches: Msg[][], signal?: AbortSignal, onUIEvent?: (evt: UIEvent) => void, onAuxUsage?: AuxUsageReporter, planMode = false): Promise<string> => {
     if (onUIEvent && batches.length > 0) onUIEvent({ type: 'compact.progress', done: 0, total: batches.length });
     let done = 0;
     // 信号量（每次调用独立实例，零跨轮状态）：acquire 占坑（满则排队）/ finally 还坑——有排队者时空位
@@ -1022,7 +1060,7 @@ const compactBatches = async (batches: Msg[][], signal?: AbortSignal, onUIEvent?
     const lines = await Promise.all(batches.map(async (b, i) => {
         await acquire();
         try {
-            const line = await compactBatch(b, signal, i === batches.length - 1, onAuxUsage);
+            const line = await compactBatch(b, signal, i === batches.length - 1, onAuxUsage, planMode);
             done++;
             onUIEvent?.({ type: 'compact.progress', done, total: batches.length });
             return line;
@@ -1072,8 +1110,8 @@ const salvageLine = (batch: Msg[], err: unknown): string => {
  * @param {AbortSignal} signal
  * @return {*}
  */
-export const compactToLine = async (toCompact: Msg[], _modelWindow: number, signal?: AbortSignal, onAuxUsage?: AuxUsageReporter): Promise<string> =>
-    compactBatches(splitIntoBatches(toCompact), signal, undefined, onAuxUsage);
+export const compactToLine = async (toCompact: Msg[], _modelWindow: number, signal?: AbortSignal, onAuxUsage?: AuxUsageReporter, planMode = false): Promise<string> =>
+    compactBatches(splitIntoBatches(toCompact), signal, undefined, onAuxUsage, planMode);
 /**
  * @description: 预留系统提示词和摘要区域
  *  约定：messageArr[0] = 系统提示词、messageArr[1] = 滚动摘要槽。
@@ -1092,6 +1130,9 @@ export const ensureSummarySlot = (messageArr: Msg[]): void => {
 
 /** 摘要自收敛阈值（token）：摘要自身超此值就在本轮压缩后就地再压一次，防长会话摘要区侵蚀窗口。 */
 const SUMMARY_SELF_COMPACT_THRESHOLD = 2000;
+/** ★ 卡 3：计划模式自收敛阈值——6000 字事实清单 ≈ 6000 token（散文口径折算略低），普通阈值 2000 会
+ *  把刚生成的预算内产物立刻压回去（白花一次 aux 调用还丢事实）。8000 给 6000 字清单留余量。 */
+const SUMMARY_SELF_COMPACT_PLAN_THRESHOLD = 8000;
 
 /**
  * 压缩落盘单点：先 setRollingState 成功、再 appendEvent——「顺序铁律」由本函数结构化保证（P1-3 去重：
@@ -1288,9 +1329,11 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
                     //   ★ 单批直通：常见形态（1–3 批中的单批）批次原文直接交合成，跳过行式中转——
                     //   省 1 次 LLM 调用与一轮串行延迟，少一次「原文→行」有损转手；多批保持并行行式路线。
                     const batches = splitIntoBatches(toCompact);
+                    // ★ 卡 3：planMode 透传全合成链——检查点带「已查实事实」节（6000 字预算）、
+                    //   分批摘要保原词事实、aux 输出上限按计划模式拉高。
                     let synthesizedContent = batches.length === 1
-                        ? await synthesizeSlotNarrativeFromBatch(mergedContent, batches[0], event.signal, event.onAuxUsage)
-                        : await synthesizeSlotNarrative(mergedContent, await compactBatches(batches, event.signal, event.depth === 0 ? event.onUIEvent : undefined, event.onAuxUsage), event.signal, event.onAuxUsage);
+                        ? await synthesizeSlotNarrativeFromBatch(mergedContent, batches[0], event.signal, event.onAuxUsage, event.planMode)
+                        : await synthesizeSlotNarrative(mergedContent, await compactBatches(batches, event.signal, event.depth === 0 ? event.onUIEvent : undefined, event.onAuxUsage, event.planMode), event.signal, event.onAuxUsage, event.planMode);
                     // ★ P2 摘要自收敛（安全网，保留）：合成输出异常膨胀时就地再收敛——检查点路线下正常恒低于
                     //   阈值，几乎不触发。实体索引段原样保留（索引无损硬约束）。★ B2：判据与产物都读局部变量。
                     //   ★ D2 判据对齐（审查报告 2026-11-03）：自收敛动作只重写叙述段（assembleSlot 原样回写
@@ -1298,8 +1341,10 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
                     //   接近满编时旧「整槽口径」会让每轮压缩都白付一次不可能有收益的 aux 调用（索引 ~1500
                     //   token + 极短叙述即可越过 2000 阈值）。system 角色 → estimateTokens 走 ÷4.8（散文口径）。
                     const slotNotes = parseSummarySlot(typeof synthesizedContent === 'string' ? synthesizedContent : '').notes;
-                    if (estimateTokens([{ role: summaryMsg?.role ?? 'system', content: slotNotes } as Msg]) > SUMMARY_SELF_COMPACT_THRESHOLD) {
-                        synthesizedContent = await compactSlotNarrative(synthesizedContent, event.modelWindow, event.signal, event.onAuxUsage);
+                    // ★ 卡 3：计划模式用放宽阈值（6000 字事实清单在预算内不该被自收敛立刻压回去）
+                    const selfCompactThreshold = event.planMode ? SUMMARY_SELF_COMPACT_PLAN_THRESHOLD : SUMMARY_SELF_COMPACT_THRESHOLD;
+                    if (estimateTokens([{ role: summaryMsg?.role ?? 'system', content: slotNotes } as Msg]) > selfCompactThreshold) {
+                        synthesizedContent = await compactSlotNarrative(synthesizedContent, event.modelWindow, event.signal, event.onAuxUsage, event.planMode);
                     }
                     summaryMsg.content = synthesizedContent;   // ← 全部成功后才改写槽（B2 原子提交点）
                     const endTime = performance.now();
@@ -1332,8 +1377,8 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
                     keep--;
                     continue;
                 } else if (summaryMsg?.content) { // 如果只剩下摘要信息还是大于最大值token，那么继续使用摘要生成摘要
-                    // 同样走仅叙述段自收敛（实体索引保留）
-                    summaryMsg.content = await compactSlotNarrative(summaryMsg.content, event.modelWindow, event.signal, event.onAuxUsage);
+                    // 同样走仅叙述段自收敛（实体索引保留）；planMode 透传（卡 3：阈值/提示词/输出上限按计划模式口径）
+                    summaryMsg.content = await compactSlotNarrative(summaryMsg.content, event.modelWindow, event.signal, event.onAuxUsage, event.planMode);
                     compactDecision = 'selfCompact';
                     event.messageArr.length = 0;
                     event.messageArr.push(systemMsg, summaryMsg, ...keepRecent);

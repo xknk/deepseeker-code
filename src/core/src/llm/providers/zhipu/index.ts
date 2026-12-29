@@ -30,12 +30,15 @@ import type { AuxUsageReporter } from "@/agent/type.ts";
 const summarize = async (
     messages: Msg[],
     tools: toolMsg[] | undefined,
-    opts: { signal?: AbortSignal; onAuxUsage?: AuxUsageReporter },
+    opts: { signal?: AbortSignal; onAuxUsage?: AuxUsageReporter; maxOutputTokens?: number },
 ): Promise<outMsg> => {
     try {
         const requestBody = {
             messages: sanitizeChatMessages(stripHistoricalReasoning(messages)),   // ★ 出口剥离历史思考记录（复用 deepseek 版，P3 实证）+ 孤立代理守门
             model: ZHIPU_AUX_MODEL,
+            // ★ 卡 3（2026-12-29）：显式输出上限——缺省 undefined 不带该键（请求体逐字节不变，端点默认）；
+            //   计划模式 6000 字事实清单按上限要（GLM 旧 flash 档默认 1024/上限 4K 会被静默掐断）。
+            ...(opts.maxOutputTokens ? { max_tokens: opts.maxOutputTokens } : {}),
             tool_choice: "auto",
             tools: tools,
             // 强制思考档不可关（P5 实证）：enabled + effort low 控思考成本——与 deepseek 的 disabled 有意分叉
