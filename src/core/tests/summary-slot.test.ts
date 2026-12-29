@@ -19,7 +19,7 @@ import path from "node:path";
 const SANDBOX = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-summary-slot-"));
 process.env.DEEPSEEKER_CODE_DATA_DIR = SANDBOX;
 
-const { ensureSummarySlot } = await import("@/agent/truncate.ts");
+const { ensureSummarySlot, parseSummarySlot, refreshLedgerInSlot, LEDGER_MARK } = await import("@/agent/truncate.ts");
 
 const msg = (role: string, content: string) => ({ role, content } as any);
 
@@ -70,5 +70,103 @@ describe("ensureSummarySlot 槽位不变式守护（message[0]=system / message[
         assert.equal(arr[1].role, "system");
         assert.equal(arr[2].content, "q", "原 user 消息保留");
         assert.equal(arr.filter((m) => m.role === "system").length, 2, "system 消息恰好 2 条（双槽），不得累积");
+    });
+});
+
+// ==================== 卡 2（2026-12-29）：⟦DSC:LEDGER⟧ 写入账本段解析与装配 ====================
+
+describe("parseSummarySlot：LEDGER 段解析与装配往返（卡 2）", () => {
+    const ledgerBody = "写入账本（测试正文）。\n- src/a.ts ×2\n- src/b.ts ×1（子代理）";
+    // 头部行用产线字面量（assembleSlot 装配时按产线常量重拼头部——往返断言才能逐字节比对）
+    const fullSlot = [
+        "⟦DSC:TASK⟧ 用户指令原文（系统原样保留，压缩不改写）——「目标/下一步」须与它一致，用户对范围与时限的限定（如「先记录、以后再改」「只验证不改代码」）以其原话为准：",
+        "- 最近一条：改账本功能",
+        "⟦DSC:ARCHIVE-INDEX⟧ 精确细节可用 recall 工具检索本会话全量历史；以下为归档实体索引（检索关键词线索）：",
+        "a.ts | b.ts",
+        "⟦DSC:ARCHIVE-NOTES⟧",
+        "## 目标\n- x",
+        "⟦DSC:CONSTRAINTS⟧",
+        "- 只接 API",
+        LEDGER_MARK,
+        ledgerBody,
+    ].join("\n");
+
+    it("带账本槽：ledger 取回正文（标记行后全部），其余段不受影响", () => {
+        const p = parseSummarySlot(fullSlot);
+        assert.equal(p.ledger, ledgerBody, "账本正文 = 标记行之后到槽尾（trim）");
+        assert.deepEqual(p.index, ["a.ts", "b.ts"]);
+        assert.equal(p.notes, "## 目标\n- x");
+        assert.deepEqual(p.constraints, ["- 只接 API"]);
+        assert.equal(p.task, "- 最近一条：改账本功能");
+    });
+
+    it("约束段解析止于 LEDGER 标记：账本正文里的行不会被误收进约束段", () => {
+        const p = parseSummarySlot(fullSlot);
+        assert.ok(!p.constraints.some((l) => l.includes("src/a.ts")), "账本条目不得混入约束段");
+    });
+
+    it("解析 → 装配往返逐字节稳定（refreshLedgerInSlot 同文替换）", () => {
+        const again = refreshLedgerInSlot(fullSlot, ledgerBody);
+        assert.equal(again, fullSlot, "同文往返必须逐字节不变");
+    });
+
+    it("无账本的旧槽：ledger 为空、逐字节不变（装配零增量）", () => {
+        const legacy = [
+            "⟦DSC:ARCHIVE-INDEX⟧ 精确细节可用 recall 工具检索本会话全量历史；以下为归档实体索引（检索关键词线索）：",
+            "a.ts",
+            "⟦DSC:ARCHIVE-NOTES⟧",
+            "旧叙述",
+            "⟦DSC:CONSTRAINTS⟧",
+            "- 只接 API",
+        ].join("\n");
+        const p = parseSummarySlot(legacy);
+        assert.equal(p.ledger, "", "旧槽 ledger 必须为空");
+        assert.equal(refreshLedgerInSlot(legacy, ""), legacy, "空账本刷新 = 原样返回（逐字节）");
+        const withNew = refreshLedgerInSlot(legacy, "新账本");
+        assert.ok(withNew.endsWith(`\n${LEDGER_MARK}\n新账本`), "新账本追加在槽尾");
+        const p2 = parseSummarySlot(withNew);
+        assert.deepEqual(p2.constraints, ["- 只接 API"], "追加账本不扰动约束段");
+        assert.equal(p2.notes, "旧叙述", "追加账本不扰动叙述段");
+    });
+});
+
+describe("卡 2：三条合成出口对账本段透传（LLM 改写叙述不触及）", () => {
+    const LEDGER_BODY = "账本正文（应原样透传）。\n- src/x.ts ×1";
+    const makeLedgeredSlot = (): string => [
+        "⟦DSC:ARCHIVE-INDEX⟧ 提示行：",
+        "old.ts",
+        "⟦DSC:ARCHIVE-NOTES⟧",
+        "## 目标\n- y",
+        "⟦DSC:CONSTRAINTS⟧",
+        "- 只接 API",
+        LEDGER_MARK,
+        LEDGER_BODY,
+    ].join("\n");
+
+    it("mergeSummarySlot：索引合并后账本段原样保留", async () => {
+        const { mergeSummarySlot } = await import("@/agent/truncate.ts");
+        const out = mergeSummarySlot(makeLedgeredSlot(), "", ["new.ts"]);
+        const p = parseSummarySlot(out);
+        assert.equal(p.ledger, LEDGER_BODY, "账本段必须经 mergeSummarySlot 透传");
+        assert.ok(out.includes(LEDGER_MARK), "标记行在槽中");
+    });
+
+    it("applyConstraintProtection：约束 union 后账本段原样保留", async () => {
+        const { applyConstraintProtection } = await import("@/agent/truncate.ts");
+        // 新叙述的约束段缩水（缺旧行）→ 触发 union 回写路径
+        const newNotes = "## 目标\n- z\n## 约束与偏好\n- (无)\n## 进度\n- [ ] y";
+        const out = applyConstraintProtection(makeLedgeredSlot(), ["old.ts"], newNotes);
+        const p = parseSummarySlot(out);
+        assert.equal(p.ledger, LEDGER_BODY, "账本段必须经 applyConstraintProtection 透传");
+        assert.deepEqual(p.constraints, ["- 只接 API"], "约束 union 照常");
+    });
+
+    it("anchorTaskInSlot：锚落槽后账本段原样保留", async () => {
+        const { anchorTaskInSlot } = await import("@/agent/truncate.ts");
+        const u = (content: any) => ({ role: "user", content }) as any;
+        const out = anchorTaskInSlot(makeLedgeredSlot(), [u("新的实质指令：修列表页")]);
+        const p = parseSummarySlot(out);
+        assert.equal(p.ledger, LEDGER_BODY, "账本段必须经 anchorTaskInSlot 透传");
+        assert.ok(p.task.includes("新的实质指令"), "锚照常落槽");
     });
 });

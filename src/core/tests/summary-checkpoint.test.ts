@@ -68,6 +68,16 @@ describe("checkpointPrompt（检查点合成指令 · 生成/更新双语义）"
         assert.ok(p.includes("(细节已归档)"), "不确定感显式化要求不得丢");
         assert.ok(!p.includes("既有检查点"), "生成语义不应引用不存在的旧检查点");
     });
+
+    it("★ 卡 2：双语义 + batchSummaryPrompt 三路都带写入账本规则句（检查点已完成项以 ⟦DSC:LEDGER⟧ 为准）", () => {
+        for (const [name, p] of [["checkpointPrompt(false)", checkpointPrompt(false)], ["checkpointPrompt(true)", checkpointPrompt(true)]] as const) {
+            assert.ok(p.includes("⟦DSC:LEDGER⟧"), `${name} 应含 LEDGER 规则句`);
+            assert.ok(p.includes("账本为 0 时不得写任何此类项"), `${name} 应含零账本禁写规则`);
+        }
+        // 分批路线看不到原始工具调用（compactBatches → compactToLine），这句尤其要带到
+        const b = batchSummaryPrompt(false);
+        assert.ok(b.includes("⟦DSC:LEDGER⟧") && b.includes("账本为 0 时不得写任何此类项"), "batchSummaryPrompt 应含同款规则句");
+    });
 });
 
 describe("mergeSummarySlot 空行合并（检查点路线的索引先行落位）", () => {
@@ -252,5 +262,99 @@ describe("parseSummarySlot 对检查点式叙述的宽容解析", () => {
         assert.deepEqual(index, ["src/agent/truncate.ts", "compactSlotNarrative"], "索引段按 | 切分无损");
         assert.ok(notes.includes("## 目标") && notes.includes("- [x] 改走检查点重渲染"), "检查点式叙述原样保留在叙述段");
         assert.ok(!notes.includes("ARCHIVE-INDEX"), "叙述段不得混入索引标记");
+    });
+});
+
+// ==================== 卡 2（2026-12-29）：写入账本渲染与自收敛保段 ====================
+
+const writeLedger = await import("@/session/writeLedger.ts");
+
+describe("renderLedgerText（写入账本渲染 · 卡 2）", () => {
+    it("零写入：显式「累计成功写入 0 次」文案（零写入会话最容易被虚构「已完成」）", async () => {
+        const text = await writeLedger.renderLedgerText("ledger-empty-sid");
+        assert.ok(text.includes("累计成功写入 0 次"), `应有零写入文案：${text}`);
+        assert.ok(text.includes("尚未创建或修改任何文件"), "应含「尚未创建或修改任何文件」");
+        assert.ok(text.includes("非模型自述"), "应含「代码记录、非模型自述」语义");
+    });
+
+    it("聚合渲染：同路径次数累加、最近写入在前、cwd 前缀剥为相对路径、头部语义三点齐全", async () => {
+        const sid = "ledger-agg-sid";
+        const cwd = "D:/work/proj";
+        const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms)); // ISO 时间戳毫秒级——写入间留间隔，「最近写入在前」才可判定
+        writeLedger.appendWriteLedger(sid, "D:/work/proj/src/a.ts", 0);
+        await tick();
+        writeLedger.appendWriteLedger(sid, "D:/work/proj/src/b.ts", 0);
+        await tick();
+        writeLedger.appendWriteLedger(sid, "D:/work/proj/src/a.ts", 0); // 同路径第二次 → ×2
+        const text = await writeLedger.renderLedgerText(sid, cwd);
+        assert.ok(text.includes("累计成功写入 3 次"), `总次数应聚合：${text}`);
+        assert.ok(text.includes("涉及 2 个文件"), "应列去重后文件数");
+        assert.ok(text.includes("- src/a.ts ×2"), "同路径次数应累加且剥 cwd 前缀");
+        assert.ok(text.includes("- src/b.ts ×1"));
+        // 排序键 = 各条目的【最后写入时刻】降序：a 的末笔（第 3 次）比 b（第 2 次）晚 → a 在前
+        assert.ok(text.indexOf("- src/a.ts") < text.indexOf("- src/b.ts"), "最近写入在前（按最后写入时刻降序：a 末笔最晚）");
+        assert.ok(text.includes("非模型自述") && text.includes("以此为准") && text.includes("截至本次压缩"), "三点语义（代码记录/检查点以此为准/口径）不得少");
+    });
+
+    it("40 上限：超过 LEDGER_MAX_FILES 只列最近 40 个并注明另有几个", async () => {
+        const sid = "ledger-cap-sid";
+        const tick = () => new Promise((r) => setTimeout(r, 2)); // 时间戳严格递增，挤出顺序才确定
+        for (let i = 0; i < 45; i++) { writeLedger.appendWriteLedger(sid, `src/f${i}.ts`, 0); await tick(); }
+        const text = await writeLedger.renderLedgerText(sid);
+        const listed = (text.match(/^- /gm) ?? []).length;
+        assert.equal(listed, writeLedger.LEDGER_MAX_FILES, `应只列 40 个条目：${listed}`);
+        assert.ok(text.includes("另有 5 个更早的文件未列出"), "应注明未列出条数");
+        assert.ok(text.includes("累计成功写入 45 次"), "总次数仍按全量计");
+        assert.ok(!text.includes("- src/f0.ts"), "最旧的条目应被挤出");
+    });
+
+    it("子代理收编：主 sid 渲染含子 sidecar 条目并标「（子代理）」；子 sid 自渲染只看自己", async () => {
+        const main = "ledger-sub-main";
+        const sub = `${main}__sub__${"u".repeat(8)}`;
+        writeLedger.appendWriteLedger(main, "src/main-file.ts", 0);
+        writeLedger.appendWriteLedger(sub, "src/sub-file.ts", 1);
+        const mainText = await writeLedger.renderLedgerText(main);
+        assert.ok(mainText.includes("- src/main-file.ts ×1"), "主条目照常");
+        assert.ok(mainText.includes("- src/sub-file.ts ×1（子代理）"), `子代理条目应收编并标注来源：${mainText}`);
+        const subText = await writeLedger.renderLedgerText(sub);
+        assert.ok(subText.includes("- src/sub-file.ts ×1"), "子自渲染看自己");
+        assert.ok(!subText.includes("main-file"), "子自渲染不收主 sid 条目");
+    });
+
+    it("synthesizedSlot 叙述自收敛后账本段不丢（compactSlotNarrative 假 provider）", async () => {
+        const { compactSlotNarrative, LEDGER_MARK: MARK } = await import("@/agent/truncate.ts");
+        const { setActiveProvider, resetActiveProvider } = await import("@/llm/model.ts");
+        const ledgerBody = "账本正文。\n- src/keep.ts ×1";
+        const slot = [
+            "⟦DSC:ARCHIVE-INDEX⟧ 提示行：",
+            "a.ts",
+            "⟦DSC:ARCHIVE-NOTES⟧",
+            "旧叙述",
+            "⟦DSC:CONSTRAINTS⟧",
+            "- 只接 API",
+            MARK,
+            ledgerBody,
+        ].join("\n");
+        const provider: any = {
+            id: "fake-ledger-selfcompact", displayName: "Fake", modelLabel: "Fake",
+            streamChat: async function* () { },
+            classifyRisk: async () => "risky",
+            buildAssistantMessage: (p: any) => ({ role: "assistant", content: p.content ?? "" }) as any,
+            isContextLengthError: () => false,
+            isTransientError: () => false,
+            isImageUnsupportedError: () => false,
+            summarize: async () => ({ choices: [{ message: { content: "## 目标\n- 改写后的叙述（应更短）" } }] } as any),
+        };
+        setActiveProvider(provider);
+        let out = "";
+        try {
+            out = await compactSlotNarrative(slot, 30000);
+        } finally {
+            resetActiveProvider();
+        }
+        const p = parseSummarySlot(out);
+        assert.equal(p.ledger, ledgerBody, "自收敛后账本段必须原样保留");
+        assert.ok(p.notes.includes("改写后的叙述"), "叙述段是合成产物");
+        assert.deepEqual(p.constraints, ["- 只接 API"], "约束段照常");
     });
 });

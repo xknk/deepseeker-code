@@ -22,6 +22,7 @@ import { estimateTokens } from "@/session/contextCore.ts";
 import { msgText } from "@/session/contentParts.ts";
 import { getCalibration, updateCalibration, getTodos } from "@/session/store.ts";
 import { ensureFitsWindow, latestTaskAnchor } from "./truncate.ts";
+import { WRITE_LEDGER_TOOLS, appendWriteLedger } from "@/session/writeLedger.ts";
 import { AgentEvent, RunAgentEvents, RunAgentOptions, WindowCheckInfo } from "./type.ts";
 import { agentT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 import { dispatch } from "@/tool/hooks.ts";
@@ -382,6 +383,8 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                         },
                         // ★ M1：判定快照出口（含 noop；抛异常路径不回调——那轮推理本就不发生）
                         onWindowCheck: (check) => { lastWindowCheck = check; },
+                        // ★ 卡 2：写入账本渲染的 cwd 基准（账本条目剥前缀为相对路径；与 toolCtx.cwd 同源）
+                        cwd,
                     }
 
                 );
@@ -639,7 +642,13 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 //   required 字段，构造处显式对齐，漏写即 tsc 打红）
                 batchBudgetChars: undefined,
                 // ★ T1 VERIFY_UNPROVEN 武装/解除信号（required 字段结构）：工具执行后结局回传 nudge 调度器
-                onToolOutcome: (name: string, args: any, ok: boolean) => nudges.noteToolOutcome(name, args, ok),
+                //   ★ 卡 2（2026-12-29）：写工具成功回执同步记入写入账本 sidecar（代码侧事实源——压缩时
+                //   ⟦DSC:LEDGER⟧ 段的原料，检查点「已完成」的建/改文件项以此为准）。子 run 写自己 sub sid
+                //   的 sidecar，主循环压缩渲染时自动收编并标「（子代理）」。fire-and-forget：账本失败不阻断工具链。
+                onToolOutcome: (name: string, args: any, ok: boolean) => {
+                    nudges.noteToolOutcome(name, args, ok);
+                    if (ok && WRITE_LEDGER_TOOLS.has(name)) appendWriteLedger(sessionId, String(args?.path ?? ''), depth);
+                },
             };
             // ★ 分波调度抽出到 toolScheduling.ts：yield tool.start/tool.end/plan.*，return ScheduleResult。
             //   yield* 委托透传工具事件并取 return value；aborted/terminal yield final + return，completed 继续下一轮。

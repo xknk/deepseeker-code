@@ -26,6 +26,7 @@ import { buildSystemPrompt } from "@/agent/systemPrompt.ts";
 import { activeProvider } from "@/llm/model.ts";
 import path from "path";
 import { getRollingState, getCalibration, setRollingState } from "@/session/store.ts";
+import { renderLedgerText } from "@/session/writeLedger.ts";
 import { appendEvent } from "@/session/transcript.ts";
 import { ensureOptions, RunAgentEvents, AuxUsageReporter, WindowCheckInfo } from "./type.ts";
 import { UIEvent } from "@/observability/type.ts";
@@ -184,6 +185,7 @@ export const truncateApprovalDetail = (detail: string, maxChars = 2000): string 
 export const batchSummaryPrompt = (tailContext?: boolean): string =>
     '概括以上对话与工具调用，按「完成了什么 → 正在做什么 → 下一步/受阻」的顺序写成一段。'
     + '必须原样保留关键实体名（文件路径、函数/类名、报错关键词）以便后续检索；'
+    + '「已完成」里的建/改文件项必须出现在 ⟦DSC:LEDGER⟧（系统写入账本）里，账本为 0 时不得写任何此类项；'
     + (tailContext
         ? '这批摘要紧邻未压缩的保留区，请额外写明其中对紧随其后的近期工作有用的背景（已确认的约束、数据、结论）。'
         : '')
@@ -340,14 +342,25 @@ export const extractArchiveEntities = (batch: Msg[]): string[] => {
     return found.slice(0, ARCHIVE_INDEX_BATCH_CAP);
 }
 
-/** 解析摘要槽为 { index, notes, constraints, task }。无标记的旧格式（或空槽）→ 全部当叙述，索引/约束/任务锚为空；
+// ==================== 写入账本段 ⟦DSC:LEDGER⟧（卡 2，2026-12-29 蚂蚁 DS 漂移治理） ====================
+//
+// ★ 病理：第二次压缩的检查点凭空写「[x] 新建 craft-item-config/」这类已完成项，而该 run 一次写工具
+//   都没执行——进度由摘要模型自述、没有代码侧事实源，模型压缩后满盘找不存在的文件。治理 = 每次成功
+//   写工具回执追加进会话目录 sidecar（session/writeLedger.ts），压缩时把最新账本刷进槽的 LEDGER 段：
+//   ① 代码生成、LLM 改写叙述不触及（与任务锚/约束段同待遇，assembleSlot 透传）；
+//   ② 刷新只发生在压缩路径（合成请求发出前，摘要模型看得到事实）；跨 run 重建（content.ts
+//      buildContextMessages）不刷新——message[1] 在 run 边界一旦变化，整段历史缓存前缀作废；
+//   ③ 文案口径恒为「截至本次压缩」。零写入显式写「0 次」（零写入会话最容易被虚构「已完成」）。
+export const LEDGER_MARK = '⟦DSC:LEDGER⟧';
+
+/** 解析摘要槽为 { index, notes, constraints, task, ledger }。无标记的旧格式（或空槽）→ 全部当叙述，索引/约束/任务锚/账本为空；
  *  任务锚段位于槽首（⟦DSC:TASK⟧ 标记行在 ARCHIVE-INDEX 标记之前），正文 = 头部行之后到索引标记之前。 */
-export const parseSummarySlot = (content: string): { index: string[]; notes: string; constraints: string[]; task: string } => {
+export const parseSummarySlot = (content: string): { index: string[]; notes: string; constraints: string[]; task: string; ledger: string } => {
     const raw = content ?? '';
     const idxMark = raw.indexOf('⟦DSC:ARCHIVE-INDEX⟧');
     const notesMark = raw.indexOf('⟦DSC:ARCHIVE-NOTES⟧');
     const consMark = raw.indexOf('⟦DSC:CONSTRAINTS⟧');
-    if (idxMark === -1 || notesMark === -1 || notesMark < idxMark) return { index: [], notes: raw, constraints: [], task: '' };
+    if (idxMark === -1 || notesMark === -1 || notesMark < idxMark) return { index: [], notes: raw, constraints: [], task: '', ledger: '' };
     // 任务锚段解析（卡 A）：锚正文 = 含 TASK_MARK 的头部行【之后】到索引标记之前，trim——按行切，
     // 头部行措辞可调不破解析。无锚槽 task 为空串。
     const taskMark = raw.indexOf(TASK_MARK);
@@ -359,15 +372,22 @@ export const parseSummarySlot = (content: string): { index: string[]; notes: str
     const indexText = raw.slice(idxMark + '⟦DSC:ARCHIVE-INDEX⟧'.length, notesMark);
     // 标记行内嵌使用指引（首行，供模型阅读），实体列表自第二行起按 | 分隔——指引不得混入实体元素
     const entityText = indexText.includes('\n') ? indexText.slice(indexText.indexOf('\n') + 1) : '';
+    // ★ 卡 2：账本段（LEDGER）位于槽尾——约束段的解析从此「切到 LEDGER 标记即止」（旧槽无此段，
+    //   行为与原「切到串尾」逐字节一致，零回归）。
+    const ledgerMark = raw.indexOf(LEDGER_MARK);
     const notesRaw = raw.slice(notesMark + '⟦DSC:ARCHIVE-NOTES⟧'.length, consMark > notesMark ? consMark : raw.length);
     // 有约束段时切分残留的尾随换行归段边界清理（无约束段的旧格式路径不动，零回归）
     const notes = (consMark > notesMark ? notesRaw.replace(/\n+$/, '') : notesRaw).replace(/^\n+/, '');
     // 约束保护位段（P1-B）：标记行独占一行，约束行逐行紧随其后
     const constraints = consMark > notesMark
-        ? raw.slice(consMark + '⟦DSC:CONSTRAINTS⟧'.length).split('\n').map(s => s.trim()).filter(Boolean)
+        ? raw.slice(consMark + '⟦DSC:CONSTRAINTS⟧'.length, ledgerMark > consMark ? ledgerMark : raw.length).split('\n').map(s => s.trim()).filter(Boolean)
         : [];
     const index = entityText.split('|').map(s => s.trim()).filter(Boolean);
-    return { index, notes, constraints, task };
+    // 账本段正文 = 标记行之后到串尾（trim 首尾空白；无此段 = ''——装配零增量，旧槽逐字节不变）
+    const ledger = ledgerMark !== -1
+        ? raw.slice(ledgerMark + LEDGER_MARK.length, raw.length).replace(/^\n+/, '').replace(/\n+$/, '').trim()
+        : '';
+    return { index, notes, constraints, task, ledger };
 }
 
 // ==================== 实体索引 LRU 使用频次（P1-C，评审修复批 2026-11-19） ====================
@@ -421,7 +441,7 @@ export const touchArchiveIndexOnQuery = (sessionId: string, query: string): void
  *  整段重写，不再逐行追加；传行只为兼容旧调用形态）。
  */
 export const mergeSummarySlot = (oldContent: string, noteLine: string, newEntities: string[], usage?: ArchiveIndexUsage): string => {
-    const { index, notes, constraints, task } = parseSummarySlot(oldContent);
+    const { index, notes, constraints, task, ledger } = parseSummarySlot(oldContent);
     // tick 登记：旧实体保留既有 tick，缺表者按位置赋序（倒序遍历 → 位置越靠前 tick 越大 = 越新入档）；
     // 新实体 = 本轮归档即最新使用。
     if (usage) {
@@ -457,8 +477,9 @@ export const mergeSummarySlot = (oldContent: string, noteLine: string, newEntiti
     }
     const newNotes = noteLine ? (notes ? `${notes}\n${noteLine}` : noteLine) : notes;
     // ★ 卡 A：任务锚与 P1-B 约束保护位段一并经 assembleSlot 透传（与手拼 parts 输出逐字节一致——
-    //   TASK_HEADER/task 置于槽首；约束段此处不增不改，只保段不丢，union 由合成路径做）
-    return assembleSlot(merged, newNotes, constraints, task);
+    //   TASK_HEADER/task 置于槽首；约束段此处不增不改，只保段不丢，union 由合成路径做）；
+    //   ★ 卡 2：写入账本段同待遇透传（槽尾原样回写，LLM 不触及）
+    return assembleSlot(merged, newNotes, constraints, task, ledger);
 }
 
 // ==================== 检查点式摘要合成（借 pi 的 checkpoint / SUMMARIZATION+UPDATE 语义） ====================
@@ -592,8 +613,8 @@ export const applyConstraintProtection = (oldSlotContent: string, index: string[
     const repairedNotes = (newSection.length < oldSection.length || revokes.size > 0)
         ? spliceConstraintSection(newNotes, union)
         : newNotes;
-    // ★ 卡 A：任务锚随槽透传（parsed.task 按旧值原样回写，锚无损硬约束）
-    return assembleSlot(index, repairedNotes, union, parsed.task);
+    // ★ 卡 A：任务锚随槽透传（parsed.task 按旧值原样回写，锚无损硬约束）；★ 卡 2：账本段同待遇
+    return assembleSlot(index, repairedNotes, union, parsed.task, parsed.ledger);
 };
 
 // ==================== 任务锚落槽与取回（卡 A 函数区） ====================
@@ -648,7 +669,8 @@ export const anchorTaskInSlot = (slotContent: string, msgs: Msg[]): string => {
     const merged = [...parseTaskAnchors(parsed.task), ...found]
         .filter((e, i, arr) => arr.lastIndexOf(e) === i).slice(-TASK_ANCHOR_KEEP);
     const task = merged.map((e, i) => `${i === merged.length - 1 ? TASK_LABELS[0] : TASK_LABELS[1]}${e}`).join('\n');
-    return assembleSlot(parsed.index, parsed.notes, parsed.constraints, task);
+    // ★ 卡 2：账本段随槽透传（锚落槽不改写账本）
+    return assembleSlot(parsed.index, parsed.notes, parsed.constraints, task, parsed.ledger);
 };
 
 /** 摘要槽 → 最近一条用户指令原文（单行化 + 截断；无锚返回空串）。供强制交还文案带出「它以为在干什么」。 */
@@ -677,6 +699,7 @@ const checkpointRules = (hasPrevious: boolean, isRaw = false): string =>
     + (hasPrevious
         ? `保留既有检查点与新归档${isRaw ? '原文' : '行'}中的全部有效信息，只整理、不改写事实；已完成事项移入"已完成"，进行中事项刷新到最新状态；被取代的过期细节可删除（细节可经 recall 检索，无需恋战）；`
         : '对记不准的细节不要臆测，标注"(细节已归档)"即可（细节可经 recall 检索）；')
+    + '「已完成」里的建/改文件项必须出现在 ⟦DSC:LEDGER⟧（系统写入账本）里，账本为 0 时不得写任何此类项；'
     + '原样保留文件路径、函数/类名、报错关键词等实体名；全文不超过 ' + CHECKPOINT_MAX_CHARS + ' 字；直接输出检查点，不要任何解释。';
 
 /**
@@ -710,9 +733,10 @@ const checkpointDirectPrompt = (hasPrevious: boolean): string =>
  *  调用时机：每轮压缩末尾（newLines = compactToLine 产出的状态序行）；
  *  自收敛安全网复用同一路径（newLines='' → 纯改写既有叙述）。
  */
-/** 槽装配（任务锚段置槽首 + 索引段原样保留 + 新叙述段替换 + 约束保护位段）——行式与直通两条合成路线共用
- *  （索引无损硬约束；约束段为空时整段省略，槽格式对旧会话零增量；任务锚为空时槽首无锚段，同样零增量）。 */
-const assembleSlot = (index: string[], newNotes: string, constraints: string[] = [], task: string = ''): string => {
+/** 槽装配（任务锚段置槽首 + 索引段原样保留 + 新叙述段替换 + 约束保护位段 + 写入账本段）——行式与直通两条合成路线共用
+ *  （索引无损硬约束；约束段为空时整段省略，槽格式对旧会话零增量；任务锚为空时槽首无锚段，同样零增量；
+ *  ★ 卡 2：账本段置槽尾、LLM 改写不触及——透传链 applyConstraintProtection / anchorTaskInSlot / mergeSummarySlot）。 */
+const assembleSlot = (index: string[], newNotes: string, constraints: string[] = [], task: string = '', ledger: string = ''): string => {
     const parts: string[] = task ? [TASK_HEADER, task] : [];
     parts.push(
         '⟦DSC:ARCHIVE-INDEX⟧ 精确细节可用 recall 工具检索本会话全量历史；以下为归档实体索引（检索关键词线索）：',
@@ -721,7 +745,18 @@ const assembleSlot = (index: string[], newNotes: string, constraints: string[] =
         newNotes,
     );
     if (constraints.length > 0) parts.push('⟦DSC:CONSTRAINTS⟧', ...constraints);
+    if (ledger) parts.push(LEDGER_MARK, ledger);
     return parts.join('\n');
+};
+
+/**
+ * ★ 卡 2：把最新账本文本刷进槽（替换既有 LEDGER 段正文；旧槽无此段则追加到槽尾）。
+ *  仅压缩路径调用（ensureFitsWindow，合成请求发出前——摘要模型看得到代码侧事实）；
+ *  跨 run 重建（session/content.ts）【不得】调用——message[1] 在 run 边界变化会击穿整段缓存前缀。
+ */
+export const refreshLedgerInSlot = (slotContent: string, ledgerText: string): string => {
+    const parsed = parseSummarySlot(slotContent);
+    return assembleSlot(parsed.index, parsed.notes, parsed.constraints, parsed.task, ledgerText);
 };
 
 const parseSlotNarrativeState = (slotContent: string) => {
@@ -1237,7 +1272,11 @@ export const ensureFitsWindow = async (event: ensureOptions): Promise<void> => {
                     //   合并进槽副本（不改写 summaryMsg.content，B2「压缩成功前不改写槽」红线不破）；
                     //   锚随槽进摘要请求（合成模型读到它，「目标/下一步」与它一致）并经 applyConstraintProtection 回写。
                     const anchoredSlot = anchorTaskInSlot(summaryMsg?.content || '', [...toCompact, ...keepRecent]);
-                    const mergedContent = mergeSummarySlot(anchoredSlot, '', extractArchiveEntities(toCompact), getArchiveIndexUsage(event.sessionId));
+                    // ★ 卡 2：写入账本刷新——合成请求发出前把最新账本刷进槽（摘要模型看得到代码侧事实源，
+                    //   检查点「已完成」的建/改文件项以此为准，进度不再由摘要模型自述）。刷新只走压缩路径；
+                    //   跨 run 重建（content.ts）不刷新——message[1] 在 run 边界变化会击穿整段缓存前缀。
+                    const ledgeredSlot = refreshLedgerInSlot(anchoredSlot, await renderLedgerText(event.sessionId, event.cwd));
+                    const mergedContent = mergeSummarySlot(ledgeredSlot, '', extractArchiveEntities(toCompact), getArchiveIndexUsage(event.sessionId));
                     // ★ 检查点合成（首轮生成语义、后续更新语义），整段替换叙述段。行是批量归档的交换格式、不落槽——
                     //   槽叙述段恒为检查点形态，全局状态无需续接模型自行归纳。
                     //   ★ 单批直通：常见形态（1–3 批中的单批）批次原文直接交合成，跳过行式中转——

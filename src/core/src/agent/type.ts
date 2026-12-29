@@ -198,6 +198,9 @@ export interface ensureOptions  {
     /** ★ 单轮窗口治理判定出口（缓存塌方治理 M1，2026-11-04）：每轮判定（含 noop）经此回调产出
      *  WindowCheckInfo——runAgent 存为 lastWindowCheck 随 llm.request 落 trace 三值。缺省不回调，零影响。 */
     onWindowCheck?: (check: WindowCheckInfo) => void,
+    /** ★ 卡 2（2026-12-29）：写入账本渲染的工作目录基准（账本条目剥 cwd 前缀为相对路径），
+     *  与 runAgent 的 toolCtx.cwd 同源。缺省不剥前缀（账本条目按原样路径展示）。 */
+    cwd?: string,
 }
 
 /**
