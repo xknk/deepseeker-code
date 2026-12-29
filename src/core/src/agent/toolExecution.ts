@@ -270,10 +270,18 @@ const resolveEarlyOutcome = (ctx: ToolCallContext, toolCall: any, state: ToolCal
     //   planToolAllowed 注释）；matchedTool 匹配相应前移至本门禁之前。计划控制终结类（含声明式
     //   plan_enter/plan_exit）已在上方拦截返回，此处保留显式豁免（双保险）。
     //   （★ 卡 3，2026-11-24：schema 档回退路径已删，本 gate 为唯一计划期判定。）
+    //   ★ 卡 4（2026-12-29 调研阶段收敛治理）：前台命令工具（argKind==='command' 且 isSync!==false，
+    //   即 run_command）计划期不再直接拒绝——对齐 CC 计划模式形态（官方文档 permission-modes：
+    //   计划期只读命令直接跑、其余命令弹审批，被拦的是改文件的工具）。放行进阶段二安全链按既有
+    //   口径裁决：isReadOnlyCommand → 只读免审直接执行；非只读 → 正常人工审批（审批记忆/deny 规则/
+    //   灾难命令硬闸/供应链闸门/hook 全部照常）；无审批应答方（headless）经 guard 缺席默认拒绝、
+    //   batch 经宿主自动应答器恒拒——无人值守口径不变。run_command 不再计入 PLAN_REJECT（它不再
+    //   被拒）；文件修改类工具照旧拒绝、后台命令工具（isSync:false）不豁免。
     if (!parseFailed && planMode
         && calledName !== 'enter_plan_mode' && calledName !== 'exit_plan_mode'
         && declaredTerminal !== 'plan_enter' && declaredTerminal !== 'plan_exit'
-        && !planToolAllowed(matchedTool)) {
+        && !planToolAllowed(matchedTool)
+        && !(matchedTool?.function?.argKind === 'command' && matchedTool.function.isSync !== false)) {
         // ★ P1-7 计划拒绝熔断：只计「真写工具」的拒绝——matchedTool 存在且非 SAFE（ask_question 等SAFE 交互类
         //   被拒属正常流程，不计；幻觉工具名 matchedTool 缺失，同样不计）。增量回传 runAgent 熔断。
         if (matchedTool && matchedTool.function.safetyLevel !== ToolSafetyLevel.SAFE) planWriteRejections?.(1);
@@ -556,6 +564,9 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
         //   审批弹窗补一句来由说明——用户面对的不再是无解释的弹窗；配合 runAutoCheck 的
         //   「安全判定中…」进度（分类器 10s 静默期间可见），静默停顿 → 有进度 → 有说明闭环。
         if (autoGateAsked) detail += agentT().autoGateNote;
+        // ★ 卡 4（2026-12-29）：计划模式下命令走审批属正常流程——审批卡补一句说明（对齐 CC：
+        //   计划期非只读命令弹审批），让用户知情「这是计划期命令」而非误以为计划模式失效。
+        if (ctx.planMode && isCommandTool) detail += agentT().planModeApprovalNote;
         // ★ 围栏外写入说明（2026-12-11）：列目标路径 + 各档记忆语义（once=仅此路径 / session·always=目录）。
         if (fenceApproval) detail += agentT().approvalOutsideFenceNote(fenceApproval.outsidePaths.join("\n  "), fenceApproval.rememberDirs.join("、"));
         // ★ 敏感文件说明（2026-12-25 分档）：点明为何拦到人工 + 「批准仅本次」语义（记忆豁免刻意不落）。

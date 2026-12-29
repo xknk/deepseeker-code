@@ -6,7 +6,10 @@
  *  三件套（手动/计划轮方向）：
  *  1) CustomTool 声明 planAllowed —— 计划模式允许的只读/研究类工具标记
  *     （★ #8a：原 PLAN_ALLOWED_TOOLS 工具名名单已退役，改读工具声明；★ 评审修复 A5，2026-11-23：
- *     缺省按「safetyLevel === SAFE 且未显式 planAllowed:false」放行，显式 false / 非 SAFE 才拒）；
+ *     缺省按「safetyLevel === SAFE 且未显式 planAllowed:false」放行，显式 false / 非 SAFE 才拒；
+ *     ★ 卡 4，2026-12-29：前台命令工具（argKind==='command' 且 isSync!==false，即 run_command）
+ *     计划期不直接拒——放行进 toolExecution 阶段二安全链按既有口径裁决（isReadOnlyCommand 只读
+ *     免审直接执行 / 非只读正常人工审批 / 无人值守恒拒），对齐 CC 计划模式形态）；
  *  2) exitPlanModeToolSchema —— 暴露给模型的 exit_plan_mode 工具 schema（runAgent 特殊拦截，不走常规 execute）。
  *     （★ 卡 3，2026-11-24：schema 档裁表旧路径已删——计划期裁表由
  *     appendPlanControlTools 恒定工具表 + toolExecution 执行层按 planAllowed 拒绝全权承担。）

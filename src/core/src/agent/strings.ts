@@ -16,6 +16,7 @@ export const AGENT_STRINGS = {
         planAlreadyInMode: "（已在计划模式中，无需重复进入。请继续只读调研，完成后调 exit_plan_mode 提交方案。）",
         planEnterSwitched: "📋 [进入计划模式] 模型请求先以只读方式调研并规划方案，已切换至计划模式。",
         planRejectWrite: (name: string) => `❌ [计划模式] 当前为只读调研阶段，禁止 ${name}。完成方案请调 exit_plan_mode 提交，经用户审批后进入实现阶段。`,
+        planModeApprovalNote: "\n（ℹ️ 说明：当前处于计划模式——命令经此审批属正常流程（只读命令免审直接执行，其它命令需用户批准）；批准仅本次生效。）",
         planEnterTerminal: (reason: string) => `📋 模型请求进入计划模式：${reason}`,
         // —— 通用占位 ——
         abortedNotExecuted: "（已中止，未执行）",
@@ -92,6 +93,7 @@ export const AGENT_STRINGS = {
         planAlreadyInMode: "(Already in plan mode — no need to re-enter. Continue read-only research, then call exit_plan_mode to submit the plan.)",
         planEnterSwitched: "📋 [Plan mode] The model requested read-only research and planning first; switched to plan mode.",
         planRejectWrite: (name: string) => `❌ [Plan mode] Read-only research phase: ${name} is not allowed. To submit your plan, call exit_plan_mode; implementation starts after user approval.`,
+        planModeApprovalNote: "\n(ℹ️ Note: plan mode is active — command approval here is expected (read-only commands run without approval; others need user approval); approval applies to this call only.)",
         planEnterTerminal: (reason: string) => `📋 The model requested plan mode: ${reason}`,
         // —— generic placeholders ——
         abortedNotExecuted: "(aborted, not executed)",

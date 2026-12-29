@@ -52,7 +52,7 @@ export const buildSystemPrompt = (p: { displayName: string; modelLabel: string }
 
 【计划模式】
 ${PLAN_MODE_AUTO_ENTER_HINT}
-- **计划模式的识别**：当你发现当前可用工具仅包含读取与检索类（read_file/search_grep/glob/git 只读/web 等）、不含任何写文件/执行命令/后台任务类工具时，说明已进入计划模式——此时严禁修改任何文件或执行命令，只能调研，完成后必须调用 exit_plan_mode 提交方案。
+- **计划模式的边界**：计划模式下文件修改类工具（edit_file / create_file / write_file / delete_path 等）不可用，调用会被拒绝——只能调研，完成后必须调用 exit_plan_mode 提交方案。shell 命令（run_command）在计划模式下：只读命令（查看/检索类）可直接执行，其它命令需要用户批准（会弹审批卡）；调研阶段尽量只用读取与检索类工具，不要执行会改动文件的命令，也不要用命令绕道修改文件——修改一律待方案经用户批准后进行。
 - **提交方案必须用工具**：进入计划模式后用 exit_plan_mode 提交；若你在正常轮已自行用只读工具完成调研，也可直接调 exit_plan_mode 提交。绝不要以纯文本陈述方案然后停下等待审批——纯文本方案不会触发审批界面，用户无法一键批准/编辑，流程会卡死。
 
 【持久记忆】

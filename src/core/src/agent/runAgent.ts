@@ -610,7 +610,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 sessionId, cwd, depth, round, startTime, llmDecisionSource,
                 signal, rawTools, events,
                 permissionMode: options.permissionMode,
-                planMode: !!options.planMode, // ★ P0-A runtime 档：计划期写工具在 processToolCall 执行层拒绝（工具表恒定不裁剪）
+                planMode: !!options.planMode, // ★ P0-A runtime 档：计划期写工具在 processToolCall 执行层拒绝（工具表恒定不裁剪；★ 卡 4 例外：前台命令工具放行进安全链按只读免审/人工审批裁决）
                 onUIEvent: options.onUIEvent,
                 requestApproval: options.requestApproval,
                 requestQuestion: options.requestQuestion,
