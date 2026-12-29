@@ -24,6 +24,8 @@
  *   NOOP_CD（卡 E 裸 cd 计数）/ EVIDENCE_SCOPE（§十二 越界取证，档案面+碎步两形态）/ REPEAT_STRONG（卡 A v2
  *   升级梯强提醒，DEEP_SEEK_REPEAT_BREAKER strong/on 档才真注入，默认 dry 只记 would_fire）。
  *   三卡共用的「有效新信息」判定是本文件的单点 helper（§12.6-3，禁止复制判定逻辑），语义见其注释块。
+ *   2026-12-29 调研阶段收敛治理（.ai-docs/调研阶段收敛治理-2026-12-29.md）：PLAN_WRAP（卡 2，计划模式
+ *   调研收敛提醒——窗口占比 56%/61% 两档各一次，仅 planMode 且 depth===0，提醒提交方案不做强制交还）。
  */
 
 import os from "os";
@@ -128,6 +130,24 @@ const PLAN_REJECT_TEXT = (n: number): string =>
 /** 强制收尾文案（runAgent 轮边界直接作为 final 输出，非 nudge——模型已无自决空间）。 */
 export const PLAN_REJECT_FORCE_FINAL_TEXT = (n: number): string =>
     `已中止：计划模式下连续 ${n} 次写类工具调用被拒绝，模型未能产出实现方案。计划阶段到此为止，已查明的事实与调研记录保留在上下文中——你可以：①补充说明需求或放宽约束后重试；②让 agent 跳过计划模式直接实现（需自行确认风险）；③人工接手完成剩余调研。`;
+
+// —— 计划模式收敛提醒（PLAN_WRAP，2026-12-29 调研阶段收敛治理，卡 2 / 病灶 1）——
+//   病理：真实复测（蚂蚁网关 12-29）调研把窗口读到 16 万 token 才出方案（55 轮），压缩点正好落在
+//   「该写方案」之前——压缩后已读原文全被归档、只剩检查点，模型没有「该收了」的信号（29 次读文件
+//   21 次重读）。本 nudge 在窗口占比达档位时提醒提交方案：软档 0.56 / 强档 0.61（压缩阈值最低是
+//   0.72 × 0.9 = 64.8%，调研后期每轮涨 1%～4%，两档各留 2～4 轮余量），目标是让方案在压缩之前、
+//   原文还在上下文里的时候写出来。仅 planMode 且 depth===0（子 agent 与 runAgent 同口径），每档每
+//   run 一次。只提醒、不做强制交还——计划模式已有 PLAN_REJECT 熔断管写工具死循环，强停的误判风险
+//   见复核空转治理 §十五的教训。env DEEP_SEEK_PLAN_WRAP_SOFT / DEEP_SEEK_PLAN_WRAP_FIRM 可覆盖。
+const PLAN_WRAP_FENCE = "⟦DSC:PLAN_WRAP⟧";
+/** 软档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */
+export const PLAN_WRAP_SOFT_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_SOFT) || 0.56;
+/** 强档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */
+export const PLAN_WRAP_FIRM_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_FIRM) || 0.61;
+const PLAN_WRAP_SOFT_TEXT = (pct: number): string =>
+    `调研已用掉上下文窗口的约 ${pct}%。请开始收敛：基于已掌握的信息整理并提交方案（exit_plan_mode）；还有零散事实没查清的，写进方案的「待确认」项，留到实现阶段补查，不要继续扩大检索。再读下去会触发压缩，已读的原文会被归档。`;
+const PLAN_WRAP_FIRM_TEXT = (pct: number): string =>
+    `（再次提醒）调研已用掉约 ${pct}%，请立即提交方案；未查明项列入「待确认」。`;
 
 // —— 只读空转熔断（BARREN，2026-12-21「压缩后丢任务→只读空转」事故治理，卡 C）——
 //   病理：任务锚之外的第二道兜底——模型每轮重新找「我该干什么」，只读检索撑满窗口就压缩，压缩后
@@ -553,6 +573,10 @@ export const createNudgeScheduler = (opts: {
     let postCompactAtRound: number | null = null;    // 压缩发生轮号；pickNudge 在 round > 该值时消费
     // §12.2 守卫口径：EVIDENCE_SCOPE / NOOP_CD 仅主循环、非计划模式触发（planMode / depth>0 不武装）
     const nudgeArmed = !planMode && verifyDepth === 0;
+    // —— PLAN_WRAP 状态（per-run，卡 2）：仅计划模式主循环武装（planMode 且 depth===0）；两档各一次。
+    const planWrapActive = planMode && verifyDepth === 0;
+    let planWrapSoftSent = false;
+    let planWrapFirmSent = false;
     // EVIDENCE_SCOPE / NOOP_CD 的单点 strike 落账（档案面命中统一走这里：点名豁免=合法新信息，否则 strike）
     const applyArchiveHit = (target: string, currentUserText: string): 'new' | 'seen' | 'strike' => {
         if (target && isNamedArchiveObject(currentUserText, target)) {
@@ -587,6 +611,28 @@ export const createNudgeScheduler = (opts: {
         pickNudge(round) {
             // 最优先：计划写工具被拒的转向 nudge（P1-7）——模型正卡在被拒循环里，转向提示先于一切常规调度
             if (planRejectPending) { const m = planRejectPending; planRejectPending = null; return m; }
+            // ★ 卡 2（调研阶段收敛治理 2026-12-29）PLAN_WRAP：计划模式调研收敛提醒——窗口占比达软档
+            //   （0.56）/ 强档（0.61）各注入一次，让方案赶在压缩阈值（最低 64.8%）之前、原文还在上下文里
+            //   时写出来。排位在 PLAN_REJECT 之后（同轮转向优先，pending 在顶部已消费）、REVIEW/PLAN_FIRST
+            //   之前（计划模式里它是最相关的一句；BARREN/REVIEW/PLAN_FIRST 均非计划模式路径，无冲突）。
+            //   判据本身就是用量档位、无便宜代理——惰性口径让步：仅 planWrapActive 每轮探测用量，非计划
+            //   模式零调用。直达强档（跳过软档区间）时软档不再补。只提醒，不强制交还（见常量区）。
+            if (planWrapActive) {
+                const usage = opts.getContextUsage?.() ?? null;
+                if (usage && usage.windowTokens > 0) {
+                    const ratio = usage.usedTokens / usage.windowTokens;
+                    const pct = Math.min(100, Math.max(0, Math.round(ratio * 100)));
+                    if (!planWrapFirmSent && ratio >= PLAN_WRAP_FIRM_RATIO) {
+                        planWrapFirmSent = true;
+                        planWrapSoftSent = true;   // 已越过软档区间，不再补软提醒
+                        return { role: 'system', content: `${PLAN_WRAP_FENCE}\n${PLAN_WRAP_FIRM_TEXT(pct)}` };
+                    }
+                    if (!planWrapSoftSent && ratio >= PLAN_WRAP_SOFT_RATIO) {
+                        planWrapSoftSent = true;
+                        return { role: 'system', content: `${PLAN_WRAP_FENCE}\n${PLAN_WRAP_SOFT_TEXT(pct)}` };
+                    }
+                }
+            }
             // ★ 卡 C 只读空转熔断：零进展区间内第 BARREN_COMPACT_AT 次成功压缩 → 强提醒（只发一次，
             //   记下轮号供 barrenForceDue 的观察窗计时）。排在计划拒绝之后——计划模式空转有更硬的熔断。
             if (barrenActive && barrenFirmRound === 0 && barrenCompactions >= BARREN_COMPACT_AT) {

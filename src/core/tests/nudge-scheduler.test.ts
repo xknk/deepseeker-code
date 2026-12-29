@@ -826,6 +826,62 @@ describe("卡 A v2 REPEAT 升级梯（dry 记录器，判据 v2 §二）", () =>
     });
 });
 
+describe("PLAN_WRAP（计划模式调研收敛提醒，2026-12-29 卡 2）", () => {
+    const usageOf = (ratio: number) => ({ usedTokens: Math.round(ratio * 100_000), windowTokens: 100_000 });
+
+    it("达软档注入软文案一次；用量续涨再达强档注入强文案一次；各自不重复", () => {
+        let ratio = 0.57;
+        const s = createNudgeScheduler({ planMode: true, depth: 0, getContextUsage: () => usageOf(ratio) });
+        const m1 = s.pickNudge(2)!;
+        assert.ok(m1.content.startsWith("⟦DSC:PLAN_WRAP⟧"), "fence 在首行");
+        assert.ok(m1.content.includes("请开始收敛"), "软文案（引导提交方案）");
+        assert.ok(m1.content.includes("57%"), "带用量百分比");
+        assert.equal(s.pickNudge(3), null, "软档已发，同区间不重复");
+        ratio = 0.62;
+        const m2 = s.pickNudge(4)!;
+        assert.ok(m2.content.startsWith("⟦DSC:PLAN_WRAP⟧"), "强档仍走 PLAN_WRAP fence");
+        assert.ok(m2.content.includes("请立即提交方案"), "强文案");
+        assert.equal(s.pickNudge(5), null, "强档不重复");
+    });
+
+    it("首轮即达强档 → 直发强文案，软档不再补", () => {
+        const s = createNudgeScheduler({ planMode: true, depth: 0, getContextUsage: () => usageOf(0.70) });
+        const m = s.pickNudge(2)!;
+        assert.ok(m.content.includes("请立即提交方案"), "直达强档发强文案");
+        assert.equal(s.pickNudge(3), null, "软档不补发");
+    });
+
+    it("非计划模式同用量不注入", () => {
+        const s = createNudgeScheduler({ depth: 0, getContextUsage: () => usageOf(0.70) });
+        assert.equal(s.pickNudge(2), null, "非 planMode 不武装");
+    });
+
+    it("depth>0（子 agent）不注入", () => {
+        const s = createNudgeScheduler({ planMode: true, depth: 1, getContextUsage: () => usageOf(0.70) });
+        assert.equal(s.pickNudge(2), null, "子 agent 不武装");
+    });
+
+    it("用量不足（低于软档）不注入", () => {
+        const s = createNudgeScheduler({ planMode: true, depth: 0, getContextUsage: () => usageOf(0.50) });
+        assert.equal(s.pickNudge(2), null, "未达软档");
+    });
+
+    it("getContextUsage 缺省 / windowTokens 0 → 不炸、不注入", () => {
+        assert.equal(createNudgeScheduler({ planMode: true, depth: 0 }).pickNudge(2), null, "闭包缺省安全");
+        const s = createNudgeScheduler({ planMode: true, depth: 0, getContextUsage: () => ({ usedTokens: 50_000, windowTokens: 0 }) });
+        assert.equal(s.pickNudge(2), null, "窗口为 0 时除零保护");
+    });
+
+    it("与 PLAN_REJECT 同轮时 PLAN_REJECT 先出（转向优先），pending 消费后 PLAN_WRAP 才出", () => {
+        const s = createNudgeScheduler({ planMode: true, depth: 0, getContextUsage: () => usageOf(0.70) });
+        s.notePlanWriteRejected(2);   // 达 PLAN_REJECT_NUDGE_AT → 设转向 pending
+        const m1 = s.pickNudge(2)!;
+        assert.ok(m1.content.startsWith("⟦DSC:PLAN_REJECT⟧"), "PLAN_REJECT 先出");
+        const m2 = s.pickNudge(3)!;
+        assert.ok(m2.content.startsWith("⟦DSC:PLAN_WRAP⟧"), "下一轮 PLAN_WRAP 才出");
+    });
+});
+
 /**
  * 判定词表钉（2026-09-15，后续路线 #2 顺手项）：looksComplete / looksComplex 的词表是
  * 「文案即协议」软契约——注释自己承认关键词覆盖不可靠（TOOL_DIGEST 已因漏判改长度阈值）。
