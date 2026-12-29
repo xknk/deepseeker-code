@@ -24,6 +24,40 @@ const readFile = fsTools.find((t: any) => t.function.name === "read_file")!.func
 
 const textOf = (r: string | { content: string }): string => typeof r === "string" ? r : r.content;
 
+/** CRC32（表驱动，不依赖 Node 版本）：手工拼 ZIP 时算条目校验值用。 */
+const crc32 = (buf: Buffer): number => {
+    let c: number;
+    const table = crc32.table ??= Array.from({ length: 256 }, (_, n) => {
+        let x = n;
+        for (let k = 0; k < 8; k++) x = x & 1 ? 0xedb88320 ^ (x >>> 1) : x >>> 1;
+        return x >>> 0;
+    });
+    c = 0xffffffff;
+    for (const b of buf) c = table[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+};
+crc32.table = undefined as number[] | undefined;
+
+/** 手工拼一个只含单个文本条目的 ZIP（存储法、无压缩）：是 ZIP 容器但不是 xlsx 工作簿——钉防重复试文案。 */
+const makePlainZip = (name: string, data: Buffer): Buffer => {
+    const nameBuf = Buffer.from(name, "utf8");
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0x21, 12); local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    const localBlock = Buffer.concat([local, nameBuf, data]);
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0); cd.writeUInt16LE(20, 4); cd.writeUInt16LE(20, 6); cd.writeUInt16LE(0, 12);
+    cd.writeUInt16LE(0x21, 14); cd.writeUInt32LE(crc, 16); cd.writeUInt32LE(data.length, 20); cd.writeUInt32LE(data.length, 24);
+    cd.writeUInt16LE(nameBuf.length, 28); cd.writeUInt32LE(0, 42);
+    const cdBlock = Buffer.concat([cd, nameBuf]);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(1, 8); eocd.writeUInt16LE(1, 10);
+    eocd.writeUInt32LE(cdBlock.length, 12); eocd.writeUInt32LE(localBlock.length, 16);
+    return Buffer.concat([localBlock, cdBlock, eocd]);
+};
+
 // 用 exceljs 生成一个真实工作簿（ZIP+XML 容器），随后各用例复制改名伪装
 const makeXlsx = async (target: string): Promise<void> => {
     const mod: any = await import("exceljs");
@@ -42,6 +76,7 @@ const fakeCsv = path.join(dir, "image-11.csv");       // 复测事故同款：xl
 const fakeXlsxTxt = path.join(dir, "fake.xlsx");      // 文本内容伪装成 .xlsx
 const legacyXls = path.join(dir, "legacy.xls");       // OLE2 头（真 .xls 形态）
 const plainTxt = path.join(dir, "plain.txt");
+const plainZipCsv = path.join(dir, "archive.csv");     // 普通 ZIP（非工作簿）伪装成 .csv——防重复试文案
 
 await makeXlsx(realXlsx);
 await fs.copyFile(realXlsx, fakeCsv);
@@ -49,6 +84,7 @@ await fs.writeFile(fakeXlsxTxt, "name,qty\napple,3\n", "utf-8");
 // OLE2 复合文档签名 D0 CF 11 E0 A1 B1 1A E1 + 占位内容（exceljs 不产 .xls，手造头触发同一判定）
 await fs.writeFile(legacyXls, Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00, 0x00]));
 await fs.writeFile(plainTxt, "hello plain text\n", "utf-8");
+await fs.writeFile(plainZipCsv, makePlainZip("a.txt", Buffer.from("hello\n", "utf-8")));
 
 describe("read_xlsx / read_file 按文件头识别 xlsx（卡 1）", () => {
     it("真 .xlsx 直接读出单元格（回归钉：扩展名与内容一致路径不变）", async () => {
@@ -79,6 +115,12 @@ describe("read_xlsx / read_file 按文件头识别 xlsx（卡 1）", () => {
     it("文本文件伪装 .xlsx → read_xlsx 拒（文件头不是 ZIP）", async () => {
         const r = textOf(await readXlsx({ path: fakeXlsxTxt }));
         assert.ok(r.includes("格式不支持"), `不支持提示：${r.slice(0, 160)}`);
+    });
+
+    it("普通 ZIP（非工作簿）伪装 .csv → read_xlsx 明确回报「是 ZIP 容器但不是 xlsx 工作簿」（防重复试）", async () => {
+        const r = textOf(await readXlsx({ path: plainZipCsv }));
+        assert.ok(r.includes("ZIP 容器但不是 xlsx 工作簿"), `应点明不是工作簿：${r.slice(0, 200)}`);
+        assert.ok(!/无任何 sheet/.test(r), "旧文案「工作簿无任何 sheet」会误导模型换 sheet 参数重试，已退役");
     });
 
     it("普通文本文件两工具行为不变：read_file 正常读、不误转介（回归钉）", async () => {

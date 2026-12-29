@@ -275,8 +275,9 @@ const resolveEarlyOutcome = (ctx: ToolCallContext, toolCall: any, state: ToolCal
     //   计划期只读命令直接跑、其余命令弹审批，被拦的是改文件的工具）。放行进阶段二安全链按既有
     //   口径裁决：isReadOnlyCommand → 只读免审直接执行；非只读 → 正常人工审批（审批记忆/deny 规则/
     //   灾难命令硬闸/供应链闸门/hook 全部照常）；无审批应答方（headless）经 guard 缺席默认拒绝、
-    //   batch 经宿主自动应答器恒拒——无人值守口径不变。run_command 不再计入 PLAN_REJECT（它不再
-    //   被拒）；文件修改类工具照旧拒绝、后台命令工具（isSync:false）不豁免。
+    //   batch 经宿主自动应答器恒拒——无人值守口径不变。run_command 不在本门禁计入 PLAN_REJECT（它不再
+    //   被门禁拒）；但阶段二里计划期命令被拒（用户拒绝 / 无应答方）会补记同一熔断计数（见 runSecurityGates
+    //   审批段）——防「命令被拒循环」。文件修改类工具照旧拒绝、后台命令工具（isSync:false）不豁免。
     if (!parseFailed && planMode
         && calledName !== 'enter_plan_mode' && calledName !== 'exit_plan_mode'
         && declaredTerminal !== 'plan_enter' && declaredTerminal !== 'plan_exit'
@@ -583,9 +584,17 @@ const runSecurityGates = async (ctx: ToolCallContext, toolCall: any, state: Tool
             //   审批记忆键粒度全部恢复语义；detail 文案与 UI 展示同步拿到具体工具名。
             const approvalName = resolveMcpPermissionName(calledName, state.calledArgs);
             try { gate = await requestApproval(approvalName, toolCall.id, detail, toolCtx, level, state.calledArgs, matchedTool.function.primaryArg, state.approvalCause, fenceApproval); }
-            catch (e: any) { state.denied = true; failResult(state, agentT().approvalFlowException(calledName, e?.message ?? String(e)), 'permission'); }
+            catch (e: any) {
+                state.denied = true;
+                if (ctx.planMode && isForegroundCommand) ctx.planWriteRejections?.(1);   // 无审批应答方 → 计划期命令被拒，同样计入熔断
+                failResult(state, agentT().approvalFlowException(calledName, e?.message ?? String(e)), 'permission');
+            }
             if (gate !== true && !state.denied) {
                 state.denied = true;
+                // ★ 计划期命令被拒熔断（2026-12-29 调研阶段收敛治理卡 4）：卡 4 放开 run_command 后，用户拒绝的
+                //   非只读命令不再经过计划门禁计数——这里补记，模型反复重发被拒命令时 PLAN_REJECT（2 次转向 /
+                //   4 次强制交还）继续兜住，不留「命令被拒循环」缺口。只读命令免审执行，走不到这里。
+                if (ctx.planMode && isForegroundCommand) ctx.planWriteRejections?.(1);
                 failResult(state, (typeof gate === 'object' && gate.note)
                     ? agentT().approvalDeniedWithNote(calledName, gate.note)
                     : agentT().approvalDeniedByUser(calledName), 'permission');

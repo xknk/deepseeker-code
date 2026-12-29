@@ -5,7 +5,8 @@
  *  - 只读命令（isReadOnlyCommand）→ 免审直接执行（不经审批）；
  *  - 非只读命令 → 正常人工审批（批准后执行 / 拒绝后不执行）；
  *  - 无审批应答方（headless）→ 非只读被拒（guard 缺席默认拒绝，fail-closed）；
- *  - 文件修改类工具（edit_file）仍被拒且计入 PLAN_REJECT；run_command 不计入 PLAN_REJECT；
+ *  - 文件修改类工具（edit_file）仍被拒且计入 PLAN_REJECT；run_command 不经门禁计入，但计划期命令
+ *    在审批处被拒（用户拒绝 / 无应答方）补记同一熔断计数（防「命令被拒循环」）；
  *  - 系统提示词【计划模式】段新措辞源码扫描钉。
  *  e2e 沿用 approval-deny-note.test.ts harness：真实 run_command 工具全链 + 桩审批钩子 +
  *  classifyRisk 恒 risky 的假 provider（分类器不打真实 API，非只读恒落人工）。
@@ -110,6 +111,23 @@ describe("卡 4：计划模式命令策略对齐 CC", () => {
         assert.equal(out.ok, false, "拒绝后不执行");
         assert.match(String(out.resultForModel), /拒绝/, `拒绝文案：${String(out.resultForModel).slice(0, 160)}`);
         assert.equal(approvalCalls, 1, "拒绝路径也先经审批");
+    });
+
+    it("计划期命令被拒计入 PLAN_REJECT：用户拒绝 +1、带备注拒绝 +1、无应答方 +1；只读命令执行不计入", async () => {
+        // ★ 防循环保险（2026-12-29 规格补记）：卡 4 放开 run_command 后，被拒的非只读命令不再经过计划门禁
+        //   计数——必须在审批拒绝处补记，模型反复重发被拒命令时 PLAN_REJECT（2 次转向 / 4 次强制交还）才兜得住。
+        planRejections = 0;
+        decisions = ["deny"]; approvalCalls = 0;
+        await call("pc_cnt1", "run_command", { command: "mkdir plan-cnt-1" }, [runCommandTool]);
+        assert.equal(planRejections, 1, "纯拒绝：+1");
+        decisions = [{ decision: "deny", message: "计划期不要建目录" }]; approvalCalls = 0;
+        await call("pc_cnt2", "run_command", { command: "mkdir plan-cnt-2" }, [runCommandTool]);
+        assert.equal(planRejections, 2, "拒绝附指令：+1");
+        await call("pc_cnt3", "run_command", { command: "mkdir plan-cnt-3" }, [runCommandTool], false);
+        assert.equal(planRejections, 3, "无审批应答方（headless）被拒：+1");
+        decisions = []; approvalCalls = 0;
+        await call("pc_cnt4", "run_command", { command: "ls" }, [runCommandTool]);
+        assert.equal(planRejections, 3, "只读命令免审执行：不计入");
     });
 
     it("无审批应答方（headless）：非只读命令被拒（guard 缺席默认拒绝）", async () => {
