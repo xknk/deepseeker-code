@@ -25,17 +25,27 @@ import { recoverSession, repairOrphanToolCalls, RecoveryReport } from "./recover
 //   全部截成 500 字——而方案是按「参考 xxx.vue 的写法」「字段见接口文档」引用这些文件的，实现阶段要照着写
 //   就只能重读（实测首写前 17 轮里 14 次是在重读调研已读过、且方案点名的文件）。
 // ★ 规则：本次 user 消息是「已批准方案」时，方案里点名的每个文件，调研阶段读到的**最完整的一份**工具结果
-//   不折叠（同文件的其余分片照常衰减——同一文件常被分多片读，全留会白白占窗口）；逐份与总量双帽防撑爆。
+//   不折叠（同文件的其余分片照常衰减——同一文件常被分多片读，全留会白白占窗口）。
+// ★ 大文件例外（2026-12-29 第二次真实复测补）：点名文件最长的一片都超过单份帽（调研只能分片读）时，原规则
+//   「只取最长一份」会让整个文件一片都不留——原型 html 分 7 片读、最长 31,830 字符超帽 → 实现阶段重读方案引用的
+//   三个行区间。改为：最近读取优先逐片带（方案引用的行区间多半是调研末尾反复读的那几段），每片 ≤ 单份帽、
+//   合计 ≤ 每文件预算，装不下即止。
+//   逐份 / 每文件 / 总量三帽防撑爆。
 //   实现阶段反正要把这些内容读进上下文（重读后同样一直带着），预先带上不增加稳态负担，只省掉「先丢再捡」
 //   的一来一回。非「已批准方案」的 run 行为逐字节不变。只作用于内存视图，不改写 transcript。
 /** 已批准方案实现轮 prompt 的前缀（两宿主拼法逐字相同，core 测试钉住）；agentNudges / truncate 同源取用。 */
 const APPROVED_PLAN_PREFIX_RE = /^（用户已批准以下方案/;
 /** 首条指令是否为「已批准方案」实现轮 prompt。 */
 export const isApprovedPlanDirective = (text: unknown): boolean => APPROVED_PLAN_PREFIX_RE.test(String(text ?? ''));
-/** 方案点名文件的单份保留帽（字符）：超帽的整份走常规衰减（实现阶段按需读切片即可）。 */
+/** 方案点名文件的单份保留帽（字符）：一片超过它就读不进来（大文件按分片带，见 PLAN_CITED_KEEP_PER_FILE_CHARS）。 */
 export const PLAN_CITED_KEEP_PER_RESULT_CHARS = 24_000;
-/** 方案点名文件的保留总量帽（字符）：按文件首次出现顺序占用，帽满后的文件走常规衰减。 */
-export const PLAN_CITED_KEEP_TOTAL_CHARS = 96_000;
+/** 大文件（最长一片超单份帽）的分片预算（字符）：最近读取优先逐片占，装不下即止。
+ *  与单份帽同值——一个点名文件最多带相当于「一份完整读取」的量。 */
+export const PLAN_CITED_KEEP_PER_FILE_CHARS = 24_000;
+/** 方案点名文件的保留总量帽（字符）：按文件首次出现顺序占用，帽满后的文件走常规衰减。
+ *  96000 → 128000（2026-12-29 第二次真实复测实需）：9 个点名文件已占 8.2 万字符，大文件分片再占约 2 万；
+ *  原 9.6 万会把排在后面的点名文件挤掉（当次被挤的是 axios 拦截器 index.ts，模型实现时仍要重读）。 */
+export const PLAN_CITED_KEEP_TOTAL_CHARS = 128_000;
 /** 方案里出现的带扩展名文件路径（路径必须含分隔符——裸文件名如 `index.vue` 指向不明，不作为保留依据）。 */
 const CITED_PATH_RE = /(?=[A-Za-z0-9_@.\-\/\\\u4e00-\u9fa5()]*[\/\\])[A-Za-z0-9_@.\-\/\\\u4e00-\u9fa5()]+?\.(?:vue|ts|tsx|js|jsx|mjs|cjs|md|html?|csv|xlsx|xls|json|ya?ml|scss|less|css|py|java|xml|txt|sh|sql)(?![A-Za-z0-9_])/g;
 /** 路径归一（比对键）：去 shell 转义括号、反斜杠转正斜杠、去 `./` 前缀、小写。 */
@@ -83,7 +93,8 @@ export const pickHandoffCitedPaths = (currentUserMsg: Msg | null | undefined, sl
     if (isApprovedPlanDirective(anchor)) return extractCitedPaths(anchor);
     return [];
 };
-/** 选出不折叠的 tool_call_id：被方案点名的每个文件取旧单元里最长的一份，逐份/总量双帽，按文件首次出现顺序占帽；
+/** 选出不折叠的 tool_call_id：被方案点名的每个文件取旧单元里最长的一份，逐份/每文件/总量三帽，按文件首次出现
+ *  顺序占帽；最长一份超单份帽的大文件按最近读取优先带多片（见文件头「大文件例外」）。
  *  会话里被写过的文件不保留（其内容以磁盘为准，照旧重读）。 */
 const pickPlanCitedKeepIds = (units: Msg[][], cutoffUnitIdx: number, citedPaths: string[]): Set<string> => {
     const lenOf = new Map<string, number>();
@@ -102,26 +113,51 @@ const pickPlanCitedKeepIds = (units: Msg[][], cutoffUnitIdx: number, citedPaths:
         }
     }
     const isCited = (file: string): boolean => citedPaths.some(c => file.endsWith(c) || c.endsWith(file));
-    const best = new Map<string, { id: string; len: number }>();   // 文件键 → 最长一份（Map 保插入序=首次出现顺序）
+    // 点名文件 → 该文件在旧单元里的各次读取（时间顺序）。range = read_file 的起止行（去重用；命令/搜索结果没有）
+    type Read = { id: string; len: number; u: number; k: number; range: [number, number] | null };
+    const reads = new Map<string, Read[]>();   // Map 保插入序=文件首次出现顺序
     for (let u = 0; u < cutoffUnitIdx; u++) for (const m of units[u]) {
         const calls: any[] = (m as any)?.tool_calls;
         if (!Array.isArray(calls)) continue;
-        for (const tc of calls) {
+        for (let k = 0; k < calls.length; k++) {
+            const tc = calls[k];
             let args: any = {};
             try { args = JSON.parse(tc?.function?.arguments || '{}'); } catch { /* 坏参按空参 */ }
             const file = toolCallFileKey(tc?.function?.name, args);
             if (!file || !isCited(file) || written.has(file)) continue;
-            const len = lenOf.get(tc?.id) || 0;
-            const cur = best.get(file);
-            if (len > 0 && (!cur || len > cur.len)) best.set(file, { id: tc.id, len });   // 同键重设不改变插入序=文件首次出现顺序
+            const start = Number(args.start_line), end = Number(args.end_line);
+            const range: Read['range'] = Number.isFinite(start) && start > 0 ? [start, Number.isFinite(end) && end >= start ? end : start] : null;
+            const list = reads.get(file);
+            const read: Read = { id: tc.id, len: lenOf.get(tc?.id) || 0, u, k, range };
+            if (list) list.push(read); else reads.set(file, [read]);
         }
     }
     const ids = new Set<string>();
     let total = 0;
-    for (const { id, len } of best.values()) {
-        if (len > PLAN_CITED_KEEP_PER_RESULT_CHARS || total + len > PLAN_CITED_KEEP_TOTAL_CHARS) continue;
-        total += len;
-        ids.add(id);
+    for (const [, list] of reads) {
+        const longest = Math.max(0, ...list.map(r => r.len));
+        if (longest <= 0) continue;
+        if (longest <= PLAN_CITED_KEEP_PER_RESULT_CHARS) {
+            // 常态：最长的一份在单份帽内 → 只留它（同文件其余分片照常衰减）
+            if (total + longest > PLAN_CITED_KEEP_TOTAL_CHARS) continue;
+            total += longest;
+            ids.add(list.find(r => r.len === longest)!.id);
+            continue;
+        }
+        // 大文件：最近读取优先逐片带（同一单元内按发出顺序），每片 ≤ 单份帽、合计 ≤ 每文件预算、与大伙共用总量帽。
+        // 与已选分片同行区间的重复读取不重复带（同一区间常在任务段与调研段各读一遍）。
+        const ordered = [...list].sort((a, b) => b.u - a.u || a.k - b.k);
+        const covered: [number, number][] = [];
+        let used = 0;
+        for (const r of ordered) {
+            if (r.len <= 0 || r.len > PLAN_CITED_KEEP_PER_RESULT_CHARS) continue;
+            if (r.range && covered.some(([s, e]) => r.range![0] >= s && r.range![1] <= e)) continue;
+            if (used + r.len > PLAN_CITED_KEEP_PER_FILE_CHARS || total + used + r.len > PLAN_CITED_KEEP_TOTAL_CHARS) break;
+            used += r.len;
+            ids.add(r.id);
+            if (r.range) covered.push(r.range);
+        }
+        total += used;
     }
     return ids;
 };

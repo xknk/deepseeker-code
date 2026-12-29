@@ -4,6 +4,8 @@
  *  重建上下文对方案点名的文件各保留调研读到的最长一份工具结果，不折叠。钉死：
  *  - 触发面：本次 user 消息是批准方案 / 摘要槽任务锚里仍是批准方案（实现中途「继续」续跑的形态）；其它形态行为不变；
  *  - 选份：同文件多片只留最长一份；未点名文件照常折叠；会话里被写过的文件不留（内容以磁盘为准）；
+ *  - 大文件例外：最长一片超单份帽时不再整个落空——最近读取优先带多片（每文件预算 PLAN_CITED_KEEP_PER_FILE_CHARS、
+ *    同区间重复读取去重、与大伙共用总量帽）；最长一片在帽内的文件不因该规则多带；
  *  - 双帽：单份 PLAN_CITED_KEEP_PER_RESULT_CHARS / 总量 PLAN_CITED_KEEP_TOTAL_CHARS，按文件首次出现顺序占帽；
  *  - 点名路径抽取：须带路径分隔符；行号不进路径；markdown 转义括号与反斜杠归一；裸文件名不作依据；
  *  - 端到端 buildContextMessages：批准方案 run 保留、任务换掉后恢复折叠。
@@ -20,7 +22,7 @@ process.env.DEEPSEEKER_CODE_DATA_DIR = SANDBOX;
 
 const {
     decayOldToolResults, buildContextMessages, extractCitedPaths, pickHandoffCitedPaths, taskAnchorText,
-    isApprovedPlanDirective, PLAN_CITED_KEEP_PER_RESULT_CHARS, PLAN_CITED_KEEP_TOTAL_CHARS,
+    isApprovedPlanDirective, PLAN_CITED_KEEP_PER_RESULT_CHARS, PLAN_CITED_KEEP_PER_FILE_CHARS, PLAN_CITED_KEEP_TOTAL_CHARS,
 } = await import("@/session/content.ts");
 const { appendMessage } = await import("@/session/transcript.ts");
 const { setRollingState } = await import("@/session/store.ts");
@@ -89,6 +91,77 @@ describe("decayOldToolResults 的方案点名文件保留", () => {
         assert.ok(isFolded(toolOf(out, "p1")), "单份超帽：整份走常规衰减");
         for (let i = 1; i <= fit; i++) assert.equal(toolOf(out, `f${i}`).content.length, size, `第 ${i} 份占帽（累计 ≤ 总量帽）`);
         assert.ok(isFolded(toolOf(out, `f${fit + 1}`)), "帽满后的文件不保留（按首次出现顺序）");
+    });
+
+    // —— 大文件例外（2026-12-29 第二次真实复测补）：最长一片超单份帽 → 不再整个落空 ——
+    /** 最长一片超单份帽的大文件：夹具取自当次真实转录的形态（原型 html 分片读，方案引用 387-470 与 988-1161 行）。 */
+    const bigFile = (): any[][] => [
+        ...unit("h1", "read_file", { path: "原型/big.html", start_line: 1, end_line: 470 }, PLAN_CITED_KEEP_PER_RESULT_CHARS + 9000),  // 最长、超单份帽
+        ...unit("h2", "read_file", { path: "原型/big.html", start_line: 470, end_line: 700 }, 18000),
+        ...unit("h3", "read_file", { path: "原型/big.html", start_line: 385, end_line: 470 }, 4800),
+        ...unit("h4", "read_file", { path: "原型/big.html", start_line: 985, end_line: 1168 }, 11000),
+        ...unit("h5", "read_file", { path: "原型/big.html", start_line: 400, end_line: 470 }, 4000),
+    ];
+
+    it("大文件不落空：最长一片超单份帽时按最近读取优先带多片（每片 ≤ 单份帽、合计 ≤ 每文件预算、装不下即止）", () => {
+        assert.ok(4000 + 11000 + 4800 <= PLAN_CITED_KEEP_PER_FILE_CHARS && 4000 + 11000 + 4800 + 18000 > PLAN_CITED_KEEP_PER_FILE_CHARS, "夹具前提：第三片带得下、第四片带不下");
+        const out = decayOldToolResults(withTail(bigFile()), { citedPaths: ["原型/big.html"] });
+        assert.ok(isFolded(toolOf(out, "h1")), "超单份帽的那一片仍带不进来");
+        assert.equal(toolOf(out, "h5").content, "x".repeat(4000), "最近读的一片优先带");
+        assert.equal(toolOf(out, "h4").content, "x".repeat(11000), "次近的一片接着带");
+        assert.equal(toolOf(out, "h3").content, "x".repeat(4800), "第三片带得下：方案引用的两个行区间都有原文");
+        assert.ok(isFolded(toolOf(out, "h2")), "再往前的一片装不下（每文件预算）：到此为止");
+    });
+
+    it("大文件只有一片且超帽（或各片都超帽）：无从回退，照常衰减", () => {
+        const only: any[][] = [...unit("h1", "read_file", { path: "docs/huge.md" }, PLAN_CITED_KEEP_PER_RESULT_CHARS + 10)];
+        const out = decayOldToolResults(withTail(only), { citedPaths: ["docs/huge.md"] });
+        assert.ok(isFolded(toolOf(out, "h1")), "没有带得进来的一片");
+    });
+
+    it("大文件分片去重：同一行区间重复读取只带一次；无起止行的结果（命令里的唯一文件）照常按最近优先参与", () => {
+        const dup: any[][] = [
+            ...unit("h1", "read_file", { path: "docs/big.md", start_line: 1, end_line: 900 }, PLAN_CITED_KEEP_PER_RESULT_CHARS + 10),
+            ...unit("h2", "read_file", { path: "docs/big.md", start_line: 120, end_line: 280 }, 4500),   // 较早的小区间
+            ...unit("h3", "run_command", { command: "grep -n title docs/big.md" }, 2000),
+            ...unit("h4", "read_file", { path: "docs/big.md", start_line: 100, end_line: 300 }, 5000),   // 较近、完整覆盖 h2 的区间
+        ];
+        const out = decayOldToolResults(withTail(dup), { citedPaths: ["docs/big.md"] });
+        assert.equal(toolOf(out, "h4").content, "x".repeat(5000), "较近的大区间照带");
+        assert.equal(toolOf(out, "h3").content, "x".repeat(2000), "命令结果没有行区间，不参与去重");
+        assert.ok(isFolded(toolOf(out, "h2")), "被已选分片完整覆盖的重复读取不重复带");
+        assert.ok(isFolded(toolOf(out, "h1")));
+    });
+
+    it("大文件分片计入总量帽：占帽后放不下的后续点名文件不留（按首次出现顺序）", () => {
+        const tot = PLAN_CITED_KEEP_TOTAL_CHARS;
+        const slices = 11000 + 4000;                 // 大文件带得下的两片
+        const size = PLAN_CITED_KEEP_PER_RESULT_CHARS - 100;
+        const n = Math.floor((tot - slices) / size) + 1;  // 不算大文件分片时全放得下、算了就多一个
+        assert.ok(n * size <= tot, "夹具前提：没有大文件分片时这些文件全放得下");
+        assert.ok((n - 1) * size + slices <= tot, "夹具前提：算了大文件分片仍放得下 n-1 份");
+        const msgs: any[][] = [
+            ...unit("h1", "read_file", { path: "docs/big.md", start_line: 1, end_line: 900 }, PLAN_CITED_KEEP_PER_RESULT_CHARS + 10),
+            ...unit("h2", "read_file", { path: "docs/big.md", start_line: 985, end_line: 1168 }, 11000),
+            ...unit("h3", "read_file", { path: "docs/big.md", start_line: 400, end_line: 470 }, 4000),
+        ];
+        const cited = ["docs/big.md"];
+        for (let i = 1; i <= n; i++) { msgs.push(...unit(`f${i}`, "read_file", { path: `docs/f${i}.md` }, size)); cited.push(`docs/f${i}.md`); }
+        const out = decayOldToolResults(withTail(msgs), { citedPaths: cited });
+        assert.equal(toolOf(out, "h2").content.length, 11000, "大文件分片照带");
+        assert.equal(toolOf(out, "h3").content.length, 4000);
+        for (let i = 1; i < n; i++) assert.equal(toolOf(out, `f${i}`).content.length, size, `第 ${i} 份占帽`);
+        assert.ok(isFolded(toolOf(out, `f${n}`)), "大文件分片占去的额度不重复发放：最后一份放不下");
+    });
+
+    it("最长一片在单份帽内的文件不因大文件规则多带：仍只留最长的一份", () => {
+        const out = decayOldToolResults(withTail([
+            ...unit("k1", "read_file", { path: "docs/mid.md", start_line: 1, end_line: 300 }, 9000),
+            ...unit("k2", "read_file", { path: "docs/mid.md", start_line: 120, end_line: 280 }, 5000),
+            ...unit("k3", "read_file", { path: "docs/mid.md", start_line: 400, end_line: 520 }, 6000),
+        ]), { citedPaths: ["docs/mid.md"] });
+        assert.equal(toolOf(out, "k1").content, "x".repeat(9000), "最长的一份原样保留");
+        assert.ok(isFolded(toolOf(out, "k2")) && isFolded(toolOf(out, "k3")), "其余分片不因大文件规则多带");
     });
 });
 
