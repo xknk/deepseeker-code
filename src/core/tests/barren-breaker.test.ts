@@ -144,10 +144,13 @@ const readRepo = (rel: string): string => fs.readFileSync(path.join(CORE_ROOT, r
 describe("BARREN 结构扫描（照 kernel-audit P1-7 写法）", () => {
     it("runAgent.ts：compact.done 分支调用 noteCompaction；轮边界 barrenForceDue → stopReason=limit + barrenForceFinal", () => {
         const ra = readRepo("src/agent/runAgent.ts");
-        // 卡 B（2026-12-22）：noteCompaction 带轮号（post-compact「恰好下一轮消费」计时）+ 同回调异步预取清单快照
+        // 卡 B（2026-12-22）：noteCompaction 带轮号（post-compact「恰好下一轮消费」计时）。
+        //   ★ 2026-12-29 撤清单快照：todo 预取闭包已删（影子期快照陈旧 2/4、清单跟进 0/4），
+        //     反向断言预取不再回归；POSTCOMPACT 通用句注入经 postCompactArmed 武装。
         assert.match(ra, /runCompactCount\+\+; nudges\.noteCompaction\(round\)/,
             "compact.done 分支须同步回报调度器（零进展压缩计数，卡 B 起带轮号）");
-        assert.match(ra, /void prefetchPostCompactTodos\(\)/, "compact.done 须异步预取卡 B 清单快照");
+        assert.doesNotMatch(ra, /prefetchPostCompactTodos/, "卡 B 清单快照预取必须已撤（2026-12-29）");
+        assert.match(ra, /postCompactArmed: true/, "POSTCOMPACT 通用句注入须显式武装");
         assert.match(ra, /nudges\.barrenForceDue\(round\)/, "轮边界须有强制交还判定");
         assert.match(ra, /barrenForceDue\(round\)\) \{[\s\S]{0,200}stopReason = 'limit';[\s\S]{0,200}barrenForceFinal/,
             "强制交还走 stopReason='limit' 且文案带任务锚");

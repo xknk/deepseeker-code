@@ -467,67 +467,29 @@ describe("卡 C REVIEW_LEAD（复核任务首轮引导，B+ 终版措辞 §四�
     });
 });
 
-describe("卡 B POSTCOMPACT_TODO（压缩后清单快照，§三）", () => {
-    const todos = [{ content: "核对审批链", status: "completed" }, { content: "补鉴权测试", status: "in_progress" }];
+describe("卡 B POSTCOMPACT_TODO（压缩后注入；2026-12-29 撤清单快照、保留通用句）", () => {
+    // ★ 撤快照（影子期裁决，复核空转治理 §十五）：POSTCOMPACT_TODO 注入 4 次、快照非空 2/4 且都是陈旧
+    //   清单、压缩后 5 轮内清单跟进 0/4 → 清单快照已撤，恒通用句。注入时机/多次注入/BARREN 顺延语义不变。
 
-    it("noteCompaction(3) 后第 3 轮不消费、第 4 轮消费（恰好下一轮），快照带 ✅/🔄/⏳ 与 recall 指引", () => {
-        const s = createNudgeScheduler({ getTodos: () => todos });
+    it("noteCompaction(3) 后第 3 轮不消费、第 4 轮消费（恰好下一轮），内容恒为通用句", () => {
+        const s = createNudgeScheduler({ postCompactArmed: true });
         s.noteCompaction(3);
-        assert.equal(s.pickNudge(3), null, "压缩当轮不消费（给异步预取留时间）");
+        assert.equal(s.pickNudge(3), null, "压缩当轮不消费");
         const m = s.pickNudge(4)!;
         assert.ok(m.content.startsWith(FENCE.POSTCOMPACT_TODO));
-        assert.ok(m.content.includes("✅核对审批链") && m.content.includes("🔄补鉴权测试"), "清单快照按状态标注（in_progress=🔄，对齐 todo.ts 回执惯例）");
-        assert.ok(m.content.indexOf("🔄补鉴权测试") < m.content.indexOf("✅核对审批链"), "未完成项前置（12-23 修正）");
-        assert.ok(m.content.includes("recall"));
+        assert.ok(m.content.includes("勿重跑相同检索") && m.content.includes("recall"), "通用句语义");
+        assert.ok(!m.content.includes("✅") && !m.content.includes("🔄") && !m.content.includes("⏳"), "不得再带清单快照（快照已撤）");
         assert.equal(s.pickNudge(5), null, "一次性消费");
     });
 
-    it("快照未完成项前置——前 8 条全 ✅ 时不藏待办（12-23 复核修正的核心场景：裸 slice(0,8) 会把待办恰好截掉）", () => {
-        const mixed = [
-            ...Array.from({ length: 8 }, (_, i) => ({ content: `已完成项${i + 1}`, status: "completed" })),
-            { content: "进行中项", status: "in_progress" },
-            ...Array.from({ length: 3 }, (_, i) => ({ content: `待办项${i + 1}`, status: "pending" })),
-        ];
-        const s = createNudgeScheduler({ getTodos: () => mixed });
-        s.noteCompaction(1);
-        const m = s.pickNudge(2)!;
-        assert.ok(m.content.includes("🔄进行中项") && m.content.includes("⏳待办项1"), "未完成项必须出现在快照里");
-        assert.ok(m.content.indexOf("⏳待办项1") < m.content.indexOf("✅已完成项1"), "pending 前置于 completed");
-        assert.ok(!m.content.includes("见清单"), "无 todo_read 工具，不留无处可查的指引");
-    });
-
-    it("截断尾巴只数未完成——>8 条未完成补「另有 N 项」；截掉的全是 ✅ 时不加尾巴", () => {
-        const manyPending = Array.from({ length: 12 }, (_, i) => ({ content: `待办${i + 1}`, status: "pending" }));
-        const s1 = createNudgeScheduler({ getTodos: () => manyPending });
-        s1.noteCompaction(1);
-        const m1 = s1.pickNudge(2)!;
-        assert.ok(m1.content.includes("⏳待办8") && !m1.content.includes("⏳待办9"), "8 条帽");
-        assert.ok(m1.content.includes("另有 4 项未完成"), "截断计数只数未完成");
-
-        const tailAllDone = Array.from({ length: 12 }, (_, i) => ({ content: `任务${i + 1}`, status: i < 4 ? "pending" : "completed" }));
-        const s2 = createNudgeScheduler({ getTodos: () => tailAllDone });
-        s2.noteCompaction(1);
-        const m2 = s2.pickNudge(2)!;
-        assert.ok(m2.content.includes("⏳任务1") && m2.content.includes("✅任务5"), "4 未完成前置 + completed 垫后");
-        assert.ok(!m2.content.includes("另有"), "截掉的 8 条全为 ✅ → 不加未完成尾巴");
-    });
-
-    it("无清单退化分支（getTodos 返回 null → 通用提醒；§九-3：压缩时刻唯一对症信号，非死代码）", () => {
-        const s = createNudgeScheduler({ getTodos: () => null });
-        s.noteCompaction(1);
-        const m = s.pickNudge(2)!;
-        assert.ok(m.content.startsWith(FENCE.POSTCOMPACT_TODO));
-        assert.ok(m.content.includes("勿重跑相同检索") && m.content.includes("recall"));
-    });
-
-    it("未注入 getTodos 闭包 → 卡 B 不武装（调度器独立用法零改动）", () => {
+    it("缺省（未传 postCompactArmed）不武装——调度器独立用法零改动", () => {
         const s = createNudgeScheduler({});
         s.noteCompaction();
         assert.equal(s.pickNudge(2), null);
     });
 
     it("优先级插在 REPEAT pending 之前（压缩刚发生时的定向提醒优先于通用重复提醒，§三）", () => {
-        const s = createNudgeScheduler({ getTodos: () => todos });
+        const s = createNudgeScheduler({ postCompactArmed: true });
         s.noteToolCall(1, [readCall("a.ts"), readCall("a.ts"), readCall("a.ts")]);
         s.noteCompaction(1);
         assert.ok(s.pickNudge(2)!.content.startsWith(FENCE.POSTCOMPACT_TODO), "POSTCOMPACT 先消费");
@@ -535,7 +497,7 @@ describe("卡 B POSTCOMPACT_TODO（压缩后清单快照，§三）", () => {
     });
 
     it("多次压缩可多次注入（每 run 跟随压缩事件；第 2 次压缩同时达 BARREN 阈值 → 强提醒先出、POSTCOMPACT 顺延）", () => {
-        const s = createNudgeScheduler({ getTodos: () => null });
+        const s = createNudgeScheduler({ postCompactArmed: true });
         s.noteCompaction(1);
         assert.ok(s.pickNudge(2)!.content.startsWith(FENCE.POSTCOMPACT_TODO));
         s.noteCompaction(5);

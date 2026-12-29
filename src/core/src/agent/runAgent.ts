@@ -20,7 +20,7 @@ import { clearQueuedWake } from "./agentWake.ts";
 import { createUUID } from "@/common/index.ts";
 import { estimateTokens } from "@/session/contextCore.ts";
 import { msgText } from "@/session/contentParts.ts";
-import { getCalibration, updateCalibration, getTodos } from "@/session/store.ts";
+import { getCalibration, updateCalibration } from "@/session/store.ts";
 import { ensureFitsWindow, latestTaskAnchor } from "./truncate.ts";
 import { WRITE_LEDGER_TOOLS, appendWriteLedger } from "@/session/writeLedger.ts";
 import { AgentEvent, RunAgentEvents, RunAgentOptions, WindowCheckInfo } from "./type.ts";
@@ -204,15 +204,9 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
     //   同公式（estimateTokens × calibRatio + toolsTokens），nudge 文案里标「估算」；calibRatio 是跨轮 EMA，
     //   闭包捕获绑定、首次调用在主循环内（晚于下方声明），无 TDZ 问题。
     // ★ 预算状态闭包（E2）：仅主 run 且已设预算时武装；spent 为 O(1) 读数。soft 文案投递见 agentNudges。
-    // ★ 卡 B（post-compact 清单快照，复核空转治理 §三）：compact.done 回调里异步预取 todo 快照存局部变量；
-    //   调度器经 getTodos 闭包同步读快照（不把 async 引入 pickNudge）。预取失败/无清单 → null → 退化分支。
-    let postCompactTodos: Array<{ content: string; status: string }> | null = null;
-    const prefetchPostCompactTodos = async (): Promise<void> => {
-        try {
-            const t = await getTodos(sessionId);
-            postCompactTodos = Array.isArray(t) ? t : null;
-        } catch { postCompactTodos = null; }   // 旁路预取不拖垮压缩链路
-    };
+    //   ★ 卡 B（2026-12-29 撤清单快照）：todo 预取闭包已删（影子期快照非空 2/4 且都是陈旧清单、5 轮内
+    //   清单跟进 0/4），POSTCOMPACT_TODO 保留通用句注入——武装换显式开关 postCompactArmed，注入时机
+    //   语义（noteCompaction 置位后下一轮消费）不变。
     const nudges = createNudgeScheduler({
         firstPrompt,
         planMode: !!options.planMode,
@@ -221,7 +215,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
         cwd, // ★ §12 共享 helper：相对路径归一进已见集合的基准（与 toolCtx.cwd 同源）
         getContextUsage: () => ({ usedTokens: Math.round(estimateTokens(message) * calibRatio + toolsTokens), windowTokens: modelWindow }),
         getBudgetStatus: ledger.getBudgetStatus, // ★ E2 预算 soft 读数（闭包在账本内 O(1) 读数；未武装返回 null，管线自判）
-        getTodos: () => postCompactTodos, // ★ 卡 B：同步读压缩时刻预取的清单快照（异步预取落此局部变量，无 async 入 pickNudge）
+        postCompactArmed: true, // ★ 卡 B：post-compact 通用句注入武装（runAgent 创建的调度器恒武装，与撤快照前同口径）
     });
     // ★ P3-8 run 级 read_file 读取追踪（path → mtime + 次数）：本 run 内重复读同一文件时结果头标
     //   「第 N 次读取 · 内容未变更/已变更」，让模型自决是否还需重读。每 run 一个 Map、逐轮传同一引用；
@@ -375,10 +369,9 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                         onAuxUsage: reportAuxUsage,
                         // ★ H1：旁路数 compact.done 供 context.usage.compactCount（透传不拦截）
                         // ★ 卡 C：压缩成功同步回报调度器——零进展区间内压缩计数 +1（只读空转熔断判据）。
-                        // ★ 卡 B：同回调异步预取 todo 清单快照（下一轮 pickNudge 经闭包同步读；置位轮号供
-                        //   「恰好下一轮消费」计时），void 不 await——旁路预取不拖压缩链路。
+                        // ★ 卡 B：同回调置位（noteCompaction；下一轮消费 POSTCOMPACT 通用句）。
                         onUIEvent: (evt) => {
-                            if (evt.type === 'compact.done') { runCompactCount++; nudges.noteCompaction(round); void prefetchPostCompactTodos(); }
+                            if (evt.type === 'compact.done') { runCompactCount++; nudges.noteCompaction(round); }
                             options.onUIEvent?.(evt);
                         },
                         // ★ M1：判定快照出口（含 noop；抛异常路径不回调——那轮推理本就不发生）

@@ -161,24 +161,12 @@ const REVIEW_FENCE = "⟦DSC:REVIEW_CHECKLIST⟧";
 const REVIEW_LEAD_RE = /(评估|验收|复核|复查|检查|看看|看下|验证|审阅|review)/i;
 const REVIEW_CHECKLIST_TEXT = `本次任务像是复核/验收类工作。开始核查前：①先调 todo_write 把要核的点写成清单（从规格锚点/用户指定范围提取）；②默认先核本次改动的 diff 涉及点——这是优先级引导不是硬边界，确需广搜（如跟随数据流找接线点）仍可做，但先列清单再动；③超出 diff 的核查列入清单并注明理由，核心项完成后若要继续超范围部分，先问用户要不要继续；④逐项核完即收尾，已核项不重查。`;
 
-// —— 卡 B：post-compact 清单快照注入（POSTCOMPACT_TODO，§三）——
-//   noteCompaction 置位后下一轮消费；清单快照经 opts.getTodos 闭包同步读 runAgent 局部变量（异步预取，
-//   不把 async 引入 pickNudge）。无清单退化分支在压缩时刻触发（07:28:42 重搜实证的最高危时刻），非死代码。
-//   优先级插在 REPEAT pending 之前（压缩刚发生时的定向提醒优先于通用重复提醒）；与卡 C 同批全量启用。
+// —— 卡 B：post-compact 注入（POSTCOMPACT_TODO，§三）——
+//   ★ 2026-12-29 撤清单快照（影子期裁决，复核空转治理 §十五）：POSTCOMPACT_TODO 注入 4 次、快照非空
+//   2/4 且都是陈旧清单、压缩后 5 轮内清单跟进 0/4——快照注入已撤，保留通用句（fence 名不改，trace 统计
+//   连续）。注入时机语义原样：noteCompaction 置位后下一轮消费；runAgent 创建的调度器经 opts.postCompactArmed
+//   武装，调度器独立单测缺省不武装。优先级插在 REPEAT pending 之前（§三）。
 const POSTCOMPACT_FENCE = "⟦DSC:POSTCOMPACT_TODO⟧";
-const POSTCOMPACT_TODOS_TEXT = (todos: Array<{ content: string; status: string }>): string => {
-    // ★ 未完成项前置（12-23 影子期前复核修正）：清单自上而下勾选时前 8 条常是 ✅，裸 slice(0,8) 会把
-    //   「接下来要干的」恰好截掉——快照的存在意义反转。排序 in_progress → pending → completed 后取 8 条；
-    //   截断尾巴只数未完成（另有 N 项），不写「见清单」——无 todo_read 工具，无处可查。
-    //   状态符 ✅/🔄/⏳ 对齐 todo.ts 回执惯例（🔄=in_progress，模型能看出哪项正在干）。
-    const rank = (s: string) => (s === "in_progress" ? 0 : s === "pending" ? 1 : 2);
-    const sorted = [...todos].sort((a, b) => rank(a.status) - rank(b.status));
-    const shown = sorted.slice(0, 8);
-    const openRest = sorted.slice(8).filter((t) => t.status !== "completed").length;
-    const mark = (t: { status: string }) => (t.status === "completed" ? "✅" : t.status === "in_progress" ? "🔄" : "⏳");
-    const lines = shown.map((t) => `${mark(t)}${t.content}`).join("；");
-    return `压缩刚发生。当前任务清单：${lines}${openRest > 0 ? `；另有 ${openRest} 项未完成` : ""}。已核项不要重查，需要原文用 recall 取回；继续未完成项。`;
-};
 const POSTCOMPACT_FALLBACK_TEXT = "压缩刚发生：已完成的检索结论保留在摘要里，勿重跑相同检索；需要原文用 recall。";
 
 // —— 卡 E：裸 cd 计数（NOOP_CD，§五½）——
@@ -411,9 +399,9 @@ export const createNudgeScheduler = (opts: {
     repeatBreaker?: 'off' | 'dry' | 'strong' | 'on';
     /** §12 共享 helper 工作目录基准（相对路径归一为绝对进已见集合）：runAgent 传 toolCtx.cwd 同源。缺省不解析。 */
     cwd?: string;
-    /** ★ 卡 B post-compact 清单快照闭包（同步读 runAgent 局部快照变量，runAgent 在 compact.done 回调异步预取）。
-     *  未注入 = 卡 B 不武装（调度器独立单测零改动）；注入后即使返回 null 也走退化分支（§九-3：退化分支非死代码）。 */
-    getTodos?: () => Array<{ content: string; status: string }> | null;
+    /** ★ 卡 B post-compact 注入的显式武装开关（2026-12-29 撤清单快照后换制）：runAgent 创建的调度器传
+     *  true 武装；缺省 false = 调度器独立用法（单测）不武装。 */
+    postCompactArmed?: boolean;
 } = {}): {
     pickNudge: (round: number) => NudgeMsg | null;
     interceptFinal: (finalText: string, round: number) => NudgeFinalHit | null;
@@ -522,8 +510,8 @@ export const createNudgeScheduler = (opts: {
     let noopCdPending: NudgeMsg | null = null;
     // 卡 C REVIEW_LEAD（首轮一次；PLAN_FIRST 撞车让位不再补）
     let reviewLeadSent = false;
-    // 卡 B post-compact（未注入 getTodos 闭包 = 不武装；调度器独立单测零改动）
-    const postCompactArmed = typeof opts.getTodos === "function";
+    // 卡 B post-compact（显式开关武装：runAgent 创建传 true；调度器独立单测缺省 false 不武装）
+    const postCompactArmed = !!opts.postCompactArmed;
     let postCompactAtRound: number | null = null;    // 压缩发生轮号；pickNudge 在 round > 该值时消费
     // §12.2 守卫口径：EVIDENCE_SCOPE / NOOP_CD 仅主循环、非计划模式触发（planMode / depth>0 不武装）
     const nudgeArmed = !planMode && verifyDepth === 0;
@@ -602,15 +590,12 @@ export const createNudgeScheduler = (opts: {
                     return { role: 'system', content: `${BUDGET_FENCE}\n${BUDGET_SOFT_TEXT(st.spent, st.budget)}` };
                 }
             }
-            // ★ 卡 B（post-compact 清单快照，§三）：noteCompaction 置位后下一轮消费（round > 捕获轮号——
-            //   给 runAgent 的异步预取留一整轮推理的完成时间）。快照经 opts.getTodos 同步读，无 async 入本函数；
-            //   无清单走退化分支（压缩时刻唯一对症信号，§九-3）。优先级插在 REPEAT pending 之前（§三），
-            //   低于全部正确性兜底（空回复/早收尾/工具消化/清单核对/预算）。
+            // ★ 卡 B（post-compact 注入，§三）：noteCompaction 置位后下一轮消费（round > 捕获轮号）。
+            //   ★ 2026-12-29 撤清单快照（影子期数据：快照非空 2/4 且都是陈旧清单、5 轮内清单跟进 0/4）——
+            //   恒返回通用句；优先级插在 REPEAT pending 之前（§三），低于全部正确性兜底。
             if (postCompactArmed && postCompactAtRound !== null && round > postCompactAtRound) {
                 postCompactAtRound = null;
-                const todos = opts.getTodos?.() ?? null;
-                const valid = Array.isArray(todos) ? todos.filter((t) => t && t.content) : [];
-                return { role: 'system', content: `${POSTCOMPACT_FENCE}\n${valid.length > 0 ? POSTCOMPACT_TODOS_TEXT(valid) : POSTCOMPACT_FALLBACK_TEXT}` };
+                return { role: 'system', content: `${POSTCOMPACT_FENCE}\n${POSTCOMPACT_FALLBACK_TEXT}` };
             }
             // ★ §十二 EVIDENCE_SCOPE / 卡 E NOOP_CD pending（软取证范围提醒，预算见常量区；排位在效率类
             //   REPEAT 之前、正确性兜底之后）：档案面首提/强化 → 碎步 → 裸 cd → REPEAT_STRONG → REPEAT。
