@@ -140,6 +140,16 @@ export const appConfig = {
     repeatBreaker: (process.env.DEEP_SEEK_REPEAT_BREAKER === 'off' ? 'off'
         : process.env.DEEP_SEEK_REPEAT_BREAKER === 'strong' ? 'strong'
         : process.env.DEEP_SEEK_REPEAT_BREAKER === 'on' ? 'on' : 'dry') as 'off' | 'dry' | 'strong' | 'on',
+    /** ★ 卡 4 长思考×只读 dry 记录器（2026-12-29 蚂蚁 DS 漂移治理，后续路线 #23）：单轮 completion_tokens
+     *  ≥ thinkSpinRoundTokens 且本轮无写工具成功回执 = 一个「长思考只读轮」；run 内累计 ≥ thinkSpinAt →
+     *  would_fire 事件（每 run 一次，只记账不动作）。off=不判定 / dry=只记；**不实现 strong/on、不注入提示**。
+     *  仅主循环（depth=0）、非计划模式（照 EVIDENCE_SCOPE 的 nudgeArmed 口径）。信号刻意与工具面无关
+     *  （卡 A 教训：只认读文件/搜索类目标会把 MCP/git/测试/子代理等待全算成零新信息——影子期健康 run
+     *  误报 13 个），只看输出 token 数与写工具成功两样。12-28 同形态 4 个漂移 run 有 9-17 个长思考只读轮，
+     *  健康 run 最多 5 个——探针值 5000/7 按此分界预注册。 */
+    thinkSpin: (process.env.DEEP_SEEK_THINK_SPIN === 'off' ? 'off' : 'dry') as 'off' | 'dry',
+    thinkSpinAt: (() => { const n = Number(process.env.DEEP_SEEK_THINK_SPIN_AT); return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 7; })(),
+    thinkSpinRoundTokens: (() => { const n = Number(process.env.DEEP_SEEK_THINK_SPIN_ROUND_TOKENS); return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 5000; })(),
 };
 
 // —— P1-4 按模型的上下文窗口（内核审查报告第二批） ——
@@ -195,6 +205,9 @@ export const ENV_SOURCES: Record<string, string> = {
     verifyFenceMode: "DEEP_SEEK_VERIFY_FENCE",
     barrenBreaker: "DEEP_SEEK_BARREN_BREAKER",
     repeatBreaker: "DEEP_SEEK_REPEAT_BREAKER",
+    thinkSpin: "DEEP_SEEK_THINK_SPIN",
+    thinkSpinAt: "DEEP_SEEK_THINK_SPIN_AT",
+    thinkSpinRoundTokens: "DEEP_SEEK_THINK_SPIN_ROUND_TOKENS",
 };
 
 /** 配置值来源标签：内置默认 / 环境变量 / 全局 settings.json / 项目 settings.json（后者覆盖前者）。 */

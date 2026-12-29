@@ -42,6 +42,7 @@ export type UsageRunRecord = {
     costYuan?: number;             // 本 run 折算成本（元，按 run 当时单价；无价模型缺省 undefined——加字段不 bump v，读侧缺省容错）
     toolCostYuan?: number;         // 按次计费工具花费（元，DeepSeek Search/Fetch ¥0.005/次；缺省 undefined=本 run 无按次调用）
     auxCostYuan?: number;          // 辅助模型花费（元，压缩摘要+风险分类器，按 AUX_MODEL_NAME 计价；缺省 undefined=本 run 无 aux 调用）
+    longReadOnlyRounds?: number;   // 卡 4（2026-12-29）：本 run 长思考只读轮累计（completion_tokens≥5000 且无写工具成功；0 省略不落字段）
     workspace: string;             // 项目键（appConfig.userWorkspaceDir，由本模块统一盖章，调用方不传）
 };
 

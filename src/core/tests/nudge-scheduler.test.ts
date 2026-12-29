@@ -506,6 +506,78 @@ describe("卡 B POSTCOMPACT_TODO（压缩后注入；2026-12-29 撤清单快照�
     });
 });
 
+describe("卡 4 THINK_SPIN（长思考×只读 dry 记录器，2026-12-29）", () => {
+    /** 一轮「长思考只读」标准驱动：noteRoundOutput(≥5000) → 轮边界结算。 */
+    const spinRound = (s: ReturnType<typeof createNudgeScheduler>, round: number, tokens = 6000) => {
+        s.noteRoundOutput(round, tokens);
+        return s.thinkSpinDue(round);
+    };
+
+    it("计数规则：长思考只读轮累计；写工具成功当轮不计；无 usage 轮不计", () => {
+        const s = createNudgeScheduler({ thinkSpinAt: 99, thinkSpin: "dry" });
+        for (let r = 1; r <= 3; r++) spinRound(s, r);
+        // 第 4 轮：≥5000 token 但写工具成功 → 不计长思考只读
+        s.noteRoundOutput(4, 6000);
+        s.noteToolOutcome("edit_file", { path: "src/a.ts" }, true);
+        assert.equal(s.thinkSpinDue(4), false);
+        // 第 5 轮：无 usage（undefined）→ 保守不计
+        s.noteRoundOutput(5, undefined);
+        assert.equal(s.thinkSpinDue(5), false);
+        // 累计读数 = 3（第 4/5 轮都不进）
+        assert.equal(s.thinkSpinRounds(), 3);
+    });
+
+    it("阈值：默认 7 达标触发；6 轮不触发；普通 token（<5000）轮不计", () => {
+        const s = createNudgeScheduler({});   // 默认 dry + 探针阈值 7
+        for (let r = 1; r <= 4; r++) spinRound(s, r);
+        s.noteRoundOutput(5, 4000); assert.equal(s.thinkSpinDue(5), false, "低于 5000 不计");
+        spinRound(s, 6);
+        assert.equal(s.thinkSpinRounds(), 5);
+        spinRound(s, 7);
+        assert.equal(s.thinkSpinRounds(), 6);
+        assert.ok(spinRound(s, 8), "第 8 个 spin 轮结算后累计 7 → 触发（轮 5 因 token 低于门槛不计）");
+        assert.equal(s.thinkSpinRounds(), 7);
+    });
+
+    it("每 run 至多一次；metadata 带 round 外的全量口径（longReadOnlyRounds/firstWriteRound/preWriteSpinRounds/roundTokensAtFire）", () => {
+        const s = createNudgeScheduler({ thinkSpinAt: 2 });
+        spinRound(s, 1, 7000);
+        s.noteRoundOutput(2, 9000);
+        assert.ok(s.thinkSpinDue(2), "累计 2 达阈值 → true");
+        const meta = s.thinkSpinMeta();
+        assert.equal(meta.longReadOnlyRounds, 2);
+        assert.equal(meta.firstWriteRound, 0, "未首写");
+        assert.equal(meta.preWriteSpinRounds, 2, "未首写：首写前 = 全部累计");
+        assert.equal(meta.roundTokensAtFire, 9000, "触发轮输出 token");
+        assert.equal(s.thinkSpinDue(3), false, "每 run 至多一次");
+        spinRound(s, 4);
+        assert.equal(s.thinkSpinDue(4), false, "触发后再达阈值不再发");
+    });
+
+    it("首写轮记录：首写前的长思考只读轮数定格，不随后续累计增长", () => {
+        const s = createNudgeScheduler({ thinkSpinAt: 99 });
+        spinRound(s, 1); spinRound(s, 2);          // 首写前 2 个长思考只读轮
+        // 真实时序：noteRoundOutput（推理后）→ 工具执行 noteToolOutcome（第 3 轮内写工具成功）→ 轮边界结算
+        s.noteRoundOutput(3, 6000);
+        s.noteToolOutcome("edit_file", { path: "src/a.ts" }, true);
+        s.thinkSpinDue(3);
+        spinRound(s, 4);                            // 首写后的长思考只读轮
+        const meta = s.thinkSpinMeta();
+        assert.equal(meta.firstWriteRound, 3, "首写轮 = 写工具成功所在轮");
+        assert.equal(meta.preWriteSpinRounds, 2, "首写前定格 2（不随后续累计增长）");
+        assert.equal(meta.longReadOnlyRounds, 3, "run 内累计继续（首写轮本身不算，第 4 轮算）");
+    });
+
+    it("off 档恒不触发；planMode 与 depth>0 不武装", () => {
+        const off = createNudgeScheduler({ thinkSpin: "off", thinkSpinAt: 1 });
+        assert.equal(spinRound(off, 1), false);
+        const plan = createNudgeScheduler({ thinkSpinAt: 1, planMode: true });
+        assert.equal(spinRound(plan, 1), false);
+        const sub = createNudgeScheduler({ thinkSpinAt: 1, depth: 1 });
+        assert.equal(spinRound(sub, 1), false);
+    });
+});
+
 describe("卡 E NOOP_CD（裸 cd 计数，§五½）", () => {
     it("裸 cd 累计 ≥3 → 一次性注入；复合命令不计（无 &&/;/| 后续动作才算裸）", () => {
         const s = createNudgeScheduler();

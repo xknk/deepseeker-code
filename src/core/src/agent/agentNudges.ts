@@ -178,6 +178,18 @@ const NOOP_CD_FENCE = "⟦DSC:NOOP_CD⟧";
 export const NOOP_CD_AT = 3;
 const NOOP_CD_TEXT = `cwd 在命令间不持久：run_command 每次都在新 shell 里执行，单独 cd 不会影响后续命令。请改用复合命令（cd 目标目录 && 实际命令）或直接用绝对路径，不要再发裸 cd。`;
 
+// —— 卡 4：长思考×只读 dry 记录器（THINK_SPIN，2026-12-29 蚂蚁 DS 漂移治理，后续路线 #23）——
+//   一个「长思考只读轮」= 本轮 completion_tokens ≥ THINK_SPIN_ROUND_TOKENS（探针 5000）且本轮没有任何
+//   写工具成功回执（写工具白名单同卡 2 账本）。只统计发了工具调用的轮（noteToolCall/noteRoundOutput
+//   仅在推理产出 tool_calls 的轮被调，纯文本收尾轮天然不计）。run 内累计 ≥ thinkSpinAt（探针 7，
+//   env DEEP_SEEK_THINK_SPIN_AT 覆盖）→ would_fire 事件一次（每 run 一次）。**只记账不动作**：
+//   不实现 strong/on、不注入任何提示——影子期先看信号质量（12-28 同形态 4 个漂移 run 9-17 个、
+//   健康 run 最多 5 个）。信号刻意与工具面无关（卡 A 教训：目标型判据把 MCP/git/测试/子代理等待
+//   全算成零新信息，健康 run 误报 13 个）——只看输出 token 数与写工具成功两样。
+const THINK_SPIN_FENCE = 'THINK_SPIN';
+/** 长思考只读轮的单轮输出 token 门槛（探针值；env DEEP_SEEK_THINK_SPIN_ROUND_TOKENS 可覆盖，默认见 config）。 */
+const THINK_SPIN_WRITE_TOOLS = new Set(["edit_file", "write_file", "create_file", "notebook_edit"]);
+
 // —— §十二：越界取证提醒（EVIDENCE_SCOPE，信号触发不按任务预设、不按 provider 分叉）——
 //   信号 1 档案面访问 / 信号 2 碎步只读解析命令，两形态文案独立、预算各 2（首提 + 一次强化后静默，§12.5-④）。
 //   排除项按修订语义（§12.5-④/§12.6）：点名到具体对象仅豁免该对象（裸类名仍触发）；写文件=复位连续计数、
@@ -397,6 +409,10 @@ export const createNudgeScheduler = (opts: {
     barrenBreaker?: boolean;
     /** ★ 卡 A v2 REPEAT 升级梯四态覆盖（单测用）；缺省读 appConfig.repeatBreaker（env DEEP_SEEK_REPEAT_BREAKER）。 */
     repeatBreaker?: 'off' | 'dry' | 'strong' | 'on';
+    /** ★ 卡 4 THINK_SPIN 档位覆盖（单测用）；缺省读 appConfig.thinkSpin（env DEEP_SEEK_THINK_SPIN）。 */
+    thinkSpin?: 'off' | 'dry';
+    /** ★ 卡 4 触发阈值覆盖（单测用）；缺省读 appConfig.thinkSpinAt（env DEEP_SEEK_THINK_SPIN_AT，探针 7）。 */
+    thinkSpinAt?: number;
     /** §12 共享 helper 工作目录基准（相对路径归一为绝对进已见集合）：runAgent 传 toolCtx.cwd 同源。缺省不解析。 */
     cwd?: string;
     /** ★ 卡 B post-compact 注入的显式武装开关（2026-12-29 撤清单快照后换制）：runAgent 创建的调度器传
@@ -433,6 +449,17 @@ export const createNudgeScheduler = (opts: {
     repeatZeroInfoStreak: () => number;
     /** ★ 卡 A v2 对照指标：v1 字面撞键累计（仅记录不触发，would_fire 事件随附供影子期回测）。 */
     repeatV1Collisions: () => number;
+    /** ★ 卡 4 THINK_SPIN：记本轮推理输出 token（runAgent 在 noteToolCall 同处调用；仅 completed 轮有值，
+     *  缺省/undefined 不计——该轮不进长思考判定）。 */
+    noteRoundOutput: (round: number, completionTokens?: number) => void;
+    /** ★ 卡 4 THINK_SPIN：轮边界结算本轮（长思考只读判定 + 累计），累计达阈值时返回 true（每 run 一次）。
+     *  runAgent 据返回值发 would_fire 事件（off 档恒 false；dry 是唯一生效档——不实现 strong/on）。 */
+    thinkSpinDue: (round: number) => boolean;
+    /** ★ 卡 4 THINK_SPIN：would_fire metadata（longReadOnlyRounds / firstWriteRound / 首写前长思考只读轮数 /
+     *  触发轮输出 token）。runAgent 在 thinkSpinDue 命中后取。 */
+    thinkSpinMeta: () => Record<string, number>;
+    /** ★ 卡 4 THINK_SPIN：本 run 长思考只读轮累计（usageLog 收尾记账用）。 */
+    thinkSpinRounds: () => number;
 } => {
     const firstPrompt = opts.firstPrompt ?? "";
     const planMode = !!opts.planMode;
@@ -497,6 +524,17 @@ export const createNudgeScheduler = (opts: {
     let strongPending: NudgeMsg | null = null;       // strong/on 档 STRONG 真注入 pending（dry 档不设）
     const repeatMode = opts.repeatBreaker ?? appConfig.repeatBreaker;
     const repeatActive = repeatMode !== 'off' && !planMode && verifyDepth === 0;  // 仅主循环、非计划模式（与 BARREN 一致）
+    // —— 卡 4 THINK_SPIN 状态（per-run）——
+    const thinkSpinMode = opts.thinkSpin ?? appConfig.thinkSpin;
+    const thinkSpinAt = opts.thinkSpinAt ?? appConfig.thinkSpinAt;
+    const thinkSpinActive = thinkSpinMode !== 'off' && !planMode && verifyDepth === 0;  // 照 EVIDENCE_SCOPE 的 nudgeArmed 口径
+    let longReadOnlyRounds = 0;                      // run 内长思考只读轮累计
+    let firstWriteRound = 0;                         // 本 run 首个写工具成功所在轮（0=未见首写）
+    let preWriteSpinRounds = 0;                      // 首写之前的长思考只读轮数（首写时定格；未首写 = 当前累计）
+    let roundOutputTokens: number | null = null;     // 本轮 completion_tokens（noteRoundOutput 记入；结算后清空）
+    let roundWrote = false;                          // 本轮是否已有写工具成功回执
+    let lastRoundOutputTokens: number | null = null; // 触发轮的输出 token 数（would_fire metadata 用）
+    let thinkSpinFired = false;                      // 每 run 至多一次
     // EVIDENCE_SCOPE 两形态（§12.5-④：共用 strike 记录、文案独立、预算各 2，耗尽不回补 §12.6-2）
     let archiveStrikes = 0;
     let archiveNudged = 0;                           // 已注入次数（0→首提文案，1→强化文案，2→静默）
@@ -842,6 +880,15 @@ export const createNudgeScheduler = (opts: {
             // ★ §12.2 信号 2 窗口语义（§12.5-2 修订）：文件写入成功断「碎步只读解析」连续窗（期间没有文件
             //   写入），预算不动（§12.6-2 不回补）。
             if (ok && (name === "edit_file" || name === "write_file" || name === "create_file" || name === "notebook_edit")) parseStreak = 0;
+            // ★ 卡 4 THINK_SPIN：写工具成功回执（白名单同卡 2 账本）→ 本轮不算「只读」，并记首写轮
+            //   （firstWriteRound / 首写前长思考只读轮数定格）。noteRoundOutput 已记本轮输出 token。
+            if (ok && THINK_SPIN_WRITE_TOOLS.has(name)) {
+                roundWrote = true;
+                if (firstWriteRound === 0) {
+                    firstWriteRound = Math.max(1, lastToolCallRound);
+                    preWriteSpinRounds = longReadOnlyRounds;
+                }
+            }
             // T1 VERIFY_UNPROVEN 信号源（施工单 §2.2②）：只认「成功」——失败的编辑不算改过，失败的命令不算验证。
             //   off 档零判定（连武装都不做，interceptFinal 的 off 分支天然短路，这里省掉无谓的状态翻转）。
             if (verifyMode === 'off' || !ok) return;
@@ -909,6 +956,42 @@ export const createNudgeScheduler = (opts: {
         },
         repeatV1Collisions() {
             return v1Collisions;
+        },
+        // —— 卡 4 THINK_SPIN（2026-12-29）——
+        noteRoundOutput(round, completionTokens) {
+            lastToolCallRound = Math.max(lastToolCallRound, round);   // 写工具回执的轮归属基准（首写轮记录用）
+            roundOutputTokens = (typeof completionTokens === "number" && Number.isFinite(completionTokens))
+                ? completionTokens : null;
+            roundWrote = false;   // 新一轮的写工具标记复位
+        },
+        thinkSpinDue(round) {
+            // 结算本轮：只统计发了工具调用且带 usage 的轮（roundOutputTokens 非 null）；无 usage 保守不计。
+            // 写工具成功与否由 noteToolOutcome 在本轮工具执行期间标记（本函数在轮边界被调，时序在其后）。
+            if (roundOutputTokens !== null) {
+                if (roundOutputTokens >= appConfig.thinkSpinRoundTokens && !roundWrote) {
+                    longReadOnlyRounds++;
+                    if (firstWriteRound === 0) preWriteSpinRounds = longReadOnlyRounds;   // 未首写：首写前 = 全部累计
+                }
+                lastRoundOutputTokens = roundOutputTokens;
+                roundOutputTokens = null;
+                roundWrote = false;
+            }
+            if (!thinkSpinActive || thinkSpinFired) return false;
+            if (longReadOnlyRounds < thinkSpinAt) return false;
+            thinkSpinFired = true;   // 每 run 一次；dry 是唯一生效档——只记账，不设 pending、不注入
+            void round;
+            return true;
+        },
+        thinkSpinMeta() {
+            return {
+                longReadOnlyRounds,
+                firstWriteRound,
+                preWriteSpinRounds: firstWriteRound === 0 ? longReadOnlyRounds : preWriteSpinRounds,
+                roundTokensAtFire: lastRoundOutputTokens ?? 0,
+            };
+        },
+        thinkSpinRounds() {
+            return longReadOnlyRounds;
         },
     };
 };

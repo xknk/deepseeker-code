@@ -570,7 +570,9 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             // 有 tool_calls = 实质推进 → 通知 nudge 调度器重置空响应预算（只计连续空包）
             //   + 透传 tool_calls 供重复检索检测（read_file 路径 / search_grep·glob 检索词计数，命中阈值 → 下一轮 nudge）
             //   + 本轮用户输入（§12.6-1 点名豁免判定只取本轮：resolveFirstPrompt 即 firstPrompt/currentUserText 同源）
+            //   + 本轮输出 token（卡 4 THINK_SPIN：infResult.usage 在此处可得；轮边界 thinkSpinDue 结算）
             nudges.noteToolCall(round, assistantMessage.tool_calls, resolveFirstPrompt(message, options));
+            nudges.noteRoundOutput(round, infResult.usage?.completion_tokens);
             for (const tc of assistantMessage.tool_calls) {
                 const name = tc?.function?.name || "unknown";
                 toolCounts[name] = (toolCounts[name] ?? 0) + 1;
@@ -715,6 +717,19 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                     },
                 });
             }
+            // ★ 卡 4 THINK_SPIN dry 记录器（2026-12-29 蚂蚁 DS 漂移治理，后续路线 #23）：长思考×只读轮
+            //   结算（本函数内含）+ 阈值 would_fire（每 run 一次）。只记账不动作——不实现 strong/on、
+            //   不注入任何提示；planMode / depth>0 调度器内部不武装（照 EVIDENCE_SCOPE 口径）。
+            if (nudges.thinkSpinDue(round)) {
+                events({
+                    sessionId,
+                    eventType: 'nudge.injected',
+                    metadata: {
+                        depth, round, fence: 'THINK_SPIN', injected: false, disposition: 'would_fire',
+                        ...nudges.thinkSpinMeta(),
+                    },
+                });
+            }
         }
     } catch (toolErr) {
         // ★ 兜底收尾（P0 + P1-D）：工具执行段（assistantMessage 落盘 / processToolCall / appendMessage /
@@ -793,6 +808,8 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 totalTokens: us?.total_tokens,
                 cachedTokens: us?.cached_tokens,
                 ...ledger.usageLogFields(), // costYuan/toolCostYuan/auxCostYuan（口径与舍入在 runLedger）
+                // ★ 卡 4（2026-12-29）：本 run 长思考只读轮累计（0 省略——usageLog 惯例，无信号不占字段）
+                ...(nudges.thinkSpinRounds() > 0 ? { longReadOnlyRounds: nudges.thinkSpinRounds() } : {}),
                 tools: toolCounts,
             });
             if (!ok) markDegraded('recordUsageRun'); // 内层吞错只回 false（D5 二轮）
