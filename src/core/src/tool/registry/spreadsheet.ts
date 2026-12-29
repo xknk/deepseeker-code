@@ -7,7 +7,7 @@
  */
 import { toolFailure, CustomTool, ToolSafetyLevel } from "../type.ts";
 import { resolveReadablePath } from "../guard.ts";
-import { assertReadable } from "./fs.ts";
+import { assertReadable, sniffFileHead } from "./fs.ts";
 import { maskSecretsInContent } from "../privacyMask.ts";
 import { spreadsheetT } from "./strings/spreadsheetStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
@@ -47,7 +47,7 @@ export const spreadsheetTools: CustomTool[] = [
         type: "function",
         function: {
             name: "read_xlsx",
-            description: "读取 Excel 工作簿（.xlsx），把指定 sheet 的数据转为 Markdown 表格返回。read_file 读不了二进制 xlsx（会乱码），本工具用 exceljs 解析，适合读取配置表/数据表/导出报表。表头用 Excel 列字母（A/B/C…），数据行紧跟其后；大表可调 start_row 翻页。",
+            description: "读取 Excel 工作簿，把指定 sheet 的数据转为 Markdown 表格返回。read_file 读不了二进制 xlsx（会乱码），本工具用 exceljs 解析，适合读取配置表/数据表/导出报表。按文件内容识别：扩展名不是 .xlsx 但内容是 xlsx 的文件（如导出后被改名成 .csv 的表格）也能读。表头用 Excel 列字母（A/B/C…），数据行紧跟其后；大表可调 start_row 翻页。",
             parameters: {
                 type: "object",
                 properties: {
@@ -71,10 +71,13 @@ export const spreadsheetTools: CustomTool[] = [
                     const readBlock = await assertReadable(absPath, args.path);
                     if (readBlock) return readBlock;
 
-                    // ★ exceljs 只解 .xlsx（ZIP+XML）；.xls 老二进制 / 其它格式直接拒，免白跑解析。
-                    if (!absPath.toLowerCase().endsWith(".xlsx")) {
-                        return toolFailure(spreadsheetT().xlsxNotSupported(args.path));
-                    }
+                    // ★ 卡 1（2026-12-29）按文件内容识别而非扩展名：exceljs 只解 .xlsx（ZIP+XML）。
+                    //   ZIP 本地头 → 视为 xlsx（导出后被改名成 .csv 的表格也能读）；OLE2 头（真 .xls）→
+                    //   另存提示；其它 → 不支持提示（含 .xlsx 扩展名但文件头不是 ZIP 的伪装文件）。
+                    //   探测失败（null，文件不存在/读不了）→ 交给 exceljs 报真实 IO 错误，不误报「格式不支持」。
+                    const head = await sniffFileHead(absPath);
+                    if (head === "ole2") return toolFailure(spreadsheetT().xlsNeedsSaveAs(args.path));
+                    if (head !== null && head !== "zip") return toolFailure(spreadsheetT().xlsxNotSupported(args.path));
 
                     const startRow = args.start_row ? Math.max(1, Math.floor(args.start_row)) : 1;
                     const maxRows = Math.min(args.max_rows ? Math.max(1, Math.floor(args.max_rows)) : 200, 1000);

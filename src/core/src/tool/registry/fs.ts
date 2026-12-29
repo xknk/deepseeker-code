@@ -139,6 +139,34 @@ export const assertReadable = async (absPath: string, displayPath: string): Prom
     return null;
 };
 
+/**
+ * 文件头探测（读前 8 字节，零依赖）：判别 ZIP 本地头（xlsx/docx 等 OOXML 容器）与 OLE2 复合文档
+ * （老版 .xls 等）。read_file 的二进制转介与 read_xlsx 的内容识别共用——两处只此一份，勿各写。
+ * 探测失败/不可读返回 null：调用方按「不能判定」继续原路径（read_file 照常文本读、read_xlsx 交给
+ * exceljs 报真实 IO 错误），不因探测失败阻断正常读取。
+ */
+export type FileHeadKind = "zip" | "ole2" | "other";
+export const sniffFileHead = async (absPath: string): Promise<FileHeadKind | null> => {
+    let fh: Awaited<ReturnType<typeof fs.open>>;
+    try {
+        fh = await fs.open(absPath, "r");
+    } catch {
+        return null;
+    }
+    try {
+        const buf = Buffer.alloc(8);
+        const { bytesRead } = await fh.read(buf, 0, 8, 0);
+        if (bytesRead < 4) return "other";   // 不足 4 字节：成不了任何已知容器
+        if (buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04) return "zip";
+        if (buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0) return "ole2";
+        return "other";
+    } catch {
+        return null;
+    } finally {
+        try { await fh.close(); } catch { /* 关闭失败不掩盖探测结果 */ }
+    }
+};
+
 /** 去除字符串首尾的空行（不触碰行内/缩进空白）。容错模型在 old_str 首尾多带的空行。 */
 const stripEdgeBlankLines = (s: string): string => {
     const lines = s.split("\n");
@@ -407,6 +435,10 @@ export const fsTools: CustomTool[] = [
                     if (lowerExt.endsWith(".xlsx")) return fsT().xlsxUseReadXlsx(args.path);
                     if (lowerExt.endsWith(".docx")) return fsT().docxUseReadDocx(args.path);
                     if (lowerExt.endsWith(".pdf")) return fsT().pdfUseReadPdf(args.path);
+                    // ★ 卡 1(2026-12-29)文件头兜底:导出后被改名的 xlsx(如 .csv)内容是 ZIP 容器,按
+                    //   UTF-8 文本读会满屏乱码——转介 read_xlsx,不再读出乱码。.docx/.pdf 扩展名已在上方
+                    //   各自转介(内容同为 ZIP 的 docx 不误伤);探测失败(null)按不能判定继续文本读。
+                    if (await sniffFileHead(absPath) === "zip") return fsT().xlsxUseReadXlsx(args.path);
 
                     // ★ 读保护闸（防密钥外泄到云端模型）：敏感凭证文件（.env/私钥/credentials）硬拒读。
                     //   注：不再按 .gitignore 拦截 read——gitignore 是 VCS 概念（不入库 ≠ agent 不能读），
