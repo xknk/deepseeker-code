@@ -21,7 +21,7 @@ import { appConfig, resolveModelWindow } from "@/config/index.ts";
 import { chatWithModelWithSummary } from "@/llm/model.ts";
 import { estimateTokens, groupUnits, Msg, splitUntils } from "@/session/contextCore.ts";
 import { msgText, degradeImagesForAux, collapseToText } from "@/session/contentParts.ts";
-import { decayOldToolResults, buildContextMessages, sliceHeadNoSplit, sliceTailNoSplit } from "@/session/content.ts";
+import { decayOldToolResults, buildContextMessages, sliceHeadNoSplit, sliceTailNoSplit, isApprovedPlanDirective } from "@/session/content.ts";
 import { buildSystemPrompt } from "@/agent/systemPrompt.ts";
 import { activeProvider } from "@/llm/model.ts";
 import path from "path";
@@ -256,9 +256,6 @@ const TASK_ANCHOR_MAX_CHARS = 1500;
  *  （两宿主实现轮 prompt 前缀「（用户已批准以下方案」），是要执行的任务本身而非转述——1500 字上限会把
  *  字段名/表结构等写代码要用的事实切掉（12-28 取证：2030 字提纲被截断后实现 run 零写入空转）。 */
 const TASK_PLAN_MAX_CHARS = 8000;
-/** 已批准方案实现轮 prompt 前缀（宿主两处拼法的公共开头；本文件内判定，不从宿主 import）。
- *  provider-env.test.ts 钉住该前缀原文。 */
-const APPROVED_PLAN_PREFIX_RE = /^（用户已批准以下方案/;
 
 /** 实体索引去重后的全局上限（超限按 LRU 淘汰：最久未使用的先出——见下方 usage 表；无表退化保新弃旧） */
 const ARCHIVE_INDEX_MAX_ENTRIES = 120;
@@ -656,13 +653,13 @@ const directiveTextOf = (m: Msg): string | null => {
 };
 
 /** 首条指令是否为「已批准方案」实现轮 prompt（卡 1c：批准后的实现 run 不再被引导先规划/先复核）。
- *  agentNudges.ts 同款判定从此取，不复制正则。 */
-export const isApprovedPlanDirective = (text: string): boolean => APPROVED_PLAN_PREFIX_RE.test(String(text ?? ''));
+ *  单一事实源在 session/content.ts（方案→实现交接保留同款判定也取它）；此处转出口给 agentNudges / 测试。 */
+export { isApprovedPlanDirective };
 
 /** 截断到上限（防劈代理对）；超长在尾部标注可 recall 取回。
  *  已批准方案指令给单独预算 TASK_PLAN_MAX_CHARS，普通指令维持 TASK_ANCHOR_MAX_CHARS。 */
 const clipDirective = (text: string): string => {
-    const max = APPROVED_PLAN_PREFIX_RE.test(text) ? TASK_PLAN_MAX_CHARS : TASK_ANCHOR_MAX_CHARS;
+    const max = isApprovedPlanDirective(text) ? TASK_PLAN_MAX_CHARS : TASK_ANCHOR_MAX_CHARS;
     return text.length <= max ? text
         : `${sliceHeadNoSplit(text, max)}…（后略，完整原文可 recall 检索）`;
 };

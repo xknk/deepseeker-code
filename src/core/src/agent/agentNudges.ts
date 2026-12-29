@@ -365,6 +365,14 @@ const looksComplex = (text: string): boolean => {
     if (COMPLEX_MARKERS.test(t)) return true;    // 显式多文件/整体/从零 → 非平凡
     return COMPLEX_VERBS.test(t) && COMPLEX_OBJECTS.test(t); // 动词 + 对象共现（如"实现登录功能"）
 };
+// —— 批准方案开工引导（PLAN_START，2026-12-29 调研阶段收敛治理补遗）——
+//   病理（真实任务复测）：方案批准进入实现 run 后，模型先把参考页面逐个重读一遍才落第一笔（首写前 17 轮）。
+//   方案本身已带实现所需事实（字段、版式、可复用写法的出处），开工不需要再通读。实现 run 首轮一次、
+//   仅非计划模式、仅首条指令是已批准方案时注入；软提醒不强制（确需先读的任务模型可自决）。
+//   与 PLAN_WRAP（计划模式收敛）同一族：都是「信息够了就往下走」的转向提醒，不做强制交还。
+const PLAN_START_FENCE = "⟦DSC:PLAN_START⟧";
+const PLAN_START_TEXT = "方案已经批准，里面的事实足够开工：请直接落第一个改动（创建第一个文件 / 做第一处编辑），不要先把参考页面逐个重读一遍。需要既有代码的写法时只读用到的那几行（给起止行），接口字段、表格结构等以方案里列出的为准。";
+
 const PLAN_FIRST_TEXT = `系统判断你本次任务疑似「非平凡实现任务」（涉及多文件改动 / 架构决策 / 不确定路径 / 多步骤）。建议你**先调用 enter_plan_mode 进入计划模式**：以只读方式调研现状与改造点，再用 exit_plan_mode 提交完整实现方案（要改哪些文件、怎么改、为何这么做、有何风险），经用户审批后再动手实现——避免方向跑偏与返工。若你判断任务其实简单（单文件、明确小调整），可直接动手实现，无需进入计划模式。`;
 
 /** finalText 含明确「完成/收尾」声明 → 视为真完成（命中即不推 EARLY_FINAL，放行收尾）。 */
@@ -650,6 +658,11 @@ export const createNudgeScheduler = (opts: {
                     return { role: 'system', content: `${PLAN_FIRST_FENCE}\n${PLAN_FIRST_TEXT}` };
                 }
                 return { role: 'system', content: `${REVIEW_FENCE}\n${REVIEW_CHECKLIST_TEXT}` };
+            }
+            // ★ 批准方案开工引导（见常量区 PLAN_START）：实现 run 首轮一次——首写前不再通读参考页面。
+            //   首条指令是已批准方案时下面的 PLAN_FIRST / REVIEW 引导本就不注入（卡 1c），此处补上对症的那一句。
+            if (round === 1 && !planMode && isApprovedPlanDirective(firstPrompt)) {
+                return { role: 'system', content: `${PLAN_START_FENCE}\n${PLAN_START_TEXT}` };
             }
             // 最高优先级：首轮对疑似非平凡实现任务引导「先规划」（仅一次，仅非计划模式）
             //   ★ 卡 1c（2026-12-29 蚂蚁 DS 漂移治理）：首条指令是已批准方案时不注入——方案已经用户批准，

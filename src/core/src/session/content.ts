@@ -19,6 +19,119 @@ import { getRollingState } from "./store.ts";
 import { appConfig } from "@/config/index.ts";
 import { ensureVisionCacheLoaded } from "@/llm/visionCapability.ts";
 import { recoverSession, repairOrphanToolCalls, RecoveryReport } from "./recovery.ts";
+
+// ==================== 方案→实现交接保留（2026-12-29 调研阶段收敛治理补遗）====================
+// ★ 病理（真实任务复测，lg-wms-admin 备件报表）：方案批准进入实现 run 时，上面的跨 run 衰减把调研读过的原文
+//   全部截成 500 字——而方案是按「参考 xxx.vue 的写法」「字段见接口文档」引用这些文件的，实现阶段要照着写
+//   就只能重读（实测首写前 17 轮里 14 次是在重读调研已读过、且方案点名的文件）。
+// ★ 规则：本次 user 消息是「已批准方案」时，方案里点名的每个文件，调研阶段读到的**最完整的一份**工具结果
+//   不折叠（同文件的其余分片照常衰减——同一文件常被分多片读，全留会白白占窗口）；逐份与总量双帽防撑爆。
+//   实现阶段反正要把这些内容读进上下文（重读后同样一直带着），预先带上不增加稳态负担，只省掉「先丢再捡」
+//   的一来一回。非「已批准方案」的 run 行为逐字节不变。只作用于内存视图，不改写 transcript。
+/** 已批准方案实现轮 prompt 的前缀（两宿主拼法逐字相同，core 测试钉住）；agentNudges / truncate 同源取用。 */
+const APPROVED_PLAN_PREFIX_RE = /^（用户已批准以下方案/;
+/** 首条指令是否为「已批准方案」实现轮 prompt。 */
+export const isApprovedPlanDirective = (text: unknown): boolean => APPROVED_PLAN_PREFIX_RE.test(String(text ?? ''));
+/** 方案点名文件的单份保留帽（字符）：超帽的整份走常规衰减（实现阶段按需读切片即可）。 */
+export const PLAN_CITED_KEEP_PER_RESULT_CHARS = 24_000;
+/** 方案点名文件的保留总量帽（字符）：按文件首次出现顺序占用，帽满后的文件走常规衰减。 */
+export const PLAN_CITED_KEEP_TOTAL_CHARS = 96_000;
+/** 方案里出现的带扩展名文件路径（路径必须含分隔符——裸文件名如 `index.vue` 指向不明，不作为保留依据）。 */
+const CITED_PATH_RE = /(?=[A-Za-z0-9_@.\-\/\\\u4e00-\u9fa5()]*[\/\\])[A-Za-z0-9_@.\-\/\\\u4e00-\u9fa5()]+?\.(?:vue|ts|tsx|js|jsx|mjs|cjs|md|html?|csv|xlsx|xls|json|ya?ml|scss|less|css|py|java|xml|txt|sh|sql)(?![A-Za-z0-9_])/g;
+/** 路径归一（比对键）：去 shell 转义括号、反斜杠转正斜杠、去 `./` 前缀、小写。 */
+export const normFileKey = (p: unknown): string => {
+    let n = String(p ?? '').trim().replace(/\\([()[\]])/g, '$1').replace(/\\/g, '/').replace(/^\.\//, '');
+    return n.toLowerCase();
+};
+/** 从已批准方案原文里抽出去重后的点名文件路径（归一键）。 */
+export const extractCitedPaths = (text: unknown): string[] => {
+    const out: string[] = [];
+    for (const raw of String(text ?? '').match(CITED_PATH_RE) || []) {
+        const key = normFileKey(raw.replace(/^[\]\)`(,\s]+/, ''));
+        if (key.includes('/') && !out.includes(key)) out.push(key);
+    }
+    return out;
+};
+/** 工具调用的目标文件键（读/搜类取 path；run_command 取命令里唯一的文件型 token，多个=归属不明不取）。 */
+const toolCallFileKey = (name: unknown, args: unknown): string => {
+    const a: any = args && typeof args === 'object' ? args : {};
+    if (/^(read_file|read_xlsx|read_image|read_docx|read_pdf|search_grep|glob|view_symbol_outline)$/.test(String(name))) return normFileKey(a.path);
+    if (name === 'run_command') {
+        const toks = [...new Set((String(a.command ?? '').match(/[A-Za-z0-9_@.\-\/\u4e00-\u9fa5()\\]+?\.(?:vue|ts|tsx|js|jsx|mjs|cjs|md|html?|csv|xlsx|xls|json|ya?ml|scss|less|css|py|java|xml|txt|sh|sql)(?![A-Za-z0-9_])/g) || []).map(normFileKey).filter(k => k.includes('/')))];
+        return toks.length === 1 ? toks[0] : '';
+    }
+    return '';
+};
+/** 写类工具（文件内容会被改）：会话里被写过的文件不留旧读取——留着会让模型照改前的内容出手。 */
+const WRITE_FILE_TOOLS = new Set(['edit_file', 'write_file', 'create_file', 'notebook_edit']);
+/** 摘要槽任务锚里的最近一条指令原文（槽语法：⟦DSC:TASK⟧ 段内「- 最近一条：」起、至 ⟦DSC:ARCHIVE-INDEX⟧ 止；无锚 → 空串）。 */
+export const taskAnchorText = (slot: unknown): string => {
+    const s = String(slot ?? '');
+    const t = s.indexOf('⟦DSC:TASK⟧');
+    if (t < 0) return '';
+    const end = s.indexOf('⟦DSC:ARCHIVE-INDEX⟧', t);
+    const seg = (end > t ? s.slice(t, end) : s.slice(t)).replace(/⟦/g, '⟦');
+    const li = seg.indexOf('- 最近一条：');
+    return li >= 0 ? seg.slice(li + '- 最近一条：'.length).trim() : '';
+};
+/** 交接保留的点名路径：当前任务是「执行一份已批准方案」才给——本次 user 消息是批准方案，或摘要槽任务锚里仍是
+ *  批准方案（实现中途「继续」/ 被上限停下后续跑的形态）。否则空数组=行为不变。 */
+export const pickHandoffCitedPaths = (currentUserMsg: Msg | null | undefined, slot: unknown): string[] => {
+    const cur = userTextOf(currentUserMsg);
+    if (isApprovedPlanDirective(cur)) return extractCitedPaths(cur);
+    const anchor = taskAnchorText(slot);
+    if (isApprovedPlanDirective(anchor)) return extractCitedPaths(anchor);
+    return [];
+};
+/** 选出不折叠的 tool_call_id：被方案点名的每个文件取旧单元里最长的一份，逐份/总量双帽，按文件首次出现顺序占帽；
+ *  会话里被写过的文件不保留（其内容以磁盘为准，照旧重读）。 */
+const pickPlanCitedKeepIds = (units: Msg[][], cutoffUnitIdx: number, citedPaths: string[]): Set<string> => {
+    const lenOf = new Map<string, number>();
+    const written = new Set<string>();
+    for (let u = 0; u < units.length; u++) for (const m of units[u]) {
+        const mm = m as any;
+        if (mm.role === 'tool' && typeof mm.tool_call_id === 'string') lenOf.set(mm.tool_call_id, typeof mm.content === 'string' ? mm.content.length : 0);
+        const calls: any[] = mm?.tool_calls;
+        if (!Array.isArray(calls)) continue;
+        for (const tc of calls) {
+            if (!WRITE_FILE_TOOLS.has(tc?.function?.name)) continue;
+            let args: any = {};
+            try { args = JSON.parse(tc?.function?.arguments || '{}'); } catch { /* 坏参按空参 */ }
+            const file = normFileKey(args.path);
+            if (file) written.add(file);
+        }
+    }
+    const isCited = (file: string): boolean => citedPaths.some(c => file.endsWith(c) || c.endsWith(file));
+    const best = new Map<string, { id: string; len: number }>();   // 文件键 → 最长一份（Map 保插入序=首次出现顺序）
+    for (let u = 0; u < cutoffUnitIdx; u++) for (const m of units[u]) {
+        const calls: any[] = (m as any)?.tool_calls;
+        if (!Array.isArray(calls)) continue;
+        for (const tc of calls) {
+            let args: any = {};
+            try { args = JSON.parse(tc?.function?.arguments || '{}'); } catch { /* 坏参按空参 */ }
+            const file = toolCallFileKey(tc?.function?.name, args);
+            if (!file || !isCited(file) || written.has(file)) continue;
+            const len = lenOf.get(tc?.id) || 0;
+            const cur = best.get(file);
+            if (len > 0 && (!cur || len > cur.len)) best.set(file, { id: tc.id, len });   // 同键重设不改变插入序=文件首次出现顺序
+        }
+    }
+    const ids = new Set<string>();
+    let total = 0;
+    for (const { id, len } of best.values()) {
+        if (len > PLAN_CITED_KEEP_PER_RESULT_CHARS || total + len > PLAN_CITED_KEEP_TOTAL_CHARS) continue;
+        total += len;
+        ids.add(id);
+    }
+    return ids;
+};
+/** user 消息的文本视图（string 或 parts 里的 text 段）。 */
+const userTextOf = (m: Msg | null | undefined): string => {
+    if (!m) return '';
+    if (typeof m.content === 'string') return m.content;
+    if (Array.isArray(m.content)) return (m.content as any[]).filter(p => p && typeof p === 'object' && p.type === 'text').map(p => String(p.text ?? '')).join('\n');
+    return '';
+};
 /**
  * ★ 跨 run 历史工具结果衰减：保留最近 KEEP_RECENT_UNITS 个对话单元的 tool 结果全文，更早的（跨 run 旧 tool）
  *  content 截断到 BOUNDARY_TOOL_KEEP_CHARS + 折叠提示。旧 tool 的结论早已被后续 assistant 消化进文本/方案，
@@ -45,7 +158,7 @@ export const sliceTailNoSplit = (s: string, keep: number): string => {
     return s.slice(start);
 };
 
-export const decayOldToolResults = (msgs: Msg[]): Msg[] => {
+export const decayOldToolResults = (msgs: Msg[], opts?: { citedPaths?: string[] }): Msg[] => {
     const units = groupUnits(msgs); // assistant(tool_calls)+紧跟 tool = 不可分割单元
     const cutoffUnitIdx = Math.max(0, units.length - appConfig.KEEP_RECENT_UNITS);
     if (cutoffUnitIdx === 0) return msgs; // 全部落在保留区，无需衰减
@@ -65,10 +178,14 @@ export const decayOldToolResults = (msgs: Msg[]): Msg[] => {
     // ★ 衰减归属判定：按单元收敛出的消息引用集合（保留区之外），避免误伤最新 KEEP_RECENT_UNITS 区
     const oldRefs = new Set<any>();
     for (let u = 0; u < cutoffUnitIdx; u++) for (const m of units[u]) oldRefs.add(m);
+    // ★ 方案→实现交接保留：被已批准方案点名的文件各留最长的一份（见文件头「方案→实现交接保留」）。
+    //   keep 缺省 / 无点名路径 → 空集，下方行为与改造前逐字节一致。
+    const keepFullIds = opts?.citedPaths?.length ? pickPlanCitedKeepIds(units, cutoffUnitIdx, opts.citedPaths) : new Set<string>();
     return msgs.map((m) => {
         if (!oldRefs.has(m)) return m;
         const mm = m as any;
         if (mm.role === 'tool' && decayIds.has(mm.tool_call_id) && typeof mm.content === 'string' && mm.content.length > keep) {
+            if (keepFullIds.has(mm.tool_call_id)) return m;   // 方案点名文件的最完整一份：原样保留
             // ★ 折叠头走防劈代理对切法（见 sliceHeadNoSplit 注释，2026-11-13 事故）
             const head = sliceHeadNoSplit(mm.content, keep);
             // ★ 提示与摘要槽头部引导（truncate.ts）同口径：先 recall 检索、with_full 取存档原文，
@@ -138,7 +255,11 @@ export const buildContextMessages = async (sessionId: string, currentUserMsg: Ms
     //   legacy/闭合 → 与改造前文案一致。
     //   repair 后再入 decayOldToolResults 衰减（assistant 文本/方案不衰减，仅旧 tool content 截断）。
     const repair = repairOrphanToolCalls(messageAll, recovery.interruption.kind === 'crashed')
-    result.push(...decayOldToolResults(repair.msgs))
+    // ★ 方案→实现交接保留（见文件头）：当前任务是「执行一份已批准方案」时（本次 user 消息是批准方案，或摘要槽
+    //   任务锚里仍是批准方案——实现中途「继续」/ 续跑的形态），方案点名的文件路径交给衰减器，各留最长的一份不折叠。
+    //   非此任务形态 citedPaths 为空，衰减行为与改造前逐字节一致。
+    const citedPaths = pickHandoffCitedPaths(currentUserMsg, recovery.compaction.rollingSummary);
+    result.push(...decayOldToolResults(repair.msgs, citedPaths.length ? { citedPaths } : undefined));
     if (currentUserMsg) result.push(currentUserMsg);
     return enforceVisionGate(result, modelId);
 }
