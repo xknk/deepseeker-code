@@ -375,9 +375,15 @@ export const parseSummarySlot = (content: string): { index: string[]; notes: str
     // ★ 卡 2：账本段（LEDGER）位于槽尾——约束段的解析从此「切到 LEDGER 标记即止」（旧槽无此段，
     //   行为与原「切到串尾」逐字节一致，零回归）。
     const ledgerMark = raw.indexOf(LEDGER_MARK);
-    const notesRaw = raw.slice(notesMark + '⟦DSC:ARCHIVE-NOTES⟧'.length, consMark > notesMark ? consMark : raw.length);
-    // 有约束段时切分残留的尾随换行归段边界清理（无约束段的旧格式路径不动，零回归）
-    const notes = (consMark > notesMark ? notesRaw.replace(/\n+$/, '') : notesRaw).replace(/^\n+/, '');
+    // ★ 修复（2026-12-29 真机强制压缩实证，arm4）：叙述段结尾 = 约束标记 / 账本标记中「位于叙述标记之后」的最早者。
+    //   旧写法只认约束标记——槽有账本段而无约束段（每个会话的首次压缩必为此形态：旧槽尚无约束）时，叙述
+    //   一路切到串尾、把账本段吞进 notes；随后 mergeSummarySlot / 合成出口再按 parsed.ledger 装配一份，
+    //   槽尾账本段重复两遍（压缩事件与 state.json 里 ⟦DSC:LEDGER⟧ 各 2 处）。单测当时只覆盖「约束+账本」
+    //   同在的槽，漏了这组合。无约束且无账本的旧槽：两标记皆 -1 → 仍切到串尾，逐字节不变（零回归）。
+    const notesEnd = [consMark, ledgerMark].reduce((a, m) => (m > notesMark && (a === -1 || m < a) ? m : a), -1);
+    const notesRaw = raw.slice(notesMark + '⟦DSC:ARCHIVE-NOTES⟧'.length, notesEnd !== -1 ? notesEnd : raw.length);
+    // 叙述段后有系统段（约束 / 账本）时清理切分残留的尾随换行（其后无系统段的旧格式路径不动，零回归）
+    const notes = (notesEnd !== -1 ? notesRaw.replace(/\n+$/, '') : notesRaw).replace(/^\n+/, '');
     // 约束保护位段（P1-B）：标记行独占一行，约束行逐行紧随其后
     const constraints = consMark > notesMark
         ? raw.slice(consMark + '⟦DSC:CONSTRAINTS⟧'.length, ledgerMark > consMark ? ledgerMark : raw.length).split('\n').map(s => s.trim()).filter(Boolean)

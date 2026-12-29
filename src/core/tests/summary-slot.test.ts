@@ -19,7 +19,7 @@ import path from "node:path";
 const SANDBOX = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-summary-slot-"));
 process.env.DEEPSEEKER_CODE_DATA_DIR = SANDBOX;
 
-const { ensureSummarySlot, parseSummarySlot, refreshLedgerInSlot, LEDGER_MARK } = await import("@/agent/truncate.ts");
+const { ensureSummarySlot, parseSummarySlot, refreshLedgerInSlot, mergeSummarySlot, LEDGER_MARK } = await import("@/agent/truncate.ts");
 
 const msg = (role: string, content: string) => ({ role, content } as any);
 
@@ -127,6 +127,48 @@ describe("parseSummarySlot：LEDGER 段解析与装配往返（卡 2）", () => 
         const p2 = parseSummarySlot(withNew);
         assert.deepEqual(p2.constraints, ["- 只接 API"], "追加账本不扰动约束段");
         assert.equal(p2.notes, "旧叙述", "追加账本不扰动叙述段");
+    });
+
+    // ★ 2026-12-29 真机强制压缩实证回归（arm4）：每个会话的首次压缩 = 「有账本段、无约束段」的槽。
+    //   旧实现在此形态下把账本段吞进叙述段（叙述结尾只认约束标记），再装配一份 → 槽尾账本重复两遍。
+    //   上方用例的槽全是「约束 + 账本」同在，测不到这个组合。
+    const ledgerOnlySlot = [
+        "⟦DSC:TASK⟧ 用户指令原文（系统原样保留，压缩不改写）——「目标/下一步」须与它一致，用户对范围与时限的限定（如「先记录、以后再改」「只验证不改代码」）以其原话为准：",
+        "- 最近一条：改账本功能",
+        "⟦DSC:ARCHIVE-INDEX⟧ 精确细节可用 recall 工具检索本会话全量历史；以下为归档实体索引（检索关键词线索）：",
+        "",
+        "⟦DSC:ARCHIVE-NOTES⟧",
+        "## 目标\n- x",
+        LEDGER_MARK,
+        ledgerBody,
+    ].join("\n");
+
+    it("有账本、无约束段的槽（首次压缩形态）：叙述段止于账本标记，账本不被吞进 notes", () => {
+        const p = parseSummarySlot(ledgerOnlySlot);
+        assert.equal(p.notes, "## 目标\n- x", "叙述段必须止于账本标记（旧实现切到串尾、把 ⟦DSC:LEDGER⟧ 段吞进叙述）");
+        assert.equal(p.ledger, ledgerBody, "账本正文只取标记之后");
+        assert.deepEqual(p.constraints, [], "无约束段时约束为空");
+    });
+
+    it("同上形态的解析 → 装配往返幂等：账本标记恒为 1 个（旧实现每往返一次多一份）", () => {
+        const once = refreshLedgerInSlot(ledgerOnlySlot, ledgerBody);
+        assert.equal(once.split(LEDGER_MARK).length - 1, 1, "刷新一次：账本标记 1 个");
+        assert.equal(once, ledgerOnlySlot, "同文往返逐字节不变");
+        const merged = mergeSummarySlot(once, "", ["c.ts"]);
+        assert.equal(merged.split(LEDGER_MARK).length - 1, 1, "索引合并出口：账本标记仍 1 个");
+        assert.equal(parseSummarySlot(merged).notes, "## 目标\n- x", "合并后叙述段不含账本");
+        assert.equal(parseSummarySlot(merged).ledger, ledgerBody);
+    });
+
+    it("无约束、无账本的旧槽：叙述段仍切到串尾且尾随换行原样（零回归钉）", () => {
+        const legacyBare = [
+            "⟦DSC:ARCHIVE-INDEX⟧ 精确细节可用 recall 工具检索本会话全量历史；以下为归档实体索引（检索关键词线索）：",
+            "a.ts",
+            "⟦DSC:ARCHIVE-NOTES⟧",
+            "旧叙述\n\n",
+        ].join("\n");
+        assert.equal(parseSummarySlot(legacyBare).notes, "旧叙述\n\n");
+        assert.equal(parseSummarySlot(legacyBare).ledger, "");
     });
 });
 
