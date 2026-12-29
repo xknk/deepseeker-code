@@ -79,6 +79,18 @@ describe("PLAN_FIRST（首轮规划引导）", () => {
         assert.ok(s.pickNudge(1)!.content.startsWith(FENCE.PLAN_FIRST));
         assert.ok(s.pickNudge(2)!.content.startsWith(FENCE.REPEAT), "pending 顺延到下一轮消费");
     });
+
+    it("★ 卡 1c：首条指令是已批准方案 → 第 1 轮不出 PLAN_FIRST（实现 run 不被拉回计划循环）", () => {
+        // 两宿主实现轮 prompt 同款拼法（provider-env.test.ts 钉前缀原文）；方案体量足以命中 looksComplex
+        const approved = "（用户已批准以下方案，请严格按方案开始实现）：\n\n## 方案\n重构整个认证模块，涉及多个文件的改造与端到端流程";
+        const s = createNudgeScheduler({ firstPrompt: approved });
+        assert.equal(s.pickNudge(1), null, "已批准方案首轮不得注入 PLAN_FIRST");
+    });
+
+    it("★ 卡 1c：普通实现型 prompt 仍出 PLAN_FIRST（判定只认批准前缀）", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT });
+        assert.ok(s.pickNudge(1)!.content.startsWith(FENCE.PLAN_FIRST));
+    });
 });
 
 describe("TOOL_DIGEST（工具消化收尾守护）", () => {

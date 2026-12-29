@@ -29,6 +29,7 @@
 import os from "os";
 import { appConfig } from "@/config/index.ts";
 import { isReadonlyParseCommand } from "@/tool/autoPermission.ts";
+import { isApprovedPlanDirective } from "./truncate.ts";
 
 /** ephemeral nudge 消息（role=system，作为推理时尾部副本追加，不落盘）。
  *  disposition（T1 计量，2026-11-13）：仅 VERIFY_UNPROVEN pending 携带 'fired'，pickNudge 消费透传到
@@ -569,16 +570,19 @@ export const createNudgeScheduler = (opts: {
             // ★ 卡 C（复核空转治理 §四，2026-12-22）：复核/验收类任务首轮引导——先建清单、默认先核 diff、
             //   超范围先问用户。非锚定匹配（「看下」在句尾，QUERY_LEAD 的 ^ 锚定学不得）；仅首轮一次、仅非计划模式。
             //   与 PLAN_FIRST 真撞时 PLAN_FIRST 先出（现有顺序），REVIEW 让位本轮跳过不再补（§四）。
-            if (round === 1 && !planMode && !reviewLeadSent && REVIEW_LEAD_RE.test(firstPrompt)) {
+            //   ★ 卡 1c（2026-12-29）：首条指令是已批准方案 → 实现 run 不引导（复核/先规划都无谓——方案已批）。
+            if (round === 1 && !planMode && !reviewLeadSent && !isApprovedPlanDirective(firstPrompt) && REVIEW_LEAD_RE.test(firstPrompt)) {
                 reviewLeadSent = true;
-                if (!planFirstSent && looksComplex(firstPrompt)) {
+                if (!planFirstSent && !isApprovedPlanDirective(firstPrompt) && looksComplex(firstPrompt)) {
                     planFirstSent = true;   // 撞车：PLAN_FIRST 先出
                     return { role: 'system', content: `${PLAN_FIRST_FENCE}\n${PLAN_FIRST_TEXT}` };
                 }
                 return { role: 'system', content: `${REVIEW_FENCE}\n${REVIEW_CHECKLIST_TEXT}` };
             }
             // 最高优先级：首轮对疑似非平凡实现任务引导「先规划」（仅一次，仅非计划模式）
-            if (!planFirstSent && round === 1 && !planMode && looksComplex(firstPrompt)) {
+            //   ★ 卡 1c（2026-12-29 蚂蚁 DS 漂移治理）：首条指令是已批准方案时不注入——方案已经用户批准，
+            //   再引导「先规划」会把实现 run 拉回计划循环（12-28 取证：批准后实现 run 首轮又收 PLAN_FIRST）。
+            if (!planFirstSent && round === 1 && !planMode && !isApprovedPlanDirective(firstPrompt) && looksComplex(firstPrompt)) {
                 planFirstSent = true;
                 return { role: 'system', content: `${PLAN_FIRST_FENCE}\n${PLAN_FIRST_TEXT}` };
             }

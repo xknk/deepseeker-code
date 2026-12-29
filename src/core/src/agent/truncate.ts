@@ -246,6 +246,13 @@ const TASK_HEADER = '⟦DSC:TASK⟧ 用户指令原文（系统原样保留，�
 const TASK_LABELS = ['- 最近一条：', '- 此前一条：'] as const;
 const TASK_ANCHOR_KEEP = 2;
 const TASK_ANCHOR_MAX_CHARS = 1500;
+/** ★ 卡 1b（2026-12-29 蚂蚁 DS 漂移治理）：已批准方案单独预算。方案经批准后原样成为实现阶段的任务指令
+ *  （两宿主实现轮 prompt 前缀「（用户已批准以下方案」），是要执行的任务本身而非转述——1500 字上限会把
+ *  字段名/表结构等写代码要用的事实切掉（12-28 取证：2030 字提纲被截断后实现 run 零写入空转）。 */
+const TASK_PLAN_MAX_CHARS = 8000;
+/** 已批准方案实现轮 prompt 前缀（宿主两处拼法的公共开头；本文件内判定，不从宿主 import）。
+ *  provider-env.test.ts 钉住该前缀原文。 */
+const APPROVED_PLAN_PREFIX_RE = /^（用户已批准以下方案/;
 
 /** 实体索引去重后的全局上限（超限按 LRU 淘汰：最久未使用的先出——见下方 usage 表；无表退化保新弃旧） */
 const ARCHIVE_INDEX_MAX_ENTRIES = 120;
@@ -605,10 +612,17 @@ const directiveTextOf = (m: Msg): string | null => {
     return text.replace(/⟦/g, '［').replace(/^(\s*)- (最近一条|此前一条)：/gm, '$1- $2﹕');
 };
 
-/** 截断到上限（防劈代理对）；超长在尾部标注可 recall 取回。 */
-const clipDirective = (text: string): string =>
-    text.length <= TASK_ANCHOR_MAX_CHARS ? text
-        : `${sliceHeadNoSplit(text, TASK_ANCHOR_MAX_CHARS)}…（后略，完整原文可 recall 检索）`;
+/** 首条指令是否为「已批准方案」实现轮 prompt（卡 1c：批准后的实现 run 不再被引导先规划/先复核）。
+ *  agentNudges.ts 同款判定从此取，不复制正则。 */
+export const isApprovedPlanDirective = (text: string): boolean => APPROVED_PLAN_PREFIX_RE.test(String(text ?? ''));
+
+/** 截断到上限（防劈代理对）；超长在尾部标注可 recall 取回。
+ *  已批准方案指令给单独预算 TASK_PLAN_MAX_CHARS，普通指令维持 TASK_ANCHOR_MAX_CHARS。 */
+const clipDirective = (text: string): string => {
+    const max = APPROVED_PLAN_PREFIX_RE.test(text) ? TASK_PLAN_MAX_CHARS : TASK_ANCHOR_MAX_CHARS;
+    return text.length <= max ? text
+        : `${sliceHeadNoSplit(text, max)}…（后略，完整原文可 recall 检索）`;
+};
 
 /** 任务锚段文本 → 指令条目（旧 → 新）；标签行起一条，其余行是上一条的续行。无锚 → 空数组。 */
 export const parseTaskAnchors = (task: string): string[] => {
