@@ -139,13 +139,15 @@ export const PLAN_REJECT_FORCE_FINAL_TEXT = (n: number): string =>
 //   原文还在上下文里的时候写出来。仅 planMode 且 depth===0（子 agent 与 runAgent 同口径），每档每
 //   run 一次。只提醒、不做强制交还——计划模式已有 PLAN_REJECT 熔断管写工具死循环，强停的误判风险
 //   见复核空转治理 §十五的教训。env DEEP_SEEK_PLAN_WRAP_SOFT / DEEP_SEEK_PLAN_WRAP_FIRM 可覆盖。
+//   ★ 2026-12-30：软档文案末尾重申入口句里的篇幅要求（全文 5000 字以内、要参照的既有代码写路径与行区间即可）——
+//   真实任务复测三次方案是 7840 / 11115 / 9952 字：入口句在调研开头说，到写方案时早被忘了；这条提醒恰好到在动笔那一刻。
 const PLAN_WRAP_FENCE = "⟦DSC:PLAN_WRAP⟧";
 /** 软档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */
 export const PLAN_WRAP_SOFT_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_SOFT) || 0.56;
 /** 强档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */
 export const PLAN_WRAP_FIRM_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_FIRM) || 0.61;
 const PLAN_WRAP_SOFT_TEXT = (pct: number): string =>
-    `调研已用掉上下文窗口的约 ${pct}%。请开始收敛：基于已掌握的信息整理并提交方案（exit_plan_mode）；还有零散事实没查清的，写进方案的「待确认」项，留到实现阶段补查，不要继续扩大检索。再读下去会触发压缩，已读的原文会被归档。`;
+    `调研已用掉上下文窗口的约 ${pct}%。请开始收敛：基于已掌握的信息整理并提交方案（exit_plan_mode）；还有零散事实没查清的，写进方案的「待确认」项，留到实现阶段补查，不要继续扩大检索。再读下去会触发压缩，已读的原文会被归档。方案全文控制在 5000 字以内：要参照的既有代码写出带目录的路径与行区间即可，不必把原文抄进方案。`;
 const PLAN_WRAP_FIRM_TEXT = (pct: number): string =>
     `（再次提醒）调研已用掉约 ${pct}%，请立即提交方案；未查明项列入「待确认」。`;
 

@@ -880,6 +880,7 @@ describe("PLAN_WRAP（计划模式调研收敛提醒，2026-12-29 卡 2）", () 
         assert.ok(m1.content.startsWith("⟦DSC:PLAN_WRAP⟧"), "fence 在首行");
         assert.ok(m1.content.includes("请开始收敛"), "软文案（引导提交方案）");
         assert.ok(m1.content.includes("57%"), "带用量百分比");
+        assert.ok(m1.content.includes("方案全文控制在 5000 字以内") && m1.content.includes("写出带目录的路径与行区间即可"), "软档在动笔那一刻重申入口句的篇幅要求（2026-12-30）");
         assert.equal(s.pickNudge(3), null, "软档已发，同区间不重复");
         ratio = 0.62;
         const m2 = s.pickNudge(4)!;
