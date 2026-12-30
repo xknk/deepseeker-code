@@ -146,18 +146,21 @@ const PLAN_WRAP_FENCE = "⟦DSC:PLAN_WRAP⟧";
 export const PLAN_WRAP_SOFT_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_SOFT) || 0.56;
 /** 强档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */
 export const PLAN_WRAP_FIRM_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_FIRM) || 0.61;
-/** 软档 / 强档的「轮数线」（2026-12-30）：调研已完成的轮数达到它也触发，与上下文占比线取先到者、各档仍只一次。
- *  为什么光看占比不够：真实任务里健康的调研是 19～35 轮；爬行的是 55、66 轮。爬行的病根是「这一轮决定收了、
- *  下一轮又忘了」（思考不跨轮累积），和上下文多大无关；而每轮读得少的爬行上下文涨得慢，glm-5.3 调研 66 轮时
- *  占比才 48%，占比线永远够不着。env DEEP_SEEK_PLAN_WRAP_SOFT_ROUNDS / DEEP_SEEK_PLAN_WRAP_FIRM_ROUNDS 可覆盖。 */
-export const PLAN_WRAP_SOFT_ROUNDS = Number(process.env.DEEP_SEEK_PLAN_WRAP_SOFT_ROUNDS) || 30;
-export const PLAN_WRAP_FIRM_ROUNDS = Number(process.env.DEEP_SEEK_PLAN_WRAP_FIRM_ROUNDS) || 45;
+/** 软档 / 强档的「轮数线」（2026-12-30 卡 1 提前：30/45 → **15/25**）：调研已完成的轮数达到它也触发，与上下文
+ *  占比线取先到者、各档仍只一次。为什么光看占比不够：真实任务里健康的调研是 19～35 轮；爬行的是 55、66 轮。
+ *  爬行的病根是「这一轮决定收了、下一轮又忘了」（思考不跨轮累积），和上下文多大无关；而每轮读得少的爬行上下文
+ *  涨得慢，glm-5.3 调研 66 轮时占比才 48%，占比线永远够不着。
+ *  ★ 15/25 是初值（卡 1，计划模式对齐 Claude Code 2026-12-30）：旧口径下健康调研 17～35 轮，新口径（调研以
+ *  「够出方案」为准、方案边查边写进文件）要的更少。真机复测后若正常任务被提醒得太早/太晚，按数据校准一次。
+ *  env DEEP_SEEK_PLAN_WRAP_SOFT_ROUNDS / DEEP_SEEK_PLAN_WRAP_FIRM_ROUNDS 可覆盖。 */
+export const PLAN_WRAP_SOFT_ROUNDS = Number(process.env.DEEP_SEEK_PLAN_WRAP_SOFT_ROUNDS) || 15;
+export const PLAN_WRAP_FIRM_ROUNDS = Number(process.env.DEEP_SEEK_PLAN_WRAP_FIRM_ROUNDS) || 25;
 const PLAN_WRAP_SOFT_TEXT = (pct: number): string =>
     `调研已用掉上下文窗口的约 ${pct}%。请开始收敛：基于已掌握的信息整理并提交方案（exit_plan_mode）；还有零散事实没查清的，写进方案的「待确认」项，留到实现阶段补查，不要继续扩大检索。再读下去会触发压缩，已读的原文会被归档。方案全文控制在 5000 字以内：要参照的既有代码写出带目录的文件路径即可，不必把原文抄进方案。`;
 const PLAN_WRAP_FIRM_TEXT = (pct: number): string =>
     `（再次提醒）调研已用掉约 ${pct}%，请立即提交方案；未查明项列入「待确认」。`;
 const PLAN_WRAP_SOFT_ROUNDS_TEXT = (n: number): string =>
-    `调研已经进行了 ${n} 轮。请开始收敛：基于已掌握的信息整理并提交方案（exit_plan_mode）；还有零散事实没查清的，写进方案的「待确认」项，留到实现阶段补查，不要继续扩大检索。方案全文控制在 5000 字以内：要参照的既有代码写出带目录的文件路径即可，不必把原文抄进方案。`;
+    `调研已经进行了 ${n} 轮。请开始收敛：方案文件里已有的内容够交就提交（exit_plan_mode）；要用户定的事用 ask_question 问；还有零散事实没查清的，写进方案的「待确认」，不要继续扩大检索。方案全文控制在 5000 字以内。`;
 const PLAN_WRAP_FIRM_ROUNDS_TEXT = (n: number): string =>
     `（再次提醒）调研已进行 ${n} 轮，请立即提交方案；未查明项列入「待确认」。`;
 

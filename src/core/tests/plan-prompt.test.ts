@@ -1,8 +1,8 @@
 /**
  * @file tests/plan-prompt.test.ts
- * @description 卡 1（2026-12-29 蚂蚁 DS 漂移治理）守门：
- *  - 两宿主 ENTER_PLAN_RESEARCH_PROMPT 逐字相同且含「方案必须自足」段（计划模式入口提示，宿主各一份，
- *    漂移即静默失效——照 provider-env.test.ts 读宿主源码的办法扫描）；
+ * @description 计划模式入口守门：
+ *  - 两宿主 ENTER_PLAN_RESEARCH_PROMPT 逐字相同且含新口径语义点（卡 1，2026-12-30 计划模式对齐 Claude Code：
+ *    调研以「够出方案」为准；宿主各一份，漂移即静默失效——照 provider-env.test.ts 读宿主源码的办法扫描）；
  *  - truncate.ts 已批准方案前缀正则能匹配两宿主实现轮 prompt 前缀（任务锚对已批准方案有单独预算的判定源）。
  */
 import { describe, it } from "node:test";
@@ -32,30 +32,26 @@ const extractPromptLiteral = async (relParts: string[]): Promise<string> => {
     return new Function(`return (${expr});`)() as string;
 };
 
-describe("卡 1a：计划模式入口提示「方案必须自足」", () => {
-    it("两宿主常量逐字相同，且含自足要求的全部语义点", async () => {
+describe("卡 1（计划模式对齐 Claude Code）：调研入口句以「够出方案」为准", () => {
+    it("两宿主常量逐字相同，且含新口径的全部语义点", async () => {
         const cli = await extractPromptLiteral(["src", "cli", "src", "useChatState.ts"]);
         const vscode = await extractPromptLiteral(["src", "vscode", "src", "host.ts"]);
         assert.equal(cli, vscode, "两宿主常量必须逐字相同");
         for (const kw of [
-            "方案必须自足",                          // 主旨
-            "原文会随之带进实现阶段",                   // 2026-12-30：core 交接保留——点了名的文件原文带得过去
-            "都写出带目录的文件路径即可，不必把原文整段抄进方案",   // 所以方案写路径即可，不必抄原文
-            "也不必为了写准行号去核对框架内部实现",           // 框架内部行为拿不准的列「待确认」，不在调研期逐个核实
-            "历史工具输出会被折叠",                    // 没点名的文件才会被折叠
-            "逐个列出要新建或修改的文件",              // 要求 1：文件清单
-            "请求/响应字段名与类型",                   // 要求 2：接口事实
-            "原型表格的行列结构",                      // 要求 3：表格事实
-            "既有代码（写出文件路径；行号可写可不写）",       // 要求 4：复用代码事实（2026-12-30 起不强求行号：为写准行号去核对框架内部实现会把调研拖长）
-            "已定的取舍",                             // 要求 5：取舍
-            "不要只写「新增 X」这类提纲",               // 反例
-            // ▲ 12-29 真机收紧（arm5/arm7 实测：无此约束时模型把新文件完整代码写进方案，3800 字涨到 7284～13544 字，
-            //   写方案 72s→123s，且超任务锚 8000 字预算——压缩后锚只剩前 59%）
-            "不要把新文件的完整实现代码写进方案",         // 上界：方案≠实现
-            "全文控制在 5000 字以内",                   // 上界：方案是给人审的，不是实现代码本身
-            "在方案里点名文件与位置",                   // 现读内容的兜底
+            "可以拍板的方案",                        // 主旨：调研目标是尽快出方案，不是把一切查实
+            "写出带目录的路径",                       // 文件清单要求（不要求行号——原文会带进实现阶段）
+            "需要用户决定的问题",                     // 新增必备节：给用户拍板用
+            "每条写出你的建议",                       // 每个问题带建议（卡 4 自动模式按建议继续的前提）
+            "先用 ask_question 问用户",               // 影响做法的不确定 → 问用户，不为消除不确定去读更多
+            "不要去核实",                            // 没查实的细节列「待确认」，不核实
+            "全文控制在 5000 字以内",                  // 篇幅上界（保留）
+            "不要把新文件的完整实现代码写进方案",         // 上界：方案≠实现（保留）
         ]) {
             assert.ok(cli.includes(kw), `提示应含「${kw}」`);
+        }
+        // 旧口径关键词已删（12-29 的「方案必须自足」把模型往逐项查实推，是调研爬行推手之一）
+        for (const gone of ["方案必须自足", "也不必为了写准行号去核对框架内部实现", "历史工具输出会被折叠"]) {
+            assert.ok(!cli.includes(gone), `旧口径句应已删：「${gone}」`);
         }
     });
 
@@ -63,7 +59,7 @@ describe("卡 1a：计划模式入口提示「方案必须自足」", () => {
         const cli = await extractPromptLiteral(["src", "cli", "src", "useChatState.ts"]);
         const orig = "（已进入计划模式。请以只读方式完成调研，然后调用 exit_plan_mode 提交完整实现方案。）";
         assert.ok(cli.startsWith(orig), "原句开头保留");
-        assert.ok(cli.indexOf("方案必须自足") > orig.length, "自足段追加在原句之后");
+        assert.ok(cli.indexOf("可以拍板的方案") > orig.length, "新口径段追加在原句之后");
     });
 });
 

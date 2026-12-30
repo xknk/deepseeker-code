@@ -919,6 +919,8 @@ describe("PLAN_WRAP（计划模式调研收敛提醒，2026-12-29 卡 2）", () 
         const soft = s.pickNudge(PLAN_WRAP_SOFT_ROUNDS + 1)!;
         assert.ok(soft.content.startsWith("⟦DSC:PLAN_WRAP⟧") && soft.content.includes(`调研已经进行了 ${PLAN_WRAP_SOFT_ROUNDS} 轮`), "软档按轮数触发，文案说轮数");
         assert.ok(!soft.content.includes("%"), "不是占比线触发的，不带百分比");
+        // ★ 卡 1（2026-12-30）：轮数线软档文案对齐新口径——指向方案文件与 ask_question（与入口句同向）
+        assert.ok(soft.content.includes("方案文件") && soft.content.includes("ask_question"), "软档文案含方案文件与 ask_question 出路");
         for (let r = PLAN_WRAP_SOFT_ROUNDS + 2; r <= PLAN_WRAP_FIRM_ROUNDS; r++) noWrap(r, `软档只提醒一次（第 ${r} 轮）`);
         const firm = s.pickNudge(PLAN_WRAP_FIRM_ROUNDS + 1)!;
         assert.ok(firm.content.includes("再次提醒") && firm.content.includes(`调研已进行 ${PLAN_WRAP_FIRM_ROUNDS} 轮`), "强档按轮数触发");
