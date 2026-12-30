@@ -18,6 +18,7 @@ import { registerWakeDriver, AGENT_DONE_SENTINEL } from "@/agent/agentWake.ts";
 import { ShadowWatchdog, shadowEnabled } from "@/agent/shadowWatchdog.ts";
 import { runBashDirect, formatBashEntry, recordBashEntry } from "@/commands/bashDirect.ts";
 import { getActiveWorkspaceRoot } from "@/tool/guard.ts";
+import { planFilePath } from "@/agent/planMode.ts";   // ★ 卡 4（2026-12-30）：自动模式提示里的方案文件路径（core 单一实现）
 import { getOrCreateSessionId, readStore, renameSession as persistRenameSession, deleteSession as persistDeleteSession, setSessionArchived as persistSetSessionArchived, listSessionIndex, countSessionMessages, sessionExists, getTranscriptPath, type SessionIndexItem } from "@/session/store.ts";
 import { clearSessionPermissionRules } from "@/tool/permissions.ts";
 import { readTranscriptLines, isEventLine } from "@/session/transcript.ts";
@@ -430,6 +431,18 @@ export class ChatHost {
    *  ★ 拒绝 = 继续规划（对齐 Claude Code「No, keep planning」）：留在计划模式，下轮输入即修订反馈。
    *  返回 true=已接受执行 / false=拒绝（或未产出方案）。 */
   private async presentPlanAndImplement(plan: string): Promise<boolean> {
+    // ★ 卡 4（2026-12-30 计划模式对齐 Claude Code，拍板点①=自动批准并执行）：自动模式不等人——方案提交后
+    //   不等用户点，走与「批准 + 自动执行」同一条路（等价决策 { action:"accept", autoExecute:true }），
+    //   界面只给一条不打断的提示（含方案文件路径：用户事后可看可改可中止）。自动模式关着时照旧弹方案条
+    //   （下方原逻辑逐字节不变）。
+    if (this.autoMode) {
+      const planFile = planFilePath(this.sessionId ?? "");
+      this.planMode = false;
+      this.sink({ type: "mode.change", planMode: false });
+      this.sink({ type: "info", text: this.t("autoPlanApproved")(planFile) });
+      await this.runOnce(`（用户已批准以下方案，请严格按方案开始实现）：\n\n${plan}`, false, true);
+      return true;
+    }
     const res = await new Promise<PlanResolution>((resolve) => {
       this.pendingPlan = { resolve };
       this.callbacks.onPlan(plan);

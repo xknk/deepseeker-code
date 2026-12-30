@@ -41,6 +41,8 @@ interface StringDict {
     planNoProposal: string;
     planEditEmpty: string;
     planAutoExecute: string;
+    /** 卡 4（2026-12-30）：自动模式方案自动批准并执行的不打断提示（含方案文件路径）。 */
+    autoPlanApproved: (planFile: string) => string;
     /** 输入框模式徽标：计划模式（Claude Code 同款紫色边框 + "plan mode on"）。 */
     inputBadgePlan: string;
     /** 输入框模式徽标：自动接受编辑。 */
@@ -222,6 +224,7 @@ const STRINGS: Record<Locale, StringDict> = {
         planNoProposal: "ℹ️ 本轮未收到方案（模型未提交 exit_plan_mode），仍在计划模式：可继续描述需求，或 /plan 关闭计划模式。",
         planEditEmpty: "方案不能为空",
         planAutoExecute: "⚡ 已进入自动执行：实现阶段工具将免审批直接运行。",
+        autoPlanApproved: (planFile: string) => `🤖 自动模式：方案已自动批准并开始实现 · 方案文件：${planFile}（可随时查看/修改/中止）`,
         inputBadgePlan: "plan mode on（只读调研 → 方案审批 → 实现）",
         inputBadgeAuto: "auto-accept edits on",
         approvalTitle: "🔐 操作审批",
@@ -423,6 +426,7 @@ const STRINGS: Record<Locale, StringDict> = {
         planNoProposal: "ℹ️ No plan was proposed this turn (exit_plan_mode not called) — still in plan mode: keep describing the task, or /plan to exit.",
         planEditEmpty: "Plan cannot be empty",
         planAutoExecute: "⚡ Auto-run: implementation tools will execute without approval.",
+        autoPlanApproved: (planFile: string) => `🤖 Auto mode: plan auto-approved, implementation started · plan file: ${planFile} (view/edit/abort anytime)`,
         inputBadgePlan: "plan mode on (read-only research → approve → implement)",
         inputBadgeAuto: "auto-accept edits on",
         approvalTitle: "🔐 Action approval",

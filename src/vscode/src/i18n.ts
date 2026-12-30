@@ -97,6 +97,7 @@ const STRINGS: Record<UiLocale, Record<string, any>> = {
     inboxDelivered: (n: number) => `📬 已送达模型（${n} 条补充输入）`,
     inboxCarryover: (n: number) => `📬 本轮结束时 ${n} 条补充输入未在回合边界送达，已写入会话历史，下轮对话自动带入。`,
     autoExecuteOn: "⚡ 已进入自动执行：实现阶段工具将免审批直接运行。",
+    autoPlanApproved: (planFile: string) => `🤖 自动模式：方案已自动批准并开始实现 · 方案文件：${planFile}（可随时查看/修改/中止）`,
     planStayed: "✋ 已留在计划模式：继续输入补充要求，模型将修订方案后再次提交（/plan 或模式面板可退出）。",
     bangUsage: "用法：!<shell 命令>（如 !git status）；输出会带入下轮对话上下文。",
     bangHead: (r: { timedOut: boolean; ok: boolean; exitCode: number | null }) =>
@@ -221,6 +222,7 @@ const STRINGS: Record<UiLocale, Record<string, any>> = {
     inboxDelivered: (n: number) => `📬 Delivered to the model (${n} queued input${n > 1 ? "s" : ""})`,
     inboxCarryover: (n: number) => `📬 ${n} queued input${n > 1 ? "s" : ""} not claimed at the turn boundary; written to session history, carried into the next turn.`,
     autoExecuteOn: "⚡ Auto-execute on: implementation-phase tools run without approval.",
+    autoPlanApproved: (planFile: string) => `🤖 Auto mode: plan auto-approved, implementation started · plan file: ${planFile} (view/edit/abort anytime)`,
     planStayed: "✋ Staying in plan mode: keep typing requirements and the model will revise the plan (/plan or the mode panel exits).",
     bangUsage: "Usage: !<shell command> (e.g. !git status); output joins the next turn's context.",
     bangHead: (r: { timedOut: boolean; ok: boolean; exitCode: number | null }) =>

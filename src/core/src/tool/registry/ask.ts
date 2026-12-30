@@ -63,6 +63,17 @@ export const askTools: CustomTool[] = [
                 if (!question) return toolFailure(askT().questionRequired);
                 if (cleanOptions.length < 2 || cleanOptions.length > 4) return toolFailure(askT().optionsRange);
 
+                // ★ 卡 4（2026-12-30 计划模式对齐 Claude Code）：自动模式（permissionMode==='auto'）不弹
+                //   阻塞模态——自动选第一个选项（约定第一个选项是模型的建议），回执告知模型按建议继续并
+                //   把问题补记进方案文件；这条结果同时就是界面上「不打断的提示」（问题 + 所选项随工具结果
+                //   行展示），宿主无需改提问模态。分流先于 requestQuestion 检查：无宿主通道（台架/无人值守）
+                //   也按建议继续，不卡。非自动模式行为逐字节不变。（schema description 是缓存前缀，本批不动——
+                //   自动模式语义由回执文案传达。）
+                if (ctx?.permissionMode === "auto") {
+                    const picked = cleanOptions[0]!;
+                    return askT().autoSuggested(question, picked.label);
+                }
+
                 if (!ctx?.requestQuestion) {
                     // 工具未能履职（宿主无结构化提问通道）→ 按失败处理（ok=false），文案引导模型回退纯文本
                     return toolFailure(askT().notSupported);

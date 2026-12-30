@@ -15,6 +15,7 @@ import { readTranscriptLines } from "@/session/transcript.ts";
 import { forkSession, listForkAnchors, type ForkAnchor } from "@/session/fork.ts";
 import { pushSessionInbox } from "@/agent/inbox.ts";
 import { registerWakeDriver, AGENT_DONE_SENTINEL } from "@/agent/agentWake.ts";
+import { planFilePath } from "@/agent/planMode.ts";   // ★ 卡 4（2026-12-30）：自动模式提示里的方案文件路径（core 单一实现）
 import { estimateTokens } from "@/session/contextCore.ts";
 import { runBashDirect, formatBashEntry, recordBashEntry } from "@/commands/bashDirect.ts";
 import { getActiveWorkspaceRoot } from "@/tool/guard.ts";
@@ -717,6 +718,17 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
      *  ★ 拒绝 = 继续规划（对齐 Claude Code「No, keep planning」）：留在计划模式，下轮输入即修订反馈，
      *    模型带着完整会话上下文（含上一版方案）重提方案。返回 true=已接受执行 / false=拒绝（或未产出方案）。 */
     const approveAndImplement = useCallback(async (sid: string, plan: string): Promise<boolean> => {
+        // ★ 卡 4（2026-12-30 计划模式对齐 Claude Code，拍板点①=自动批准并执行）：自动模式不等人——方案提交后
+        //   不等用户点，走与「批准 + 自动执行」同一条路（等价决策 { action:"accept", autoExecute:true }），
+        //   界面只给一条不打断的提示（含方案文件路径：用户事后可看可改可中止）。自动模式关着时照旧弹方案
+        //   审批模态（下方原逻辑逐字节不变）。
+        if (autoModeRef.current) {
+            const planFile = planFilePath(sid);
+            planModeRef.current = false;
+            pushInfo(S.autoPlanApproved(planFile));
+            await runOnce(sid, `（用户已批准以下方案，请严格按方案开始实现）：\n\n${plan}`, false, true);
+            return true;
+        }
         const res = await setPlan(plan);
         if (res.action === 'accept') {
             // ★ 批准瞬间即退出计划模式（2026-12-25 与 VSCode host 同款修复）：旧代码在调用点等实现轮
