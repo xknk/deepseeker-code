@@ -185,25 +185,25 @@ describe("大文件按片带（最长的一片都超过单份上限）", () => {
         ...unit("h5", "read_file", { path: "原型/big.html", start_line: 400, end_line: 470 }, 4000),
     ];
 
-    it("方案没给行区间：最近读过的片优先；放不下的片跳过、继续带更早的，带够每文件预算为止；不再整个落空", () => {
-        assert.ok(4000 + 4800 + 11000 <= PLAN_CITED_KEEP_PER_FILE_CHARS && 4000 + 4800 + 11000 + 18000 > PLAN_CITED_KEEP_PER_FILE_CHARS, "夹具前提：最近两片加较早读的 11000 片带得下，再加 18000 的大片带不下");
+    it("方案没给行区间：最近读过的片段优先（被别的片段完整包含的重读不单独占位），带够每文件预算为止；不再整个落空", () => {
+        // 夹具里 h5 [400,470] 被 h4 [385,470] 完整包含：由 h4 代表；余量按最近优先补 h3（4800 + 18000 ≤ 每文件预算）
         const out = decayOldToolResults(withTail(bigFile()), { citedPaths: ["原型/big.html"] });
         assert.ok(isFolded(toolOf(out, "h1")), "超单份上限的那一片仍带不进来");
-        assert.equal(toolOf(out, "h5").content, "x".repeat(4000), "最近读的一片优先带");
-        assert.equal(toolOf(out, "h4").content, "x".repeat(4800), "次近的一片接着带");
-        assert.equal(toolOf(out, "h2").content, "x".repeat(11000), "18000 的大片装不下：跳过它，继续带更早的、装得下的片");
-        assert.ok(isFolded(toolOf(out, "h3")), "装不下的大片不带");
+        assert.equal(toolOf(out, "h4").content, "x".repeat(4800), "最近读的片段先带");
+        assert.equal(toolOf(out, "h3").content, "x".repeat(18000), "余量接着带次近的片段");
+        assert.ok(isFolded(toolOf(out, "h5")) && isFolded(toolOf(out, "h2")), "被 h4 包含的重读不单独占位；预算装不下的片段不带");
     });
 
     it("方案给了行区间：覆盖这些区间的片优先（哪怕读得早）；没有任何读取覆盖时退回最近优先", () => {
         const tot = planKeepBudget(100_000).total;                         // 每文件预算 12500：带了一片就带不下第二片
-        const plain = decayOldToolResults(withTail(bigFile()), { citedPaths: ["原型/big.html"], keepTotalChars: tot });
-        assert.equal(toolOf(plain, "h5").content, "x".repeat(4000), "没给区间：最近读过的小片先带");
-        assert.ok(isFolded(toolOf(plain, "h2")), "没给区间：较早读的片轮不到");
-        const ranged = decayOldToolResults(withTail(bigFile()), { citedPaths: ["原型/big.html"], citedRanges: { "原型/big.html": [[988, 1161]] }, keepTotalChars: tot });
+        const opts = (citedRanges?: Record<string, [number, number][]>): any => ({ citedPaths: ["原型/big.html"], keepTotalChars: tot, citedRanges });
+        const plain = decayOldToolResults(withTail(bigFile()), opts());
+        assert.equal(toolOf(plain, "h4").content, "x".repeat(4800), "没给区间：最近读的片段先带（h5 被 h4 包含，不单独占位）");
+        assert.ok(isFolded(toolOf(plain, "h2")) && isFolded(toolOf(plain, "h5")), "没给区间：较早读的片段轮不到");
+        const ranged = decayOldToolResults(withTail(bigFile()), opts({ "原型/big.html": [[988, 1161]] }));
         assert.equal(toolOf(ranged, "h2").content, "x".repeat(11000), "覆盖方案点名区间的片先带（读得早也先带）");
-        assert.ok(isFolded(toolOf(ranged, "h5")) && isFolded(toolOf(ranged, "h4")), "额度被点名区间的片占去：其余的不带");
-        const uncovered = decayOldToolResults(withTail(bigFile()), { citedPaths: ["原型/big.html"], citedRanges: { "原型/big.html": [[2000, 2100]] }, keepTotalChars: tot });
+        assert.ok(isFolded(toolOf(ranged, "h4")) && isFolded(toolOf(ranged, "h5")), "额度被点名区间的片占去：其余的不带");
+        const uncovered = decayOldToolResults(withTail(bigFile()), opts({ "原型/big.html": [[2000, 2100]] }));
         for (const id of ["h1", "h2", "h3", "h4", "h5"]) assert.equal(toolOf(uncovered, id).content, toolOf(plain, id).content, `${id}：与没给区间时一致`);
     });
 
@@ -248,16 +248,82 @@ describe("大文件按片带（最长的一片都超过单份上限）", () => {
         assert.ok(isFolded(toolOf(out, `f${n}`)), "大文件的片占去的额度不重复发放");
     });
 
-    it("最长的一片在单份上限内的文件不因按片规则多带：仍只留最长的一份", () => {
+    it("整份读过的文件带最近一次整份；同文件其余读取（更早的整份、分片）照常衰减", () => {
         const out = decayOldToolResults(withTail([
+            ...unit("w1", "read_file", { path: "docs/api.md" }, 9000),
+            ...unit("s1", "read_file", { path: "docs/api.md", start_line: 120, end_line: 280 }, 5000),
+            ...unit("w2", "read_file", { path: "docs/api.md" }, 9500),
+        ]), { citedPaths: ["docs/api.md"] });
+        assert.equal(toolOf(out, "w2").content, "x".repeat(9500), "最近一次整份");
+        assert.ok(isFolded(toolOf(out, "w1")) && isFolded(toolOf(out, "s1")));
+    });
+
+    it("只读过片段的文件（从没整份读过）：各片段都带；被另一片段完整包含的重复读取不单独占位；预算不够时最近读过的优先", () => {
+        const frags = [
             ...unit("k1", "read_file", { path: "docs/mid.md", start_line: 1, end_line: 300 }, 9000),
-            ...unit("k2", "read_file", { path: "docs/mid.md", start_line: 120, end_line: 280 }, 5000),
+            ...unit("k2", "read_file", { path: "docs/mid.md", start_line: 120, end_line: 280 }, 5000),     // 被 k1 完整包含
             ...unit("k3", "read_file", { path: "docs/mid.md", start_line: 400, end_line: 520 }, 6000),
-        ]), { citedPaths: ["docs/mid.md"] });
-        assert.equal(toolOf(out, "k1").content, "x".repeat(9000));
-        assert.ok(isFolded(toolOf(out, "k2")) && isFolded(toolOf(out, "k3")));
+            ...unit("k4", "read_file", { path: "docs/mid.md", start_line: 600, end_line: 720 }, 8000),
+        ];
+        const out = decayOldToolResults(withTail(frags), { citedPaths: ["docs/mid.md"] });
+        for (const [id, len] of [["k1", 9000], ["k3", 6000], ["k4", 8000]] as [string, number][]) assert.equal(toolOf(out, id).content.length, len, `${id} 带上（合计 23000 ≤ 每文件预算 24000）`);
+        assert.ok(isFolded(toolOf(out, "k2")), "被另一片段完整包含的重复读取不单独占位");
+        const tight = decayOldToolResults(withTail(frags), { citedPaths: ["docs/mid.md"], keepTotalChars: 40_000 });   // 每文件预算 10000
+        assert.equal(toolOf(tight, "k4").content.length, 8000, "预算不够：最近读过的片段优先");
+        assert.ok(isFolded(toolOf(tight, "k1")) && isFolded(toolOf(tight, "k2")) && isFolded(toolOf(tight, "k3")), "其余片段带不下");
+    });
+
+    it("用 shell 命令分片读的文件（结果没有行区间）：方案给了行区间也按片带，不只带最长的一片", () => {
+        const sed = (id: string, lines: string, len: number): any[] => unit(id, "run_command", { command: `sed -n ${lines}p 原型/big.html` }, len);
+        // 读取先后：c3（最早）→ c1 → c2（最近）。只带最长一片的话带的是 c3，方案引用的两个区间都落空
+        const msgs: any[][] = [...sed("c3", "470,700", 18000), ...sed("c1", "387,470", 4800), ...sed("c2", "988,1161", 11000)];
+        const out = decayOldToolResults(withTail(msgs), { citedPaths: ["原型/big.html"], citedRanges: { "原型/big.html": [[387, 470], [988, 1161]] } });
+        assert.equal(toolOf(out, "c2").content.length, 11000, "最近读的片段先带");
+        assert.equal(toolOf(out, "c1").content.length, 4800, "方案引用的另一段也带上");
+        assert.ok(isFolded(toolOf(out, "c3")), "每文件预算装不下的大片段不带");
     });
 });
+
+    /** 一份带行号的整份读取结果：首行文件头 + 每行「行号: 内容」。 */
+    const numbered = (lines: number, width = 60): string => ["[File: D:\\proj\\原型\\big.html | Lines 1-" + lines + "]",
+        ...Array.from({ length: lines }, (_, i) => String(i + 1).padStart(6) + ": " + "y".repeat(width))].join("\n");
+
+    it("整份读取超过单份上限、方案给了行区间：从那次整份读取里按行区间截摘录带过去（不读磁盘，就是模型当时看到的内容）", () => {
+        assert.ok(numbered(2000).length > PER, "夹具前提：整份超过单份上限");
+        const msgs: any[][] = [[{ role: "assistant", content: null, tool_calls: [call("w1", "read_file", { path: "D:\\proj\\原型\\big.html" })] }, { role: "tool", tool_call_id: "w1", content: numbered(2000) }]];
+        const out = decayOldToolResults(withTail(msgs), { citedPaths: ["原型/big.html"], citedRanges: { "原型/big.html": [[1500, 1510], [1990, 2000]] } });
+        const kept = toolOf(out, "w1").content;
+        assert.ok(!isFolded(toolOf(out, "w1")) && kept.length < PER, "换成摘录：远小于整份");
+        assert.ok(kept.startsWith("[File: D:\\proj\\原型\\big.html | Lines 1-2000]"), "保留文件头");
+        assert.ok(kept.includes("系统摘录：方案点名的行区间 1500-1510、1990-2000，共 22 行"), "注明是摘录与范围（两个闭区间各 11 行）");
+        for (const n of [1500, 1510, 1990, 2000]) assert.ok(kept.includes("\n" + String(n).padStart(6) + ": "), `第 ${n} 行在`);
+        for (const n of [1, 1499, 1511, 1989]) assert.ok(!kept.includes("\n" + String(n).padStart(6) + ": "), `第 ${n} 行不在`);
+    });
+
+    it("整份太大但方案没给行区间、或结果不是带行号的格式：无从截摘录，照常衰减", () => {
+        const plain: any[][] = [[{ role: "assistant", content: null, tool_calls: [call("w1", "read_file", { path: "docs/big.md" })] }, { role: "tool", tool_call_id: "w1", content: numbered(2000) }]];
+        assert.ok(isFolded(toolOf(decayOldToolResults(withTail(plain), { citedPaths: ["docs/big.md"] }), "w1")), "没给行区间");
+        const unnumbered: any[][] = [[{ role: "assistant", content: null, tool_calls: [call("w2", "read_file", { path: "docs/raw.md" })] }, { role: "tool", tool_call_id: "w2", content: "z".repeat(PER + 10) }]];
+        assert.ok(isFolded(toolOf(decayOldToolResults(withTail(unnumbered), { citedPaths: ["docs/raw.md"], citedRanges: { "docs/raw.md": [[1, 10]] } }), "w2")), "截不出行号");
+    });
+
+    it("同一文件的几种路径写法（绝对 / 相对）按方案里的写法归并：共用一份每文件预算", () => {
+        const out = decayOldToolResults(withTail([
+            ...unit("p1", "read_file", { path: "D:\\proj\\docs\\api.md", start_line: 1, end_line: 100 }, 9000),
+            ...unit("p2", "read_file", { path: "docs/api.md", start_line: 200, end_line: 300 }, 9000),
+            ...unit("p3", "read_file", { path: "docs/api.md", start_line: 400, end_line: 500 }, 9000),
+        ]), { citedPaths: ["docs/api.md"] });
+        assert.equal(toolOf(out, "p3").content.length, 9000); assert.equal(toolOf(out, "p2").content.length, 9000, "最近的两片先占额度");
+        assert.ok(isFolded(toolOf(out, "p1")), "换了一种路径写法也是同一个文件：第三片超出每文件预算，不带");
+    });
+
+    it("读在写之前就算过期，写入与读取的路径写法不同也算", () => {
+        const out = decayOldToolResults(withTail([
+            ...unit("r1", "read_file", { path: "D:\\proj\\src\\a.ts" }, 9000),
+            [{ role: "assistant", content: null, tool_calls: [call("w1", "edit_file", { path: "src/a.ts", old_str: "a", new_str: "b" })] }, { role: "tool", tool_call_id: "w1", content: "ok" }],
+        ]), { citedPaths: ["src/a.ts"] });
+        assert.ok(isFolded(toolOf(out, "r1")), "用绝对路径读、用相对路径写：那次读取已过期");
+    });
 
 describe("触发面二带什么：上一个 run 读过的文件内容", () => {
     const allIds = (msgs: any[][]): Set<string> => new Set(msgs.flat().filter((m) => m.role === "tool").map((m) => m.tool_call_id));

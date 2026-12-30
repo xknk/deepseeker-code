@@ -26,10 +26,14 @@ import { recoverSession, repairOrphanToolCalls, RecoveryReport } from "./recover
 //   调研读过的原文进不了下一个 run——而下一步要照着这些既有代码写，只能逐个重读，首笔迟迟落不下去
 //   （真实任务取证：首写前 17 轮几乎全是重读；事故催办 run 首写前读 33 次、29 次是重读，第 81 轮才动笔）。
 // ★ 规则（只对下面 ⑥⑦ 两种「接着干」的 run 生效；其它 run 的衰减与改造前逐字节一致）。
-//   ① 方案点名的文件（方案里带目录的路径）：留调研读到的最完整的一份；同一文件的其余分片照常衰减（全留白占窗口）。
-//      方案是调研与实现之间的契约：方案点名了什么，就把调研读到的什么带进实现。
-//   ② 大文件（最长的一片都超过单份上限，调研只能分片读）：按片带——方案给了行区间的，先带覆盖这些区间的片；
-//      没给或还有余量时，最近读过的片优先。同一区间重复读只带一次。
+//   ① 方案点名的文件（方案里带目录的路径）——方案是调研与实现之间的契约：方案点名了什么，就把调研读到的什么带进实现。
+//      整份读过的带最近一次整份，同文件其余读取照常衰减（全留白占窗口）。
+//   ② 没能带整份的，两种情形：
+//      · 整份读取超过单份上限、而方案给了行区间 → 从那次整份读取里按行区间截摘录带过去（excerptByLineRanges；数据就在
+//        转录里，也正是模型当时看到的内容）；
+//      · 只读了片段（按行区间读，或用 shell 命令分片读）→ 按片带：方案给了行区间的，先带覆盖这些区间的片；没给或还有
+//        余量时，最近读过的片优先。被另一片段完整包含的重读不单独占位，带够每文件预算为止。
+//      同一文件的几种路径写法（绝对 / 相对）按方案里的写法归并，共用一份每文件预算。
 //   ③ 触发面二带什么：只带上一个 run（纯调研）读过的文件内容，最近读过的优先、每文件一份——调研读的就是接下来要动的
 //      文件，带得准；搜索 / 目录 / 命令结果不参与。触发面一不带「方案没点名的文件」：拿真实会话模拟过，按最近读取去猜
 //      下一步要用什么，带进来的文件里七成本 run 用不到，白占窗口；方案没点到的，入口句要求它写上路径（治源头）。
@@ -248,18 +252,43 @@ type CitedRanges = Record<string, [number, number][]>;
  *  - keepTotalChars：总量额度（字符），随窗口算出来（planKeepBudget）；缺省按全局缺省窗口算。
  *  - citedRanges：点名路径 → 行区间（大文件选片用）。 */
 export type HandoffKeepOptions = { planFace?: boolean; citedPaths?: string[]; citedRanges?: CitedRanges; restrictTo?: Set<string> | null; keepTotalChars?: number };
-/** 一次可保留的读取：tool_call id、结果长度、时序号（单元号与单元内序，定先后）、read_file 的起止行（没有则 null）。 */
-type KeepRead = { id: string; len: number; seq: number; range: [number, number] | null };
+/** 一次可保留的读取：tool_call id、结果长度、时序号（单元号与单元内序，定先后）、read_file 的起止行（没有则 null）、
+ *  是否整份读取（read_file 类且不带起止行；shell 命令的输出算不上整份）。 */
+type KeepRead = { id: string; len: number; seq: number; range: [number, number] | null; whole: boolean };
+/** 交接保留的选片结果：ids = 原样保留的 tool_call_id；excerpts = 需要改写成摘录的（整份太大、按方案行区间截）。 */
+type KeepPick = { ids: Set<string>; excerpts: Map<string, string> };
+/** 从整份读取的结果里按行区间截摘录。结果格式：首行「[File: 路径 | Lines a-b]」之类（可能有前置提示行）+ 每行
+ *  「行号: 内容」。行号按每行开头的「数字 + 冒号」认；一行都截不出 → 空串。带不进上限的行从截断处停。 */
+export const excerptByLineRanges = (content: string, ranges: [number, number][], maxChars: number): string => {
+    const picked: string[] = [];
+    let header = '', used = 0;
+    for (const line of content.split('\n')) {
+        const m = /^\s*(\d+): ?/.exec(line);
+        if (!m) { if (!header && line.startsWith('[')) header = line; continue; }
+        const n = Number(m[1]);
+        if (!ranges.some(([s, e]) => n >= s && n <= e)) continue;
+        if (used + line.length + 1 > maxChars) break;
+        picked.push(line);
+        used += line.length + 1;
+    }
+    if (!picked.length) return '';
+    const label = ranges.map(([s, e]) => (s === e ? String(s) : `${s}-${e}`)).join('、');
+    return [header, `[系统摘录：方案点名的行区间 ${label}，共 ${picked.length} 行；其余行已折叠，需要时按行区间重读]`, ...picked].join('\n');
+};
 /** 选出不折叠的 tool_call_id（规则见文件头 ①～⑤）：点名文件按首次出现顺序占总量额度；触发面二另带上一个 run 读过的
  *  文件、最近读过的优先。放不下的跳过、继续看后面的——不让一个放不下的大文件把排在它后面的都挡住。 */
-const pickHandoffKeepIds = (units: Msg[][], cutoffUnitIdx: number, keep: HandoffKeepOptions, budget: { total: number; perFile: number; recent: number }): Set<string> => {
+const pickHandoffKeepIds = (units: Msg[][], cutoffUnitIdx: number, keep: HandoffKeepOptions, budget: { total: number; perFile: number; recent: number }): KeepPick => {
     const citedPaths = keep.citedPaths || [];
     const seqOf = (u: number, k: number): number => u * 1_000_000 + k;
     const lenOf = new Map<string, number>();
-    const lastWrite = new Map<string, number>();   // 文件 → 最后一次写入的时序号
+    const textOf = new Map<string, string>();
+    const lastWrite = new Map<string, number>();   // 文件的路径键 → 最后一次写入的时序号
     for (let u = 0; u < units.length; u++) for (const m of units[u]) {
         const mm = m as any;
-        if (mm.role === 'tool' && typeof mm.tool_call_id === 'string') lenOf.set(mm.tool_call_id, typeof mm.content === 'string' ? mm.content.length : 0);
+        if (mm.role === 'tool' && typeof mm.tool_call_id === 'string') {
+            lenOf.set(mm.tool_call_id, typeof mm.content === 'string' ? mm.content.length : 0);
+            if (typeof mm.content === 'string') textOf.set(mm.tool_call_id, mm.content);
+        }
         const calls: any[] = mm?.tool_calls;
         if (!Array.isArray(calls)) continue;
         for (let k = 0; k < calls.length; k++) {
@@ -270,8 +299,16 @@ const pickHandoffKeepIds = (units: Msg[][], cutoffUnitIdx: number, keep: Handoff
             if (file) lastWrite.set(file, seqOf(u, k));
         }
     }
+    /** 两个路径键指向同一个文件：互为后缀即算（同一个文件常混用绝对 / 相对、正反斜杠几种写法）。 */
+    const sameFile = (a: string, b: string): boolean => a.endsWith(b) || b.endsWith(a);
+    /** 读在写之前：内容已过期（以磁盘为准）。写入与读取的路径写法可以不同。 */
+    const stale = (file: string, seq: number): boolean => {
+        for (const [written, at] of lastWrite) if (at >= seq && sameFile(written, file)) return true;
+        return false;
+    };
     const citedOf = (file: string): string[] => citedPathsOf(file, citedPaths);
-    // 保留区之前各单元里的读取 → 文件键：各次读取（时间顺序）。点名文件与触发面二的文件内容读取分两批。
+    // 保留区之前各单元里的读取 → 文件键：各次读取（时间顺序）。点名文件按方案里的写法归并（同一文件的几种路径写法并到一起，
+    // 共用一份每文件预算）；触发面二的文件读取按读取时的写法。两批分开。
     const citedReads = new Map<string, KeepRead[]>();   // Map 保插入序=文件首次出现顺序
     const otherReads = new Map<string, KeepRead[]>();
     for (let u = 0; u < cutoffUnitIdx; u++) for (const m of units[u]) {
@@ -285,61 +322,78 @@ const pickHandoffKeepIds = (units: Msg[][], cutoffUnitIdx: number, keep: Handoff
             const file = toolCallFileKey(name, args);
             if (!file) continue;
             const seq = seqOf(u, k);
-            if ((lastWrite.get(file) ?? -1) >= seq) continue;                 // 读在写之前：内容已过期，以磁盘为准
-            const cited = citedOf(file).length > 0;
-            if (!cited && !READ_FILE_TOOLS.test(name)) continue;             // 搜索 / 目录 / 命令结果不参与触发面二
-            if (keep.restrictTo && !keep.restrictTo.has(tc?.id)) continue;    // 触发面二：只带上一个 run 的读取
+            if (stale(file, seq)) continue;                                      // 读在写之前：内容已过期
+            const cited = citedOf(file);
+            if (!cited.length && !READ_FILE_TOOLS.test(name)) continue;           // 搜索 / 目录 / 命令结果不参与触发面二
+            if (keep.restrictTo && !keep.restrictTo.has(tc?.id)) continue;        // 触发面二：只带上一个 run 的读取
             const start = Number(args.start_line), end = Number(args.end_line);
             const range: KeepRead['range'] = Number.isFinite(start) && start > 0 ? [start, Number.isFinite(end) && end >= start ? end : start] : null;
-            const read: KeepRead = { id: tc.id, len: lenOf.get(tc?.id) || 0, seq, range };
-            const target = cited ? citedReads : otherReads;
-            const list = target.get(file);
-            if (list) list.push(read); else target.set(file, [read]);
+            const read: KeepRead = { id: tc.id, len: lenOf.get(tc?.id) || 0, seq, range, whole: READ_FILE_TOOLS.test(name) && !(start > 0) };
+            const target = cited.length ? citedReads : otherReads;
+            const key = cited.length ? cited[0] : file;
+            const list = target.get(key);
+            if (list) list.push(read); else target.set(key, [read]);
         }
     }
     const tiny = appConfig.BOUNDARY_TOOL_KEEP_CHARS;
-    const ids = new Set<string>();
+    const pick: KeepPick = { ids: new Set<string>(), excerpts: new Map<string, string>() };
     let total = 0;
     /** 为一个文件选片并记账，返回占用的总量额度（字符；0 = 没带上）。cap = 这一批另有的额度上限；
      *  skipTiny = 不超过折叠阈值的短结果不占额度（它们本来就不会被折叠）。 */
-    const take = (file: string, list: KeepRead[], cap: number, skipTiny: boolean): number => {
-        const longest = Math.max(0, ...list.map(r => r.len));
-        if (longest <= 0 || (skipTiny && longest <= tiny)) return 0;
+    const take = (key: string, list: KeepRead[], cap: number, skipTiny: boolean): number => {
         const room = Math.min(cap, budget.total - total);
-        if (longest <= budget.perFile) {
-            // 常态：最长的一份在单份上限内 → 只留它（同文件其余分片照常衰减）
-            if (longest > room) return 0;
-            total += longest;
-            ids.add(list.find(r => r.len === longest)!.id);
-            return longest;
+        const usable = (r: KeepRead): boolean => r.len > 0 && r.len <= budget.perFile && !(skipTiny && r.len <= tiny);
+        // ① 整份读过的带整份（最近一次；整份超过单份上限的不算整份），同文件其余读取照常衰减
+        const whole = list.filter((r) => r.whole && usable(r)).sort((a, b) => b.seq - a.seq)[0];
+        if (whole) {
+            if (whole.len > room) return 0;
+            total += whole.len;
+            pick.ids.add(whole.id);
+            return whole.len;
         }
-        // 大文件：先带覆盖方案点名行区间的片，其余按最近读取优先；稳定排序保证组内仍是最近优先。
-        // 每片 ≤ 单份上限、合计 ≤ 每文件预算、与大伙共用总量额度。与已选分片同行区间的重复读取不重复带。
-        const want = citedOf(file).flatMap((c) => (keep.citedRanges || {})[c] || []);
+        const want = citedOf(key).flatMap((c) => (keep.citedRanges || {})[c] || []);
+        // ② 整份读取超过单份上限、而方案给了行区间：从那次整份读取里按行区间截摘录带过去——数据就在转录里，
+        //    不必读磁盘，也正是模型当时看到的内容。截不出行号（结果不是带行号的格式）再退到按片带。
+        const oversized = list.filter((r) => r.whole && r.len > budget.perFile).sort((a, b) => b.seq - a.seq)[0];
+        if (oversized && want.length) {
+            const text = excerptByLineRanges(textOf.get(oversized.id) || '', want, Math.min(budget.perFile, room));
+            if (text) {
+                total += text.length;
+                pick.ids.add(oversized.id);
+                pick.excerpts.set(oversized.id, text);
+                return text.length;
+            }
+        }
+        // ③ 没整份读过——只读了片段（按行区间读，或用 shell 命令分片读）——按片带：先带覆盖方案点名行区间的片，其余按最近
+        //    读取优先；稳定排序保证组内仍是最近优先。每片 ≤ 单份上限、合计 ≤ 每文件预算、与大伙共用总量额度。
         const covers = (r: KeepRead): boolean => r.range !== null && want.some(([s, e]) => r.range![0] <= e && r.range![1] >= s);
-        const ordered = [...list].sort((a, b) => b.seq - a.seq).sort((a, b) => Number(covers(b)) - Number(covers(a)));
+        // 被另一片段完整包含的读取不单独参与——它那一段由包含它的片段代表。否则最近重读的小区间排在前面，
+        // 会把包含它的大区间挤出预算，结果只带了小区间、丢了上下文。
+        const outermost = (r: KeepRead): boolean => r.range === null || !list.some((o) => o !== r && usable(o)
+            && o.range !== null && o.range[0] <= r.range![0] && o.range[1] >= r.range![1] && (o.range[0] < r.range![0] || o.range[1] > r.range![1]));
+        const ordered = [...list].sort((a, b) => b.seq - a.seq).sort((a, b) => Number(covers(b)) - Number(covers(a))).filter(outermost);
         const covered: [number, number][] = [];
         let used = 0;
         for (const r of ordered) {
-            if (r.len <= 0 || r.len > budget.perFile || (skipTiny && r.len <= tiny)) continue;
+            if (!usable(r)) continue;
             if (r.range && covered.some(([s, e]) => r.range![0] >= s && r.range![1] <= e)) continue;
             if (used + r.len > budget.perFile || used + r.len > room) continue;   // 这一片放不下：跳过，继续看更早的片
             used += r.len;
-            ids.add(r.id);
+            pick.ids.add(r.id);
             if (r.range) covered.push(r.range);
         }
         total += used;
         return used;
     };
-    // ①② 触发面一：点名文件按首次出现顺序占总量额度
-    for (const [file, list] of citedReads) take(file, list, Infinity, false);
-    // ③ 触发面二：上一个 run 读过的文件，最近读过的优先
+    // 触发面一：点名文件按首次出现顺序占总量额度
+    for (const [key, list] of citedReads) take(key, list, Infinity, false);
+    // 触发面二：上一个 run 读过的文件，最近读过的优先
     if (keep.restrictTo) {
         const lastSeq = (list: KeepRead[]): number => Math.max(...list.map(r => r.seq));
         let recentLeft = Math.min(budget.recent, budget.total - total);
-        for (const [file, list] of [...otherReads].sort((a, b) => lastSeq(b[1]) - lastSeq(a[1]))) recentLeft -= take(file, list, recentLeft, true);
+        for (const [key, list] of [...otherReads].sort((a, b) => lastSeq(b[1]) - lastSeq(a[1]))) recentLeft -= take(key, list, recentLeft, true);
     }
-    return ids;
+    return pick;
 };
 /** user 消息的文本视图（string 或 parts 里的 text 段）。 */
 const userTextOf = (m: Msg | null | undefined): string => {
@@ -397,14 +451,18 @@ export const decayOldToolResults = (msgs: Msg[], opts?: HandoffKeepOptions): Msg
     // ★ 交接保留（见文件头）：触发面成立时，方案点名的文件 / 最近读过的文件不折叠。
     //   总开关关着、opts 缺省或两个触发面都不成立 → 空集，下方行为与改造前逐字节一致。
     const keepOn = !!opts && appConfig.handoffKeep && (opts.planFace || !!opts.citedPaths?.length || !!opts.restrictTo?.size);
-    const keepFullIds = keepOn
+    const keepPick: KeepPick = keepOn
         ? pickHandoffKeepIds(units, cutoffUnitIdx, { ...opts!, citedPaths: opts!.citedPaths || [] }, keepBudgetOf(opts!.keepTotalChars ?? planKeepBudget().total))
-        : new Set<string>();
+        : { ids: new Set<string>(), excerpts: new Map<string, string>() };
+    const keepFullIds = keepPick.ids;
     return msgs.map((m) => {
         if (!oldRefs.has(m)) return m;
         const mm = m as any;
         if (mm.role === 'tool' && decayIds.has(mm.tool_call_id) && typeof mm.content === 'string' && mm.content.length > keep) {
-            if (keepFullIds.has(mm.tool_call_id)) return m;   // 交接保留选中的结果：原样保留
+            if (keepFullIds.has(mm.tool_call_id)) {   // 交接保留选中的结果：原样保留（整份太大、按方案行区间截了摘录的换成摘录）
+                const excerpt = keepPick.excerpts.get(mm.tool_call_id);
+                return excerpt ? { ...mm, content: excerpt } as Msg : m;
+            }
             // ★ 折叠头走防劈代理对切法（见 sliceHeadNoSplit 注释，2026-11-13 事故）
             const head = sliceHeadNoSplit(mm.content, keep);
             // ★ 提示与摘要槽头部引导（truncate.ts）同口径：先 recall 检索、with_full 取存档原文，
