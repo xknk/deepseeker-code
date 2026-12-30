@@ -153,11 +153,11 @@ export const PLAN_WRAP_FIRM_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_FIRM)
 export const PLAN_WRAP_SOFT_ROUNDS = Number(process.env.DEEP_SEEK_PLAN_WRAP_SOFT_ROUNDS) || 30;
 export const PLAN_WRAP_FIRM_ROUNDS = Number(process.env.DEEP_SEEK_PLAN_WRAP_FIRM_ROUNDS) || 45;
 const PLAN_WRAP_SOFT_TEXT = (pct: number): string =>
-    `调研已用掉上下文窗口的约 ${pct}%。请开始收敛：基于已掌握的信息整理并提交方案（exit_plan_mode）；还有零散事实没查清的，写进方案的「待确认」项，留到实现阶段补查，不要继续扩大检索。再读下去会触发压缩，已读的原文会被归档。方案全文控制在 5000 字以内：要参照的既有代码写出带目录的路径与行区间即可，不必把原文抄进方案。`;
+    `调研已用掉上下文窗口的约 ${pct}%。请开始收敛：基于已掌握的信息整理并提交方案（exit_plan_mode）；还有零散事实没查清的，写进方案的「待确认」项，留到实现阶段补查，不要继续扩大检索。再读下去会触发压缩，已读的原文会被归档。方案全文控制在 5000 字以内：要参照的既有代码写出带目录的文件路径即可，不必把原文抄进方案。`;
 const PLAN_WRAP_FIRM_TEXT = (pct: number): string =>
     `（再次提醒）调研已用掉约 ${pct}%，请立即提交方案；未查明项列入「待确认」。`;
 const PLAN_WRAP_SOFT_ROUNDS_TEXT = (n: number): string =>
-    `调研已经进行了 ${n} 轮。请开始收敛：基于已掌握的信息整理并提交方案（exit_plan_mode）；还有零散事实没查清的，写进方案的「待确认」项，留到实现阶段补查，不要继续扩大检索。方案全文控制在 5000 字以内：要参照的既有代码写出带目录的路径与行区间即可，不必把原文抄进方案。`;
+    `调研已经进行了 ${n} 轮。请开始收敛：基于已掌握的信息整理并提交方案（exit_plan_mode）；还有零散事实没查清的，写进方案的「待确认」项，留到实现阶段补查，不要继续扩大检索。方案全文控制在 5000 字以内：要参照的既有代码写出带目录的文件路径即可，不必把原文抄进方案。`;
 const PLAN_WRAP_FIRM_ROUNDS_TEXT = (n: number): string =>
     `（再次提醒）调研已进行 ${n} 轮，请立即提交方案；未查明项列入「待确认」。`;
 
