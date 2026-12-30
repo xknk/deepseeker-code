@@ -21,6 +21,9 @@ export const AGENT_STRINGS = {
         // ★ 卡 2（计划模式对齐 Claude Code 2026-12-30）：方案文件是方案的唯一事实源
         planFileMissing: (p: string) => `没找到方案文件 ${p}：请先把方案写进去再调用（新建用 write_file、补充用 edit_file）。`,
         planExitSubmittedFromFile: (p: string) => `✅ [计划模式] 已从方案文件读取实现方案（${p}），等待用户审批后进入实现阶段。`,
+        // ★ 卡 3（计划模式对齐 Claude Code 2026-12-30）：调研停滞暂停读取
+        planResearchPausedReject: (n: number) => `调研已 ${n} 轮，最近几乎没有读到新文件，已暂停读取。请二选一：① 任务确实复杂、需要继续调研 → 调用 ask_question 让用户决定；② 调用 exit_plan_mode 提交方案，没查清的写进「待确认」。`,
+        planResearchForceFinal: (n: number) => `已中止：计划模式调研 ${n} 轮仍未提交方案。已写进方案文件的内容都还在。你可以：① 说「出方案」，我按现有内容提交；② 补充说明还要查什么；③ 让我跳过计划模式直接实现。`,
         // —— 通用占位 ——
         abortedNotExecuted: "（已中止，未执行）",
         skippedAfterTerminal: "（已跳过：终结类工具之后的并行调用未执行）",
@@ -101,6 +104,9 @@ export const AGENT_STRINGS = {
         // ★ Card 2 (plan mode aligned with Claude Code, 2026-12-30): the plan file is the single source of truth
         planFileMissing: (p: string) => `Plan file not found at ${p}: write your plan into it first (create with write_file, extend with edit_file), then call again.`,
         planExitSubmittedFromFile: (p: string) => `✅ [Plan mode] Implementation plan read from the plan file (${p}); entering user approval before implementation.`,
+        // ★ Card 3 (plan mode aligned with Claude Code, 2026-12-30): research stalled — reads paused
+        planResearchPausedReject: (n: number) => `Research has run ${n} rounds and almost no new files have been read recently; reads are now paused. Pick one: (1) the task genuinely needs more research → call ask_question and let the user decide; (2) call exit_plan_mode to submit the plan, putting unresolved items under "to confirm".`,
+        planResearchForceFinal: (n: number) => `Stopped: after ${n} rounds of plan-mode research no plan has been submitted. Everything already written into the plan file is preserved. You can: (1) say "submit the plan" and I will submit what we have; (2) tell me what else to look into; (3) skip plan mode and implement directly.`,
         // —— generic placeholders ——
         abortedNotExecuted: "(aborted, not executed)",
         skippedAfterTerminal: "(skipped: parallel calls after a terminal tool were not executed)",

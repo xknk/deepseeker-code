@@ -186,6 +186,43 @@ const PLAN_WRITE_SOFT_TEXT = (n: number): string =>
 const PLAN_WRITE_FIRM_TEXT = (n: number): string =>
     `（再次提醒）已连续 ${n} 轮只读、零写入。请立即创建方案清单里的第一个文件；确有必须先查清才能动笔的，先用一句话说明在查什么、还差什么。`;
 
+// —— 调研停滞暂停读取（planResearchClosed，2026-12-30 计划模式对齐 Claude Code，卡 3）——
+//   病理：glm-5.3 计划模式只读调研收不住（同一真实任务 66 / 46 / 81 轮），轮数提醒与提示词都压不住
+//   （强提醒后多数轮思考 0 字）。判据是「又长又没进展」而非轮数封盘——复杂任务只要还在读新文件，
+//   没有任何机制打断它；「瞎转」（重读旧文件）才触发，且触发后是**让用户决定**（暂停读取 + 两条出路），
+//   不是替用户掐断。
+//   判据（调度器内，仅计划模式主循环）：目标 = 读取/搜索/列目录类调用的 path（归一；无 path 的搜索取检索词
+//   兜底、run_command 取命令串——与离线回放口径一致），目标在本 run 首次出现记「新」；滑窗 = 最近
+//   PLAN_STALL_WINDOW(15) 个有目标调用的轮，窗内调用数 ≥ PLAN_STALL_MIN_CALLS(8) 才算，新目标占比 <
+//   PLAN_STALL_LOW(0.40) 记一次「停滞」，连续 PLAN_STALL_STREAK(2) 轮才成立；暂停读取成立 = 已完成轮数 ≥
+//   PLAN_STALL_MIN_ROUNDS(45) 且停滞成立（锁存）。成立后计划门禁拒绝读取/搜索/命令类工具（planToolAllowed
+//   放行面里除 ask_question / todo_write / recall 之外都拒），方案文件写、exit_plan_mode、ask_question 照常
+//   可用；独立拒绝计数（runAgent 侧，不碰 PLAN_REJECT），达 PLAN_RESEARCH_FORCE_AT(4) 仍没交方案也没问 →
+//   轮边界强制收尾（stopReason='limit'）。ask_question 成功回执 → 解除暂停、清空滑窗重计，每 run 最多
+//   PLAN_RESEARCH_REOPEN_MAX(2) 次。
+//   离线回放（D:/tmp/drift-exp-1229/plan-stall-replay.mjs，规格 §六）：应触发 glm53-new 第 51 轮 /
+//   glm53-prompt 第 61 轮（规格预期约 50 / 55~60，±2 内）；不应触发的 6 条复测转录 + 9 条真实计划调研
+//   全部零停滞轮（含 MIN=30 更严口径）。env DEEP_SEEK_PLAN_STALL_WINDOW / _MIN_CALLS / _LOW / _STREAK /
+//   _MIN_ROUNDS 可覆盖；开关 appConfig.planStallBreaker（opts.planStallBreaker 单测覆盖，env
+//   DEEP_SEEK_PLAN_STALL_BREAKER=0 关）。
+export const PLAN_STALL_WINDOW = Number(process.env.DEEP_SEEK_PLAN_STALL_WINDOW) || 15;
+export const PLAN_STALL_MIN_CALLS = Number(process.env.DEEP_SEEK_PLAN_STALL_MIN_CALLS) || 8;
+export const PLAN_STALL_LOW = Number(process.env.DEEP_SEEK_PLAN_STALL_LOW) || 0.40;
+export const PLAN_STALL_STREAK = Number(process.env.DEEP_SEEK_PLAN_STALL_STREAK) || 2;
+export const PLAN_STALL_MIN_ROUNDS = Number(process.env.DEEP_SEEK_PLAN_STALL_MIN_ROUNDS) || 45;
+/** ask_question 解除暂停的重开上限（每 run）。导出供测试钉。 */
+export const PLAN_RESEARCH_REOPEN_MAX = 2;
+/** 暂停期内被拒达此次数仍没交方案也没问 → runAgent 轮边界强制收尾。导出供测试钉。 */
+export const PLAN_RESEARCH_FORCE_AT = 4;
+/** 卡 3 停滞判据的目标提取：读取/搜索/列目录类取 path（归一；无 path 的搜索取检索词兜底——与离线回放
+ *  progress-signal.mjs 口径一致），run_command 取命令串；提取不到目标的调用（web_fetch 等）不进窗口。 */
+const stallTargetOf = (name: string, args: any): string => {
+    const p = normPath(args?.path);
+    if (p) return p;
+    if (name === "run_command") return normQuery(args?.command);
+    return normQuery(args?.query ?? args?.pattern);
+};
+
 // —— 只读空转熔断（BARREN，2026-12-21「压缩后丢任务→只读空转」事故治理，卡 C）——
 //   病理：任务锚之外的第二道兜底——模型每轮重新找「我该干什么」，只读检索撑满窗口就压缩，压缩后
 //   仍无进展、继续找，循环（当日两次实锤：150+ 轮零正文，33M prompt token）。例行提醒（NUDGE）只是
@@ -487,6 +524,9 @@ export const createNudgeScheduler = (opts: {
     /** ★ 卡 2（2026-12-30）本会话方案文件路径（planFilePath(sessionId)）：计划模式主循环首轮注入 PLAN_FILE
      *  提醒用。缺省（undefined，调度器独立单测）不注入。 */
     planFilePath?: string;
+    /** ★ 卡 3（2026-12-30）调研停滞暂停读取开关覆盖（单测用）；缺省读 appConfig.planStallBreaker
+     *  （env DEEP_SEEK_PLAN_STALL_BREAKER=0 关）。 */
+    planStallBreaker?: boolean;
 } = {}): {
     pickNudge: (round: number) => NudgeMsg | null;
     interceptFinal: (finalText: string, round: number) => NudgeFinalHit | null;
@@ -529,6 +569,11 @@ export const createNudgeScheduler = (opts: {
     thinkSpinMeta: () => Record<string, number>;
     /** ★ 卡 4 THINK_SPIN：本 run 长思考只读轮累计（usageLog 收尾记账用）。 */
     thinkSpinRounds: () => number;
+    /** ★ 卡 3（2026-12-30）：调研停滞暂停读取是否生效（锁存；ask_question 成功回执解除，上限 2 次）。
+     *  runAgent 每轮构造 toolCallCtx 时读，计划门禁据此拒绝读取/搜索/命令类工具。 */
+    planResearchPaused: () => boolean;
+    /** ★ 卡 3：暂停成立时的已完成轮数（拒绝文案「调研已 N 轮」用）。 */
+    planResearchPausedAtRounds: () => number;
 } => {
     const firstPrompt = opts.firstPrompt ?? "";
     const planMode = !!opts.planMode;
@@ -628,6 +673,16 @@ export const createNudgeScheduler = (opts: {
     let planWrapFirmSent = false;
     // —— PLAN_FILE 状态（per-run，2026-12-30 卡 2）：同 planWrapActive 口径，首轮一次。
     let planFileSent = false;
+    // —— 卡 3 调研停滞状态（per-run，2026-12-30）：仅计划模式主循环武装。台账刻意独立于 §12 seenTargets
+    //    （那里是「有效新信息」语义：档案面豁免/点名豁免；这里是纯路径首现，与离线回放同口径）。
+    const planStallEnabled = opts.planStallBreaker ?? appConfig.planStallBreaker;
+    const planStallActive = planStallEnabled && planMode && verifyDepth === 0;
+    const stallSeen = new Set<string>();
+    const stallRounds: Array<{ calls: number; newT: number }> = [];
+    let stallStreak = 0;
+    let planResearchClosed = false;
+    let planResearchClosedAt = 0;
+    let planReopenCount = 0;
     // —— PLAN_WRITE 状态（per-run，2026-12-30）：仅「首条指令是已批准方案」的主循环、非计划模式武装；首写后不再提醒。
     const planWriteActive = !planMode && verifyDepth === 0 && isApprovedPlanDirective(firstPrompt);
     let planWriteSoftSent = false;
@@ -666,6 +721,15 @@ export const createNudgeScheduler = (opts: {
         pickNudge(round) {
             // 最优先：计划写工具被拒的转向 nudge（P1-7）——模型正卡在被拒循环里，转向提示先于一切常规调度
             if (planRejectPending) { const m = planRejectPending; planRejectPending = null; return m; }
+            // ★ 卡 3：调研停滞 → 锁存暂停读取（在本轮推理前判定，门禁随本轮工具调用生效）。时序与离线回放
+            //   一致：第 F 轮开头判定用第 F-1 轮末的 streak（noteToolCall 轮末推进）与 done = round-1。
+            if (planStallActive && !planResearchClosed) {
+                const done = round - 1;
+                if (done >= PLAN_STALL_MIN_ROUNDS && stallStreak >= PLAN_STALL_STREAK) {
+                    planResearchClosed = true;
+                    planResearchClosedAt = done;
+                }
+            }
             // ★ 卡 2（2026-12-30 计划模式对齐 Claude Code）PLAN_FILE：计划模式主循环首轮注入方案文件路径与
             //   用法（一次性）。走提醒而非只写入口句：用户手动开启计划模式的 run 没有入口句。排位在 PLAN_WRAP
             //   之前（首轮 PLAN_WRAP 不可能触发——done=0 远低于两档线）。
@@ -875,6 +939,8 @@ export const createNudgeScheduler = (opts: {
             const curUserText = String(currentUserText ?? "");
             const cwdBase = opts.cwd;
             let roundNewTargets = 0;
+            let stallCalls = 0;   // 卡 3：本轮有目标调用数 / 其中新目标数（停滞台账原料）
+            let stallNew = 0;
             const probeTarget = (t: string): void => {
                 if (!t) return;
                 if (isArchiveFacePath(t)) {
@@ -887,6 +953,14 @@ export const createNudgeScheduler = (opts: {
             };
             for (const tc of toolCalls) {
                 const { name, args } = parseToolCall(tc);
+                // ★ 卡 3 停滞台账：本轮目标统计（独立于 §12 已见集合——纯路径首现，与离线回放同口径）
+                if (planStallActive) {
+                    const t = stallTargetOf(name, args);
+                    if (t) {
+                        stallCalls++;
+                        if (!stallSeen.has(t)) { stallSeen.add(t); stallNew++; }
+                    }
+                }
                 // ★ TODO_INCOMPLETE 武装：记录本 run 的 todo_write 快照（进程内零 IO），final 时核对完成度。
                 if (name === "todo_write") {
                     todosTouchedThisRun = true;
@@ -984,6 +1058,15 @@ export const createNudgeScheduler = (opts: {
                     continue;
                 }
             }
+            // ★ 卡 3 轮末结算：有目标调用的轮进台账，滑窗（最近 WINDOW 个）调用数 ≥ MIN_CALLS 且新目标
+            //   占比 < LOW → 本轮记「停滞」（连续 STREAK 轮成立；pickNudge 在下一轮开头结合轮数线锁存暂停）。
+            if (planStallActive && stallCalls > 0) {
+                stallRounds.push({ calls: stallCalls, newT: stallNew });
+                const win = stallRounds.slice(-PLAN_STALL_WINDOW);
+                const c = win.reduce((x, y) => x + y.calls, 0);
+                if (c >= PLAN_STALL_MIN_CALLS && (win.reduce((x, y) => x + y.newT, 0) / c) < PLAN_STALL_LOW) stallStreak++;
+                else stallStreak = 0;
+            }
             // ★ 卡 A v2 轮末汇总：本轮有有效新目标 = 合法进展 → 清零连续计数 + 新 episode（STRONG/FORCE
             //   可重新表态）；否则连续零新信息 +1，并记滑窗发现率原料（§二 判据 v2）。
             roundDiscoveries.push(roundNewTargets);
@@ -996,6 +1079,14 @@ export const createNudgeScheduler = (opts: {
             }
         },
         noteToolOutcome(name, args, ok) {
+            // ★ 卡 3：ask_question 成功回执 → 解除暂停、清空滑窗重计（重开上限内）。上限用尽后不再解除
+            //   （ask_question 仍被门禁放行——模型仍能问，但暂停保持，强制收尾是唯一出路）。
+            if (planStallActive && ok && name === "ask_question" && planResearchClosed && planReopenCount < PLAN_RESEARCH_REOPEN_MAX) {
+                planResearchClosed = false;
+                planReopenCount++;
+                stallRounds.length = 0;
+                stallStreak = 0;
+            }
             // ★ 卡 C 进展复位（必须早于下方 VERIFY 的 off/!ok 早退——否则 VERIFY 关闭时复位永远走不到，
             //   barren 计数永不清零、熔断重新武装失败）：自家写工具 / 委派类成功回执 = 有实质进展，
             //   压缩计数与强提醒轮号清零（重新武装——下次再空转满两个窗口才再触发）。
@@ -1121,6 +1212,13 @@ export const createNudgeScheduler = (opts: {
         },
         thinkSpinRounds() {
             return longReadOnlyRounds;
+        },
+        // —— 卡 3 调研停滞（2026-12-30）——
+        planResearchPaused() {
+            return planResearchClosed;
+        },
+        planResearchPausedAtRounds() {
+            return planResearchClosedAt;
         },
     };
 };

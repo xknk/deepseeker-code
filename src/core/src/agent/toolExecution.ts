@@ -146,6 +146,14 @@ export type ToolCallContext = {
     /** ★ 父 run 实际生效模型（方案 B 继承修正，2026-12-18）：runAgent 注入 effectiveModel，
      *  经 processToolCallInner 转成 toolCtx.model 供 spawn_agent/run_workflow 的子代理继承链消费。 */
     model: string | undefined;
+    /** ★ 卡 3（2026-12-30）调研停滞暂停读取：生效期间计划门禁拒绝读取/搜索/命令类工具（见 resolveEarlyOutcome）。
+     *  调度器（nudges.planResearchPaused）每轮构造 toolCallCtx 时读。 */
+    planResearchPaused: boolean | undefined;
+    /** ★ 卡 3：暂停成立时的已完成调研轮数（拒绝文案「调研已 N 轮」用）。 */
+    planResearchPausedRounds: number | undefined;
+    /** ★ 卡 3：暂停期拒绝独立计数回调（runAgent 累计，达 PLAN_RESEARCH_FORCE_AT 轮边界强制收尾；
+     *  刻意不碰 PLAN_REJECT 的计数与阈值）。 */
+    planResearchRejections: ((delta: number) => void) | undefined;
 };
 
 /**
@@ -298,6 +306,25 @@ const resolveEarlyOutcome = (ctx: ToolCallContext, toolCall: any, state: ToolCal
     if (signal?.aborted) {
         const placeholder = agentT().abortedNotExecuted;
         return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: placeholder, resultForUser: placeholder, ok: false, aborted: true };
+    }
+    // ★ 卡 3（2026-12-30 计划模式对齐 Claude Code）调研停滞暂停读取：调度器判据（≥45 轮 + 连续 2 轮滑窗
+    //   新目标占比 <40%）成立后锁存——期间计划门禁拒绝「原本会放行」的读取/搜索/命令类工具（planToolAllowed
+    //   放行面里除 ask_question / todo_write / recall 之外都拒），把「继续还是先出方案」交给用户：
+    //   ① ask_question 让用户决定（成功回执解除暂停，上限 2 次）；② exit_plan_mode 提交方案（没查清的写进
+    //   「待确认」）。方案文件写（豁免同前）、终结类照常可用。独立拒绝计数 planResearchRejections——达
+    //   PLAN_RESEARCH_FORCE_AT(4) 仍没交方案也没问 → runAgent 轮边界强制收尾（无人应答自然走到这里）。
+    //   写工具不进此分支（非 planToolAllowed）→ 落下方原计划门禁，PLAN_REJECT 计数与阈值口径不动。
+    if (!parseFailed && planMode && ctx.planResearchPaused
+        && calledName !== 'exit_plan_mode' && calledName !== 'enter_plan_mode'
+        && declaredTerminal !== 'plan_enter' && declaredTerminal !== 'plan_exit'
+        && calledName !== 'ask_question' && calledName !== 'todo_write' && calledName !== 'recall'
+        && (planToolAllowed(matchedTool)
+            || (matchedTool?.function?.argKind === 'command' && matchedTool.function.isSync !== false))) {
+        const note = agentT().planResearchPausedReject(ctx.planResearchPausedRounds ?? 0);
+        ctx.planResearchRejections?.(1);
+        state.result = note;
+        emitValidationFailed(ctx, toolCall, state);
+        return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: note, resultForUser: note, ok: false };
     }
     // ★ P0-A 计划模式执行层门禁：工具表全会话恒定（systemInjections 统一
     //   appendPlanControlTools），计划期改由此处拒绝未声明 planAllowed 的工具——不发审批、不加锁、

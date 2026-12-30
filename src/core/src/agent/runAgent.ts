@@ -32,7 +32,7 @@ import { createRepeatBreaker } from "./repeatBreaker.ts";
 import { prepareToolsAndInjections } from "./systemInjections.ts";
 import { scheduleToolCalls, ScheduleResult } from "./toolScheduling.ts";
 import { streamInference, InferenceResult } from "./streamInference.ts";
-import { createNudgeScheduler, nudgeFenceOf, PLAN_REJECT_FORCE_AT, PLAN_REJECT_FORCE_FINAL_TEXT } from "./agentNudges.ts";
+import { createNudgeScheduler, nudgeFenceOf, PLAN_REJECT_FORCE_AT, PLAN_REJECT_FORCE_FINAL_TEXT, PLAN_RESEARCH_FORCE_AT } from "./agentNudges.ts";
 import { planFilePath } from "./planMode.ts";   // ★ 卡 2（2026-12-30）：计划模式首轮方案文件提醒的路径源（单一实现）
 import { createRunLedger } from "./runLedger.ts";
 import { recordUsageRun } from "@/observability/usageLog.ts";
@@ -256,6 +256,8 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
     // ★ P1-7 计划拒绝熔断计数器：计划期非 SAFE 写类工具被拒时由 processToolCall 增量回传（每次 +1）。
     //   NUDGE_AT（2）次经 nudge 管线转向；FORCE_AT（4）次在轮边界强制收尾（见 completed 分支末尾）。
     let planWriteRej = 0;
+    let planResearchRej = 0;   // ★ 卡 3：调研停滞暂停期的独立拒绝计数（本暂停期内；解除即清零重计）
+    let planResearchPausedPrev = false;   // 卡 3：上一轮边界的暂停态（解除检测用）
     // ★ 使用日志（路线 #6 真实使用数据回路）：本 run 工具分布，按模型请求的 tool_calls 按名计数
     //   （请求口径而非执行口径：含被拒/校验失败——工具分布反映模型行为；随 finally 的 run 记录一并落盘）
     const toolCounts: Record<string, number> = {};
@@ -633,6 +635,11 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 onAuxUsage: reportAuxUsage,
                 // ★ P1-7 计划拒绝熔断：计划期非 SAFE 工具被拒增量回传（计数 + 通知 nudge 调度器发转向文案）
                 planWriteRejections: (delta: number) => { planWriteRej += delta; nudges.notePlanWriteRejected(planWriteRej); },
+                // ★ 卡 3（2026-12-30）：调研停滞暂停读取——门禁据此拒读取/搜索/命令类工具；独立计数
+                //   （刻意不碰 PLAN_REJECT），达 PLAN_RESEARCH_FORCE_AT 轮边界强制收尾（下方轮边界检查）。
+                planResearchPaused: nudges.planResearchPaused(),
+                planResearchPausedRounds: nudges.planResearchPausedAtRounds(),
+                planResearchRejections: (delta: number) => { planResearchRej += delta; },
                 // ★ P1-5 子任务预算熔断：runSubagent 经 toolCtx.budgetCheck 拿到探测闭包，子 runAgent 每轮边界自检
                 budgetCheck: inheritedBudgetCheck,
                 // ★ 父 run 实际生效模型（方案 B 继承修正，2026-12-18）：spawn_agent/run_workflow 未声明模型时
@@ -683,6 +690,19 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 stopReason = 'limit';
                 yield { type: 'final', text: PLAN_REJECT_FORCE_FINAL_TEXT(planWriteRej) };
                 return;
+            }
+            // ★ 卡 3（2026-12-30 计划模式对齐 Claude Code）：调研停滞暂停期被拒满 PLAN_RESEARCH_FORCE_AT(4)
+            //   次仍没交方案也没问 → 轮边界强制收尾（stopReason='limit'，与 PLAN_REJECT 同形态）。ask_question
+            //   成功回执会解除暂停（调度器内）——解除时清零重计；无人应答（挂机、无提问通道）自然走到这里。
+            {
+                const pausedNow = nudges.planResearchPaused();
+                if (!pausedNow && planResearchPausedPrev) planResearchRej = 0;   // 解除（问过用户）→ 本暂停期计数清零
+                planResearchPausedPrev = pausedNow;
+                if (options.planMode && pausedNow && planResearchRej >= PLAN_RESEARCH_FORCE_AT) {
+                    stopReason = 'limit';
+                    yield { type: 'final', text: agentT().planResearchForceFinal(Math.max(nudges.planResearchPausedAtRounds(), round - 1)) };
+                    return;
+                }
             }
             // ★ 卡 C 只读空转熔断：强提醒（⟦DSC:BARREN⟧）发出后 BARREN_FORCE_AFTER 轮仍零写入 →
             //   轮边界强制交还（stopReason='limit'，与计划拒绝熔断同形态）。final 文案带出摘要槽

@@ -154,6 +154,12 @@ export const appConfig = {
     thinkSpin: (process.env.DEEP_SEEK_THINK_SPIN === 'off' ? 'off' : 'dry') as 'off' | 'dry',
     thinkSpinAt: (() => { const n = Number(process.env.DEEP_SEEK_THINK_SPIN_AT); return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 7; })(),
     thinkSpinRoundTokens: (() => { const n = Number(process.env.DEEP_SEEK_THINK_SPIN_ROUND_TOKENS); return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 5000; })(),
+    /** ★ 卡 3 调研停滞暂停读取（2026-12-30 计划模式对齐 Claude Code）：计划模式主循环调研「又长又没进展」
+     *  （滑窗新目标占比连续走低且轮数 ≥ PLAN_STALL_MIN_ROUNDS）→ 暂停读取，让用户决定继续还是先出方案
+     *  （ask_question / exit_plan_mode 照常可用）；无人应答被拒满 PLAN_RESEARCH_FORCE_AT 次后轮边界强制收尾。
+     *  复杂任务只要还在读新文件就不打断（判据是「没进展」，不是轮数封盘）。仅 planMode 且 depth===0。
+     *  反向语义（默认开）：设 DEEP_SEEK_PLAN_STALL_BREAKER=0 关闭。 */
+    planStallBreaker: process.env.DEEP_SEEK_PLAN_STALL_BREAKER !== "0",
 };
 
 // —— P1-4 按模型的上下文窗口（内核审查报告第二批） ——
@@ -213,6 +219,7 @@ export const ENV_SOURCES: Record<string, string> = {
     thinkSpin: "DEEP_SEEK_THINK_SPIN",
     thinkSpinAt: "DEEP_SEEK_THINK_SPIN_AT",
     thinkSpinRoundTokens: "DEEP_SEEK_THINK_SPIN_ROUND_TOKENS",
+    planStallBreaker: "DEEP_SEEK_PLAN_STALL_BREAKER",
 };
 
 /** 配置值来源标签：内置默认 / 环境变量 / 全局 settings.json / 项目 settings.json（后者覆盖前者）。 */
