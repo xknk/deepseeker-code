@@ -149,6 +149,22 @@ const PLAN_WRAP_SOFT_TEXT = (pct: number): string =>
 const PLAN_WRAP_FIRM_TEXT = (pct: number): string =>
     `（再次提醒）调研已用掉约 ${pct}%，请立即提交方案；未查明项列入「待确认」。`;
 
+// —— 已批准方案的实现 run「只读未写」提醒（PLAN_WRITE，2026-12-30 调研阶段收敛治理通用化）——
+//   病理（真实任务复测三次）：方案批准后，模型开工前逐项核对用法，首写落在第 14～19 轮。开工首轮的 PLAN_START 软提醒
+//   三次都没管住——模型每轮都说这回开始写了，又去查下一个用法。对照 PLAN_WRAP：在它该转向的那一刻提醒，三次都当轮
+//   照做。所以这里用同一个办法：已批准方案的实现 run 里，连续若干轮只读、零写入 → 当场提醒动笔，两档各一次。
+//   时序同 PLAN_WRAP（pickNudge 在本轮推理前调用，此刻已完成 round-1 轮）；有过写工具成功回执（首写轮已记）即不再
+//   提醒。只提醒不强制：方案确实要先读才能动笔的，模型可以照旧。env DEEP_SEEK_PLAN_WRITE_SOFT_AT / _FIRM_AT 可覆盖。
+const PLAN_WRITE_FENCE = "⟦DSC:PLAN_WRITE⟧";
+/** 软档：已完成的连续只读零写入轮数达到它时提醒一次。导出供测试钉。 */
+export const PLAN_WRITE_SOFT_AT = Number(process.env.DEEP_SEEK_PLAN_WRITE_SOFT_AT) || 5;
+/** 强档：同上，再提醒一次。导出供测试钉。 */
+export const PLAN_WRITE_FIRM_AT = Number(process.env.DEEP_SEEK_PLAN_WRITE_FIRM_AT) || 11;
+const PLAN_WRITE_SOFT_TEXT = (n: number): string =>
+    `方案已批准，开工后已连续 ${n} 轮只读核对、还没有写任何文件。请现在就写出第一个文件——方案文件清单里不依赖这些核对结果的那一个（接口封装、类型、常量之类）；没查完的，写到需要它的地方再查。`;
+const PLAN_WRITE_FIRM_TEXT = (n: number): string =>
+    `（再次提醒）已连续 ${n} 轮只读、零写入。请立即创建方案清单里的第一个文件；确有必须先查清才能动笔的，先用一句话说明在查什么、还差什么。`;
+
 // —— 只读空转熔断（BARREN，2026-12-21「压缩后丢任务→只读空转」事故治理，卡 C）——
 //   病理：任务锚之外的第二道兜底——模型每轮重新找「我该干什么」，只读检索撑满窗口就压缩，压缩后
 //   仍无进展、继续找，循环（当日两次实锤：150+ 轮零正文，33M prompt token）。例行提醒（NUDGE）只是
@@ -586,6 +602,10 @@ export const createNudgeScheduler = (opts: {
     const planWrapActive = planMode && verifyDepth === 0;
     let planWrapSoftSent = false;
     let planWrapFirmSent = false;
+    // —— PLAN_WRITE 状态（per-run，2026-12-30）：仅「首条指令是已批准方案」的主循环、非计划模式武装；首写后不再提醒。
+    const planWriteActive = !planMode && verifyDepth === 0 && isApprovedPlanDirective(firstPrompt);
+    let planWriteSoftSent = false;
+    let planWriteFirmSent = false;
     // EVIDENCE_SCOPE / NOOP_CD 的单点 strike 落账（档案面命中统一走这里：点名豁免=合法新信息，否则 strike）
     const applyArchiveHit = (target: string, currentUserText: string): 'new' | 'seen' | 'strike' => {
         if (target && isNamedArchiveObject(currentUserText, target)) {
@@ -640,6 +660,20 @@ export const createNudgeScheduler = (opts: {
                         planWrapSoftSent = true;
                         return { role: 'system', content: `${PLAN_WRAP_FENCE}\n${PLAN_WRAP_SOFT_TEXT(pct)}` };
                     }
+                }
+            }
+            // ★ PLAN_WRITE（2026-12-30，见常量区）：已批准方案的实现 run 连续多轮只读、零写入 → 当场提醒动笔（两档各一次）。
+            //   排位紧随 PLAN_WRAP（同为「此刻该转向」的提醒）；有过写工具成功回执（首写轮已记）即不再提醒。
+            if (planWriteActive && firstWriteRound === 0) {
+                const done = round - 1;   // 本轮推理前：已完成 round-1 轮
+                if (!planWriteFirmSent && done >= PLAN_WRITE_FIRM_AT) {
+                    planWriteFirmSent = true;
+                    planWriteSoftSent = true;   // 已越过软档，不再补
+                    return { role: 'system', content: `${PLAN_WRITE_FENCE}\n${PLAN_WRITE_FIRM_TEXT(done)}` };
+                }
+                if (!planWriteSoftSent && done >= PLAN_WRITE_SOFT_AT) {
+                    planWriteSoftSent = true;
+                    return { role: 'system', content: `${PLAN_WRITE_FENCE}\n${PLAN_WRITE_SOFT_TEXT(done)}` };
                 }
             }
             // ★ 卡 C 只读空转熔断：零进展区间内第 BARREN_COMPACT_AT 次成功压缩 → 强提醒（只发一次，

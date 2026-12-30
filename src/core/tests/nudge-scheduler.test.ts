@@ -21,6 +21,7 @@ import {
     FRAGMENT_PARSE_AT,
     EVIDENCE_BUDGET,
     NOOP_CD_AT,
+    PLAN_WRITE_SOFT_AT, PLAN_WRITE_FIRM_AT,
 } from "@/agent/agentNudges.ts";
 
 const FENCE = {
@@ -38,6 +39,7 @@ const FENCE = {
     NOOP_CD: "⟦DSC:NOOP_CD⟧",
     EVIDENCE_SCOPE: "⟦DSC:EVIDENCE_SCOPE⟧",
     REPEAT_STRONG: "⟦DSC:REPEAT_STRONG⟧",
+    PLAN_WRITE: "⟦DSC:PLAN_WRITE⟧",
 } as const;
 
 const readCall = (path: string) => ({ function: { name: "read_file", arguments: JSON.stringify({ path }) } });
@@ -90,6 +92,43 @@ describe("PLAN_FIRST（首轮规划引导）", () => {
         assert.equal(createNudgeScheduler({ firstPrompt: approved }).pickNudge(2), null, "仅首轮一次");
         assert.equal(createNudgeScheduler({ firstPrompt: approved, planMode: true }).pickNudge(1), null, "计划模式不注入");
         assert.equal(createNudgeScheduler({ firstPrompt: "继续" }).pickNudge(1), null, "非批准方案的续跑词不注入");
+    });
+
+    it("★ PLAN_WRITE（2026-12-30）：已批准方案的实现 run 连续只读零写入 → 第 6 轮提醒一次、第 12 轮再提醒一次，其余轮不重复", () => {
+        const approved = "（用户已批准以下方案，请严格按方案开始实现）：\n\n## 方案\n新增三个页面与接口封装，涉及多个文件";
+        const s = createNudgeScheduler({ firstPrompt: approved });
+        assert.ok(s.pickNudge(1)!.content.startsWith(FENCE.PLAN_START), "首轮仍是开工引导");
+        for (let r = 2; r <= PLAN_WRITE_SOFT_AT; r++) assert.equal(s.pickNudge(r), null, `未满软档（已完成 ${r - 1} 轮）不提醒`);
+        const soft = s.pickNudge(PLAN_WRITE_SOFT_AT + 1)!;
+        assert.ok(soft.content.startsWith(FENCE.PLAN_WRITE) && soft.content.includes(`连续 ${PLAN_WRITE_SOFT_AT} 轮`), "软档：已完成轮数达到阈值的那一轮开头提醒");
+        assert.ok(!soft.content.includes("再次提醒"));
+        for (let r = PLAN_WRITE_SOFT_AT + 2; r <= PLAN_WRITE_FIRM_AT; r++) assert.equal(s.pickNudge(r), null, `软档只提醒一次（第 ${r} 轮）`);
+        const firm = s.pickNudge(PLAN_WRITE_FIRM_AT + 1)!;
+        assert.ok(firm.content.startsWith(FENCE.PLAN_WRITE) && firm.content.includes("再次提醒") && firm.content.includes(`连续 ${PLAN_WRITE_FIRM_AT} 轮`), "强档");
+        assert.equal(s.pickNudge(PLAN_WRITE_FIRM_AT + 2), null, "强档之后不再提醒");
+        assert.equal(PLAN_WRITE_SOFT_AT >= 1 && PLAN_WRITE_FIRM_AT > PLAN_WRITE_SOFT_AT, true, "两档阈值有序");
+    });
+
+    it("★ PLAN_WRITE：有过写工具成功回执（首写）之后不再提醒；写失败不算", () => {
+        const approved = "（用户已批准以下方案，请严格按方案开始实现）：\n\n## 方案\n新增三个页面与接口封装，涉及多个文件";
+        const s = createNudgeScheduler({ firstPrompt: approved });
+        s.pickNudge(1);
+        s.noteToolCall(2, [readCall("src/a.ts")]); s.noteToolOutcome("read_file", { path: "src/a.ts" }, true);
+        s.noteToolCall(3, [editCall("src/a.ts")]); s.noteToolOutcome("edit_file", { path: "src/a.ts" }, false);   // 写失败：仍算未写
+        assert.equal(s.pickNudge(3), null); assert.equal(s.pickNudge(4), null);
+        for (let r = 5; r <= PLAN_WRITE_SOFT_AT; r++) { s.noteToolCall(r, [readCall(`src/b${r}.ts`)]); assert.equal(s.pickNudge(r), null); }
+        s.noteToolCall(PLAN_WRITE_SOFT_AT + 1, [editCall("src/a.ts")]); s.noteToolOutcome("edit_file", { path: "src/a.ts" }, true);
+        assert.equal(s.pickNudge(PLAN_WRITE_SOFT_AT + 1), null, "第 6 轮开头本该提醒，但本轮已有写成功回执 → 不提醒");
+        for (let r = PLAN_WRITE_SOFT_AT + 2; r <= PLAN_WRITE_FIRM_AT + 3; r++) { s.noteToolCall(r, [readCall(`src/c${r}.ts`)]); assert.equal(s.pickNudge(r), null, `首写之后永远不提醒（第 ${r} 轮）`); }
+    });
+
+    it("★ PLAN_WRITE 只管「首条指令是已批准方案」的主循环：普通任务、计划模式、子代理、续跑词都不提醒", () => {
+        for (const opts of [{ firstPrompt: COMPLEX_PROMPT }, { firstPrompt: "继续" }, { firstPrompt: COMPLEX_PROMPT, planMode: true }, { firstPrompt: "（用户已批准以下方案，请严格按方案开始实现）：\n\n## 方案\n涉及多个文件的改造", planMode: true }]) {
+            const s = createNudgeScheduler(opts as any);
+            for (let r = 1; r <= PLAN_WRITE_FIRM_AT + 2; r++) { s.noteToolCall(r, [readCall(`src/x${r}.ts`)]); assert.ok(!s.pickNudge(r)?.content.startsWith(FENCE.PLAN_WRITE), `不该出 PLAN_WRITE：${JSON.stringify(opts).slice(0, 40)} / 第 ${r} 轮`); }
+        }
+        const sub = createNudgeScheduler({ firstPrompt: "（用户已批准以下方案，请严格按方案开始实现）：\n\n## 方案\n涉及多个文件的改造", depth: 1 });
+        for (let r = 1; r <= PLAN_WRITE_FIRM_AT + 2; r++) { sub.noteToolCall(r, [readCall(`src/y${r}.ts`)]); assert.ok(!sub.pickNudge(r)?.content.startsWith(FENCE.PLAN_WRITE), "子代理不提醒"); }
     });
 
     it("★ 卡 1c：普通实现型 prompt 仍出 PLAN_FIRST（判定只认批准前缀）", () => {
