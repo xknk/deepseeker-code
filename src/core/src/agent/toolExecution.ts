@@ -24,12 +24,14 @@ import { runAutoCheck, matchCommandDeny, matchBuiltinDeny, isReadOnlyCommand, is
 import { resolveMcpPermissionName } from "@/tool/mcp/loader.ts";
 import { appConfig } from "@/config/index.ts";
 import path from "path";
+import fsSync from "fs";
 import { writeSidecarArchive } from "@/session/sidecar.ts";
 import { sliceHeadNoSplit } from "@/session/content.ts";
 import { RunAgentEvents, PermissionMode, AuxUsageReporter } from "./type.ts";
 import { UIEvent, TraceDecisionSource } from "@/observability/type.ts";
 import { withToolTraceSpan, captureAgentError } from "@/observability/sentryTrace.ts";
 import { RequestApprovalFn, RequestQuestionFn, RequestIdeActionFn } from "@/host/type.ts";
+import { planFilePath } from "./planMode.ts";
 
 // ★ #8b（2026-09-16）：成败前缀嗅探通道（FAILED_PREFIXES + explicitOk）结构性退役——
 //   ok 判定唯一来源是本函数内 resultStatus 结构化跟踪：execute 返回的 ToolExecuteResult.status /
@@ -231,6 +233,21 @@ const planToolAllowed = (matchedTool: any | undefined): boolean => {
 };
 
 /**
+ * ★ 卡 2（计划模式对齐 Claude Code 2026-12-30）：路径归一比对（写豁免专用）——相对路径按 cwd 补全、
+ *  正反斜杠统一、大小写按平台折叠（Windows 不分大小写，POSIX 精确）。只认与方案文件完全一致的目标；
+ *  其余写入在计划模式照旧拒绝并计入 PLAN_REJECT（口径一行不改）。
+ */
+const samePathNormalized = (raw: unknown, target: string, cwd?: string): boolean => {
+    if (typeof raw !== "string" || !raw) return false;
+    try {
+        const base = cwd || process.env.WORKSPACE_ROOT || process.cwd();
+        const a = path.resolve(base, raw);
+        const b = path.resolve(target);
+        return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+    } catch { return false; }
+};
+
+/**
  * 阶段一：终结/abort/计划模式门禁（P2-10 自 processToolCall 前段原样移出）。
  *   ★ P1-6 终结类声明化：流程形态（调用即终结本轮、结果不再回喂模型）随工具声明 terminal 走——
  *   原 exit/enter_plan_mode 按名特判退役为未声明者兜底（两者已带声明；兜底防第三方注册表未同步时计划流程断裂）。
@@ -242,9 +259,29 @@ const resolveEarlyOutcome = (ctx: ToolCallContext, toolCall: any, state: ToolCal
     const { calledName, calledArgs, matchedTool, parseFailed } = state;
     const declaredTerminal = matchedTool?.function?.terminal;
     if (declaredTerminal === 'plan_exit' || (!declaredTerminal && calledName === "exit_plan_mode")) {
-        const plan = typeof calledArgs?.plan === "string" ? calledArgs.plan : "";
+        // ★ 卡 2（计划模式对齐 Claude Code 2026-12-30）：方案文件是方案的唯一事实源——
+        //   plan 参数为空 → 读方案文件作为方案（交方案的唯一方式是先把方案写进文件）；文件不存在或只有
+        //   空白 → 不终结本轮，返回普通结果引导模型先把方案写进去，模型继续；
+        //   plan 参数有内容 → 照旧行为（兼容），并把它写回方案文件（保证文件与用户审批看到的一致；写失败
+        //   不阻断提交——方案全文仍在 plan.proposed 事件里，文件落后一版无碍）。
+        const argPlan = typeof calledArgs?.plan === "string" ? calledArgs.plan : "";
+        const pFile = planFilePath(ctx.sessionId);
+        if (!argPlan.trim()) {
+            let fromFile = "";
+            try { fromFile = fsSync.readFileSync(pFile, "utf-8"); } catch { /* 文件不存在 → 引导先写 */ }
+            if (!fromFile.trim()) {
+                const note = agentT().planFileMissing(pFile);
+                return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: note, resultForUser: note, ok: false };
+            }
+            const note = agentT().planExitSubmittedFromFile(pFile);
+            return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: note, resultForUser: note, ok: true, terminal: { kind: 'exit_plan_mode', plan: fromFile } };
+        }
+        try {
+            fsSync.mkdirSync(path.dirname(pFile), { recursive: true });
+            fsSync.writeFileSync(pFile, argPlan, "utf-8");
+        } catch (e: any) { console.warn(`[plan-file] 方案写回文件失败（不阻断提交）：${e?.message ?? e}`); }
         const note = agentT().planExitSubmitted;
-        return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: note, resultForUser: note, ok: true, terminal: { kind: 'exit_plan_mode', plan } };
+        return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: note, resultForUser: note, ok: true, terminal: { kind: 'exit_plan_mode', plan: argPlan } };
     }
     if (declaredTerminal === 'plan_enter' || (!declaredTerminal && calledName === "enter_plan_mode")) {
         // ★ P0-A runtime 档：工具表恒定后计划模式也暴露 enter_plan_mode——已在计划模式时不再作为终结信号
@@ -278,11 +315,17 @@ const resolveEarlyOutcome = (ctx: ToolCallContext, toolCall: any, state: ToolCal
     //   batch 经宿主自动应答器恒拒——无人值守口径不变。run_command 不在本门禁计入 PLAN_REJECT（它不再
     //   被门禁拒）；但阶段二里计划期命令被拒（用户拒绝 / 无应答方）会补记同一熔断计数（见 runSecurityGates
     //   审批段）——防「命令被拒循环」。文件修改类工具照旧拒绝、后台命令工具（isSync:false）不豁免。
+    //   ★ 卡 2（计划模式对齐 Claude Code 2026-12-30）方案文件写豁免：计划模式下模型唯一能写的是本会话
+    //   方案文件（planFilePath(sessionId)）——write_file / edit_file 且目标路径恰好等于它 → 放行进阶段二
+    //   安全链（分类器快路径 / 审批 / undo / 围栏判定照常；scratch 根恒在写入围栏内，不弹 outside-fence）。
+    //   路径比对两边归一（相对补全 / 正反斜杠 / 大小写按平台）；其余写入照旧拒绝并计入 PLAN_REJECT。
     if (!parseFailed && planMode
         && calledName !== 'enter_plan_mode' && calledName !== 'exit_plan_mode'
         && declaredTerminal !== 'plan_enter' && declaredTerminal !== 'plan_exit'
         && !planToolAllowed(matchedTool)
-        && !(matchedTool?.function?.argKind === 'command' && matchedTool.function.isSync !== false)) {
+        && !(matchedTool?.function?.argKind === 'command' && matchedTool.function.isSync !== false)
+        && !((calledName === 'write_file' || calledName === 'edit_file')
+            && samePathNormalized(calledArgs?.path, planFilePath(ctx.sessionId), ctx.cwd))) {
         // ★ P1-7 计划拒绝熔断：只计「真写工具」的拒绝——matchedTool 存在且非 SAFE（ask_question 等SAFE 交互类
         //   被拒属正常流程，不计；幻觉工具名 matchedTool 缺失，同样不计）。增量回传 runAgent 熔断。
         if (matchedTool && matchedTool.function.safetyLevel !== ToolSafetyLevel.SAFE) planWriteRejections?.(1);

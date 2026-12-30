@@ -142,6 +142,12 @@ export const PLAN_REJECT_FORCE_FINAL_TEXT = (n: number): string =>
 //   ★ 2026-12-30：软档文案末尾重申入口句里的篇幅要求（全文 5000 字以内、要参照的既有代码写路径与行区间即可）——
 //   真实任务复测三次方案是 7840 / 11115 / 9952 字：入口句在调研开头说，到写方案时早被忘了；这条提醒恰好到在动笔那一刻。
 const PLAN_WRAP_FENCE = "⟦DSC:PLAN_WRAP⟧";
+// —— 方案文件提醒（PLAN_FILE，2026-12-30 计划模式对齐 Claude Code，卡 2）——
+//   计划模式主循环首轮一次性注入：方案文件路径 + 用法。走提醒而不只写在入口句（两宿主 ENTER_PLAN_RESEARCH_PROMPT）
+//   里，是因为用户手动开启计划模式的 run 没有入口句。路径来自 runAgent 传入的 planFilePath(sessionId)
+//   （<scratch 根>/plans/<sid>.plan.md，写豁免/exit_plan_mode 读文件同源此路径）。
+const PLAN_FILE_FENCE = "⟦DSC:PLAN_FILE⟧";
+const PLAN_FILE_TEXT = (p: string): string => `（方案文件：${p}）这是计划模式下你唯一能写的文件，也是用户审批时看到的内容。查实一段就写进去（新建用 write_file、补充用 edit_file），不要等全部查完再一次性写；需要用户决定的问题单独列一节，每条带你的建议；方案写好后调用 exit_plan_mode，它会读取这个文件。`;
 /** 软档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */
 export const PLAN_WRAP_SOFT_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_SOFT) || 0.56;
 /** 强档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */
@@ -478,6 +484,9 @@ export const createNudgeScheduler = (opts: {
     /** ★ 卡 B post-compact 注入的显式武装开关（2026-12-29 撤清单快照后换制）：runAgent 创建的调度器传
      *  true 武装；缺省 false = 调度器独立用法（单测）不武装。 */
     postCompactArmed?: boolean;
+    /** ★ 卡 2（2026-12-30）本会话方案文件路径（planFilePath(sessionId)）：计划模式主循环首轮注入 PLAN_FILE
+     *  提醒用。缺省（undefined，调度器独立单测）不注入。 */
+    planFilePath?: string;
 } = {}): {
     pickNudge: (round: number) => NudgeMsg | null;
     interceptFinal: (finalText: string, round: number) => NudgeFinalHit | null;
@@ -617,6 +626,8 @@ export const createNudgeScheduler = (opts: {
     const planWrapActive = planMode && verifyDepth === 0;
     let planWrapSoftSent = false;
     let planWrapFirmSent = false;
+    // —— PLAN_FILE 状态（per-run，2026-12-30 卡 2）：同 planWrapActive 口径，首轮一次。
+    let planFileSent = false;
     // —— PLAN_WRITE 状态（per-run，2026-12-30）：仅「首条指令是已批准方案」的主循环、非计划模式武装；首写后不再提醒。
     const planWriteActive = !planMode && verifyDepth === 0 && isApprovedPlanDirective(firstPrompt);
     let planWriteSoftSent = false;
@@ -655,6 +666,13 @@ export const createNudgeScheduler = (opts: {
         pickNudge(round) {
             // 最优先：计划写工具被拒的转向 nudge（P1-7）——模型正卡在被拒循环里，转向提示先于一切常规调度
             if (planRejectPending) { const m = planRejectPending; planRejectPending = null; return m; }
+            // ★ 卡 2（2026-12-30 计划模式对齐 Claude Code）PLAN_FILE：计划模式主循环首轮注入方案文件路径与
+            //   用法（一次性）。走提醒而非只写入口句：用户手动开启计划模式的 run 没有入口句。排位在 PLAN_WRAP
+            //   之前（首轮 PLAN_WRAP 不可能触发——done=0 远低于两档线）。
+            if (planWrapActive && round === 1 && !planFileSent && opts.planFilePath) {
+                planFileSent = true;
+                return { role: 'system', content: `${PLAN_FILE_FENCE}\n${PLAN_FILE_TEXT(opts.planFilePath)}` };
+            }
             // ★ 卡 2（调研阶段收敛治理 2026-12-29）PLAN_WRAP：计划模式调研收敛提醒——窗口占比达软档
             //   （0.56）/ 强档（0.61）各注入一次，让方案赶在压缩阈值（最低 64.8%）之前、原文还在上下文里
             //   时写出来。排位在 PLAN_REJECT 之后（同轮转向优先，pending 在顶部已消费）、REVIEW/PLAN_FIRST

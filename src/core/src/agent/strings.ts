@@ -18,6 +18,9 @@ export const AGENT_STRINGS = {
         planRejectWrite: (name: string) => `❌ [计划模式] 当前为只读调研阶段，禁止 ${name}。完成方案请调 exit_plan_mode 提交，经用户审批后进入实现阶段。`,
         planModeApprovalNote: "\n（ℹ️ 说明：当前处于计划模式——命令经此审批属正常流程（只读命令免审直接执行，其它命令需用户批准）；批准仅本次生效。）",
         planEnterTerminal: (reason: string) => `📋 模型请求进入计划模式：${reason}`,
+        // ★ 卡 2（计划模式对齐 Claude Code 2026-12-30）：方案文件是方案的唯一事实源
+        planFileMissing: (p: string) => `没找到方案文件 ${p}：请先把方案写进去再调用（新建用 write_file、补充用 edit_file）。`,
+        planExitSubmittedFromFile: (p: string) => `✅ [计划模式] 已从方案文件读取实现方案（${p}），等待用户审批后进入实现阶段。`,
         // —— 通用占位 ——
         abortedNotExecuted: "（已中止，未执行）",
         skippedAfterTerminal: "（已跳过：终结类工具之后的并行调用未执行）",
@@ -95,6 +98,9 @@ export const AGENT_STRINGS = {
         planRejectWrite: (name: string) => `❌ [Plan mode] Read-only research phase: ${name} is not allowed. To submit your plan, call exit_plan_mode; implementation starts after user approval.`,
         planModeApprovalNote: "\n(ℹ️ Note: plan mode is active — command approval here is expected (read-only commands run without approval; others need user approval); approval applies to this call only.)",
         planEnterTerminal: (reason: string) => `📋 The model requested plan mode: ${reason}`,
+        // ★ Card 2 (plan mode aligned with Claude Code, 2026-12-30): the plan file is the single source of truth
+        planFileMissing: (p: string) => `Plan file not found at ${p}: write your plan into it first (create with write_file, extend with edit_file), then call again.`,
+        planExitSubmittedFromFile: (p: string) => `✅ [Plan mode] Implementation plan read from the plan file (${p}); entering user approval before implementation.`,
         // —— generic placeholders ——
         abortedNotExecuted: "(aborted, not executed)",
         skippedAfterTerminal: "(skipped: parallel calls after a terminal tool were not executed)",

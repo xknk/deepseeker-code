@@ -33,6 +33,7 @@ import { prepareToolsAndInjections } from "./systemInjections.ts";
 import { scheduleToolCalls, ScheduleResult } from "./toolScheduling.ts";
 import { streamInference, InferenceResult } from "./streamInference.ts";
 import { createNudgeScheduler, nudgeFenceOf, PLAN_REJECT_FORCE_AT, PLAN_REJECT_FORCE_FINAL_TEXT } from "./agentNudges.ts";
+import { planFilePath } from "./planMode.ts";   // ★ 卡 2（2026-12-30）：计划模式首轮方案文件提醒的路径源（单一实现）
 import { createRunLedger } from "./runLedger.ts";
 import { recordUsageRun } from "@/observability/usageLog.ts";
 import { flushTraceBuffer } from "@/observability/trace.ts";
@@ -216,6 +217,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
         getContextUsage: () => ({ usedTokens: Math.round(estimateTokens(message) * calibRatio + toolsTokens), windowTokens: modelWindow }),
         getBudgetStatus: ledger.getBudgetStatus, // ★ E2 预算 soft 读数（闭包在账本内 O(1) 读数；未武装返回 null，管线自判）
         postCompactArmed: true, // ★ 卡 B：post-compact 通用句注入武装（runAgent 创建的调度器恒武装，与撤快照前同口径）
+        planFilePath: planFilePath(sessionId), // ★ 卡 2（2026-12-30）：计划模式首轮 PLAN_FILE 提醒的路径源（非计划模式由 planWrapActive 挡住不注入）
     });
     // ★ P3-8 run 级 read_file 读取追踪（path → mtime + 次数）：本 run 内重复读同一文件时结果头标
     //   「第 N 次读取 · 内容未变更/已变更」，让模型自决是否还需重读。每 run 一个 Map、逐轮传同一引用；

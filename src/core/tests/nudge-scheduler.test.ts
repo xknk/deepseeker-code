@@ -870,6 +870,24 @@ describe("卡 A v2 REPEAT 升级梯（dry 记录器，判据 v2 §二）", () =>
     });
 });
 
+describe("PLAN_FILE（方案文件首轮提醒，2026-12-30 卡 2）", () => {
+    it("计划模式主循环首轮注入一次，文案含方案文件路径与用法要点", () => {
+        const s = createNudgeScheduler({ planMode: true, depth: 0, planFilePath: "D:/scratch/plans/s1.plan.md" });
+        const m = s.pickNudge(1)!;
+        assert.ok(m.content.startsWith("⟦DSC:PLAN_FILE⟧"), "fence 在首行");
+        assert.ok(m.content.includes("D:/scratch/plans/s1.plan.md"), "带路径");
+        assert.ok(m.content.includes("唯一能写") && m.content.includes("exit_plan_mode"), "用法：唯一可写 + 提交方式");
+        assert.ok(m.content.includes("每条带你的建议"), "需要用户决定的问题每条带建议（卡 1 口径）");
+        assert.equal(s.pickNudge(2), null, "仅首轮一次");
+    });
+
+    it("非计划模式 / 子代理 / 未传 planFilePath 都不注入", () => {
+        assert.equal(createNudgeScheduler({ depth: 0, planFilePath: "D:/s/plan.md" }).pickNudge(1), null, "非 planMode 不注入");
+        assert.equal(createNudgeScheduler({ planMode: true, depth: 1, planFilePath: "D:/s/plan.md" }).pickNudge(1), null, "子代理不注入");
+        assert.equal(createNudgeScheduler({ planMode: true, depth: 0 }).pickNudge(1), null, "未传路径（调度器独立用法）不注入");
+    });
+});
+
 describe("PLAN_WRAP（计划模式调研收敛提醒，2026-12-29 卡 2）", () => {
     const usageOf = (ratio: number) => ({ usedTokens: Math.round(ratio * 100_000), windowTokens: 100_000 });
 

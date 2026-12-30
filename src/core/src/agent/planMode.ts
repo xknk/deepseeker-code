@@ -18,11 +18,26 @@
  *  4) enterPlanModeToolSchema / appendPlanControlTools —— 非计划模式下暴露 enter_plan_mode（主动进入计划模式）+ exit_plan_mode（自行调研后直接提交方案）；
  *  5) PLAN_MODE_AUTO_ENTER_HINT —— 引导模型对非平凡任务优先进入计划模式的系统提示词片段（systemPrompt.ts 拼入【计划模式】段段首）。
  */
+import { join } from "path";
+import { getScratchRoot } from "@/tool/guard.ts";
 import { CustomTool } from "@/tool/index.ts";
 // ★ 本文件被 systemPrompt（fs → guard → truncate → systemPrompt → 本文件）链路拉起，
 //   刻意不 import 任何经聚合出口 @/tool/index.ts 的运行时值（历史上 ToolSafetyLevel 经聚合
 //   出口曾激活 planMode → tool/index → registry/search 模块环，撞 maskSecretsInContent TDZ；
 //   现 ToolSafetyLevel 已随卡 3 删裁表函数而不再需要）。CustomTool 仅类型注解使用（esbuild 剥除）。
+//   guard.ts 是链上更早的叶子模块（在 planMode 之前已加载），不构成环。
+
+/**
+ * 卡 2（计划模式对齐 Claude Code 2026-12-30）：本会话的方案文件路径 = `<scratch 根>/plans/<sessionId>.plan.md`。
+ * 落点选 scratch 根：它的写入围栏恒预授权（写豁免放行后不弹 outside-fence 审批）；放会话目录会落围栏外、
+ * 每次写都要审批。这是计划模式下模型唯一能写的文件（toolExecution 计划门禁的写豁免只认本函数返回的精确路径），
+ * 也是用户审批时看到的内容（exit_plan_mode 无 plan 参数时读本文件）。单一实现：调度器提醒（PLAN_FILE）、
+ * 写豁免判定、exit_plan_mode 读文件三处同源。sessionId 做路径安全净化（防拼接出目录跳跃）。
+ */
+export const planFilePath = (sessionId: string): string => {
+    const sid = String(sessionId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "_") || "session";
+    return join(getScratchRoot(), "plans", `${sid}.plan.md`);
+};
 
 // P0-4：计划模式约束已静态化进 SYSTEM_PROMPT（agent/systemPrompt.ts【计划模式】段），不再随 planMode 状态
 //   动态改写 message[0]（避免破坏 DeepSeek 隐式前缀缓存）。模式强制：由 toolExecution
