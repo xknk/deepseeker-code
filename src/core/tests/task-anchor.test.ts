@@ -159,6 +159,22 @@ describe("anchorTaskInSlot：锚落槽合并语义", () => {
         assert.ok(!hasLoneSurrogate(anchor), "不劈代理对");
     });
 
+    it("★ 已批准方案的预算放宽到 16000：上限内全文入锚，超过才截并带 recall 提示", () => {
+        // 方案事实分布在全文（字段定义、路由段常在尾段）：预算内一个字都不能少；事实清单写全的方案有一万多字，
+        // 压缩时被截掉的尾段正是后半个任务
+        const factTail = "- 周报各分区的列定义\n- 路由：在路由文件末尾追加三条";
+        const build = (planLen: number): string => "## 方案\n" + "事".repeat(planLen - "## 方案\n".length - 1 - factTail.length) + "\n" + factTail;
+        const anchorOf = (text: string): string => parseTaskAnchors(parseSummarySlot(anchorTaskInSlot("", [u(text)])).task)[0]!;
+        const nearLimit = `（用户已批准以下方案，请严格按方案开始实现）：\n\n${build(15000)}`;
+        const kept = anchorOf(nearLimit);
+        assert.ok(kept.includes(factTail) && !kept.includes("可 recall 检索"), "上限内全文入锚");
+        const overLimit = `（用户已批准以下方案，请严格按方案开始实现）：\n\n${build(17000)}`;
+        const clipped = anchorOf(overLimit);
+        assert.ok(!clipped.includes(factTail) && clipped.includes("可 recall 检索"), "超过上限才截，尾部带 recall 提示");
+        assert.ok(clipped.length < overLimit.length && clipped.length > 15000, "截在上限处，不是更早");
+        assert.ok(!hasLoneSurrogate(clipped));
+    });
+
     it("★ 卡 1b：普通指令仍截在 1500（TASK_ANCHOR_MAX_CHARS 不放宽）", () => {
         const long = "修复导出内存暴涨的问题：" + "背景说明占位文本。".repeat(500); // 12 + 5000 字 > 1500
         const out = anchorTaskInSlot("", [u(long)]);

@@ -133,6 +133,10 @@ export const appConfig = {
      *  轮边界强制交还（stopReason='limit'）。仅主循环（depth=0）、非计划模式生效。
      *  反向语义（默认开）：设 DEEP_SEEK_BARREN_BREAKER=0 关闭。 */
     barrenBreaker: process.env.DEEP_SEEK_BARREN_BREAKER !== "0",
+    /** ★ 交接保留总开关（2026-12-29 方案→实现交接保留；2026-12-30 扩到两个触发面）：跨 run 重建上下文时，「接着干」
+     *  的 run 把上一个 run 读过的文件原文带过来不折叠——任务仍是执行已批准方案，或上一个 run 是纯调研、本次是简短跟进。
+     *  反向语义（默认开）：设 DEEP_SEEK_HANDOFF_KEEP=0 关闭——所有 run 的跨 run 衰减回到改造前（出问题的一键回退）。 */
+    handoffKeep: process.env.DEEP_SEEK_HANDOFF_KEEP !== "0",
     /** ★ 卡 A v2 REPEAT 升级梯四态（复核空转治理 §二/§11.3-3，2026-12-22；照 verifyFenceMode 解析范式扩展）：
      *  off=不判定 / dry=只记 would_fire（不动作，影子期数据）/ strong=STRONG 强提醒生效、FORCE 仍只记 /
      *  on=STRONG + FORCE 轮边界强制交还全生效。默认 dry（影子期），K1/K2 影子期后按 §九-1 预注册规则定值。
@@ -204,6 +208,7 @@ export const ENV_SOURCES: Record<string, string> = {
     hookRewrite: "DEEP_SEEK_HOOK_REWRITE",
     verifyFenceMode: "DEEP_SEEK_VERIFY_FENCE",
     barrenBreaker: "DEEP_SEEK_BARREN_BREAKER",
+    handoffKeep: "DEEP_SEEK_HANDOFF_KEEP",
     repeatBreaker: "DEEP_SEEK_REPEAT_BREAKER",
     thinkSpin: "DEEP_SEEK_THINK_SPIN",
     thinkSpinAt: "DEEP_SEEK_THINK_SPIN_AT",

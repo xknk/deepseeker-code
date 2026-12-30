@@ -21,7 +21,7 @@ import { appConfig, resolveModelWindow } from "@/config/index.ts";
 import { chatWithModelWithSummary } from "@/llm/model.ts";
 import { estimateTokens, groupUnits, Msg, splitUntils } from "@/session/contextCore.ts";
 import { msgText, degradeImagesForAux, collapseToText } from "@/session/contentParts.ts";
-import { decayOldToolResults, buildContextMessages, sliceHeadNoSplit, sliceTailNoSplit, isApprovedPlanDirective } from "@/session/content.ts";
+import { decayOldToolResults, buildContextMessages, sliceHeadNoSplit, sliceTailNoSplit, isApprovedPlanDirective, directiveTextOf } from "@/session/content.ts";
 import { buildSystemPrompt } from "@/agent/systemPrompt.ts";
 import { activeProvider } from "@/llm/model.ts";
 import path from "path";
@@ -254,8 +254,11 @@ const TASK_ANCHOR_KEEP = 2;
 const TASK_ANCHOR_MAX_CHARS = 1500;
 /** ★ 卡 1b（2026-12-29 蚂蚁 DS 漂移治理）：已批准方案单独预算。方案经批准后原样成为实现阶段的任务指令
  *  （两宿主实现轮 prompt 前缀「（用户已批准以下方案」），是要执行的任务本身而非转述——1500 字上限会把
- *  字段名/表结构等写代码要用的事实切掉（12-28 取证：2030 字提纲被截断后实现 run 零写入空转）。 */
-const TASK_PLAN_MAX_CHARS = 8000;
+ *  字段名/表结构等写代码要用的事实切掉（12-28 取证：2030 字提纲被截断后实现 run 零写入空转）。
+ *  8000 → 16000（2026-12-30）：真实任务复测的方案两次为 7840 / 11115 字（事实清单写全就是这个体量），8000 会把
+ *  11115 字的方案截掉后 28%（周报页与路由段）；而交接保留把实现阶段上下文抬高后，长实现在缓存未命中后
+ *  （压缩阈值降到约 16 万 token）中途压缩的概率上升——方案必须能完整穿过压缩。 */
+const TASK_PLAN_MAX_CHARS = 16000;
 
 /** 实体索引去重后的全局上限（超限按 LRU 淘汰：最久未使用的先出——见下方 usage 表；无表退化保新弃旧） */
 const ARCHIVE_INDEX_MAX_ENTRIES = 120;
@@ -638,19 +641,8 @@ export const applyConstraintProtection = (oldSlotContent: string, index: string[
 
 // ==================== 任务锚落槽与取回（卡 A 函数区） ====================
 
-/** 续跑 / 附和词——不构成任务内容；压缩后窗口里只剩这类消息时，任务线索只能靠任务锚。 */
-const CONTINUATION_RE = /^(?:\s|请|那|嗯|，|,|。|\.|!|！|~|～)*(?:(?:继续|接着|往下|go\s*on|continue|proceed|keep\s*going|next|ok(?:ay)?|好的|好|嗯+|行|可以|是的?|对|没错|yes|no|[yn])[啊呀吧呢哦啦，,。.!！~～\s]*)+$/i;
-/** 系统注入的 user 角色消息（read_image 跟随图等）——不是用户说的。 */
-const SYSTEM_INJECTED_RE = /^\s*[（(]\s*系统注入\s*[:：]/;
-
-/** 单条用户消息的指令文本：非 user / 空 / 系统注入 / 纯续跑词 → null。只取 text 视图（base64 三不进红线）。 */
-const directiveTextOf = (m: Msg): string | null => {
-    if (!m || m.role !== 'user') return null;
-    const text = msgText(m.content).trim();
-    if (!text || SYSTEM_INJECTED_RE.test(text) || CONTINUATION_RE.test(text)) return null;
-    // 槽结构防护：原文里的 fence 起始符 / 条目标签行不得冒充槽标记（换成形近字符，可读性不变）
-    return text.replace(/⟦/g, '［').replace(/^(\s*)- (最近一条|此前一条)：/gm, '$1- $2﹕');
-};
+// 续跑词 / 系统注入的判定与「单条用户消息的指令文本」（directiveTextOf）2026-12-30 迁到 session/content.ts：
+// 交接保留的触发面（方案之后的简短跟进不算换任务）与任务锚落槽必须同口径，单一事实源在那边，这里 import 使用。
 
 /** 首条指令是否为「已批准方案」实现轮 prompt（卡 1c：批准后的实现 run 不再被引导先规划/先复核）。
  *  单一事实源在 session/content.ts（方案→实现交接保留同款判定也取它）；此处转出口给 agentNudges / 测试。 */

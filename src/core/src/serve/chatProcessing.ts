@@ -257,6 +257,9 @@ const handleUnifiedChatRun = async (
             { role: "user", content: userContent },
             sysPrompt,
             effectiveModel, // ★ vision 自动判定与实际请求模型同源（末层 provider 兜底，见上方 effectiveModel 注释）；计划期模型覆盖后（方案 A）
+            // ★ 本轮生效的工作窗口（宿主覆写 / eval 旋钮优先，与下方传给 runAgent 的 modelWindow 同一表达式）：
+            //   交接保留的额度随它走——小窗口下少带，免得一进 run 就顶到压缩线。
+            opts?.modelWindow ?? resolveModelWindow(effectiveModel),
         );
         await emitTrace({
             sessionId,

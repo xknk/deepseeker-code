@@ -13,55 +13,123 @@
  *     （transcript 永远 append-only）。
  */
 import { cleanMsg, groupUnits, Msg } from "./contextCore.ts";
-import { hasImagePart, replaceImageParts, isVisionEnabled, collapseToText, VISION_DEGRADE_NOTE } from "./contentParts.ts";
+import { hasImagePart, replaceImageParts, isVisionEnabled, collapseToText, VISION_DEGRADE_NOTE, msgText } from "./contentParts.ts";
 import { readTranscriptLines, isEventLine } from "./transcript.ts";
 import { getRollingState } from "./store.ts";
-import { appConfig } from "@/config/index.ts";
+import { appConfig, resolveModelWindow } from "@/config/index.ts";
 import { ensureVisionCacheLoaded } from "@/llm/visionCapability.ts";
 import { recoverSession, repairOrphanToolCalls, RecoveryReport } from "./recovery.ts";
 
-// ==================== 方案→实现交接保留（2026-12-29 调研阶段收敛治理补遗）====================
-// ★ 病理（真实任务复测，lg-wms-admin 备件报表）：方案批准进入实现 run 时，上面的跨 run 衰减把调研读过的原文
-//   全部截成 500 字——而方案是按「参考 xxx.vue 的写法」「字段见接口文档」引用这些文件的，实现阶段要照着写
-//   就只能重读（实测首写前 17 轮里 14 次是在重读调研已读过、且方案点名的文件）。
-// ★ 规则：本次 user 消息是「已批准方案」时，方案里点名的每个文件，调研阶段读到的**最完整的一份**工具结果
-//   不折叠（同文件的其余分片照常衰减——同一文件常被分多片读，全留会白白占窗口）。
-// ★ 大文件例外（2026-12-29 第二次真实复测补）：点名文件最长的一片都超过单份帽（调研只能分片读）时，原规则
-//   「只取最长一份」会让整个文件一片都不留——原型 html 分 7 片读、最长 31,830 字符超帽 → 实现阶段重读方案引用的
-//   三个行区间。改为：最近读取优先逐片带（方案引用的行区间多半是调研末尾反复读的那几段），每片 ≤ 单份帽、
-//   合计 ≤ 每文件预算，装不下即止。
-//   逐份 / 每文件 / 总量三帽防撑爆。
-//   实现阶段反正要把这些内容读进上下文（重读后同样一直带着），预先带上不增加稳态负担，只省掉「先丢再捡」
-//   的一来一回。非「已批准方案」的 run 行为逐字节不变。只作用于内存视图，不改写 transcript。
+// ==================== 交接保留（2026-12-29 调研阶段收敛治理补遗；原名「方案→实现交接保留」，2026-12-30 扩到两个触发面）====================
+// ★ 病理：跨 run 重建上下文时，上面的跨 run 衰减把上一个 run 的工具结果截成 500 字符。「先弄清楚、再动手」被拆成
+//   两个 run 时（计划模式的调研 → 实现；不走计划模式的「先看看怎么改」→「改吧」；实现卡住后用户催一句再跑），
+//   调研读过的原文进不了下一个 run——而下一步要照着这些既有代码写，只能逐个重读，首笔迟迟落不下去
+//   （真实任务取证：首写前 17 轮几乎全是重读；事故催办 run 首写前读 33 次、29 次是重读，第 81 轮才动笔）。
+// ★ 规则（只对下面 ⑥⑦ 两种「接着干」的 run 生效；其它 run 的衰减与改造前逐字节一致）。
+//   ① 方案点名的文件（方案里带目录的路径）：留调研读到的最完整的一份；同一文件的其余分片照常衰减（全留白占窗口）。
+//      方案是调研与实现之间的契约：方案点名了什么，就把调研读到的什么带进实现。
+//   ② 大文件（最长的一片都超过单份上限，调研只能分片读）：按片带——方案给了行区间的，先带覆盖这些区间的片；
+//      没给或还有余量时，最近读过的片优先。同一区间重复读只带一次。
+//   ③ 触发面二带什么：只带上一个 run（纯调研）读过的文件内容，最近读过的优先、每文件一份——调研读的就是接下来要动的
+//      文件，带得准；搜索 / 目录 / 命令结果不参与。触发面一不带「方案没点名的文件」：拿真实会话模拟过，按最近读取去猜
+//      下一步要用什么，带进来的文件里七成本 run 用不到，白占窗口；方案没点到的，入口句要求它写上路径（治源头）。
+//   ④ 带多少随窗口走（planKeepBudget）：窗口小就少带，窗口大也不超过绝对上限——带得越多，下一步的上下文越高，
+//      而压缩阈值在缓存未命中后会下降，带太多等于把长任务往压缩线上推。途中真撞上窗口时，压缩前的衰减
+//      （truncate.ensureFitsWindow 调 decayOldToolResults 不带保留参数）会先放弃这些保留内容。
+//   ⑤ 读在写之前的结果不留（内容已过期，以磁盘为准）；写完之后重读到的现行内容可以带。
+//   ⑥ 触发面一（任务仍是「执行一份已批准方案」）：本次消息是批准方案；或方案之后只有简短跟进（「继续」「干完了？」
+//      「第 3 步先别做」——任务框架没换）；或活动消息都已归档、摘要槽任务锚里仍是这份方案。之后来了成段的新指令才算
+//      任务换了。带 ①②。
+//   ⑦ 触发面二（不走计划模式的「先调研后放行」）：上一个 run 是纯调研（零写入、读过的文件达到下限），本次是简短
+//      跟进——只带上一个 run 读过的文件，按 ③ 带。没有方案可点名，不带 ①②。
+//   总开关 appConfig.handoffKeep（env DEEP_SEEK_HANDOFF_KEEP=0 关）：关掉后所有 run 的衰减与改造前逐字节一致。
+//   下一步反正要把这些内容读进上下文，预先带上只省掉「先丢再捡」的一来一回。只作用于内存视图，不改写 transcript。
 /** 已批准方案实现轮 prompt 的前缀（两宿主拼法逐字相同，core 测试钉住）；agentNudges / truncate 同源取用。 */
 const APPROVED_PLAN_PREFIX_RE = /^（用户已批准以下方案/;
 /** 首条指令是否为「已批准方案」实现轮 prompt。 */
 export const isApprovedPlanDirective = (text: unknown): boolean => APPROVED_PLAN_PREFIX_RE.test(String(text ?? ''));
-/** 方案点名文件的单份保留帽（字符）：一片超过它就读不进来（大文件按分片带，见 PLAN_CITED_KEEP_PER_FILE_CHARS）。 */
+/** 单份保留上限（字符）：一片超过它就读不进来。默认窗口下的上限值，小窗口由 planKeepBudget 等比收紧。 */
 export const PLAN_CITED_KEEP_PER_RESULT_CHARS = 24_000;
-/** 大文件（最长一片超单份帽）的分片预算（字符）：最近读取优先逐片占，装不下即止。
- *  与单份帽同值——一个点名文件最多带相当于「一份完整读取」的量。 */
+/** 每文件分片预算（字符）：一个点名文件最多带相当于「一份完整读取」的量。默认窗口下的上限值，小窗口等比收紧。 */
 export const PLAN_CITED_KEEP_PER_FILE_CHARS = 24_000;
-/** 方案点名文件的保留总量帽（字符）：按文件首次出现顺序占用，帽满后的文件走常规衰减。
- *  96000 → 128000（2026-12-29 第二次真实复测实需）：9 个点名文件已占 8.2 万字符，大文件分片再占约 2 万；
- *  原 9.6 万会把排在后面的点名文件挤掉（当次被挤的是 axios 拦截器 index.ts，模型实现时仍要重读）。 */
+/** 交接保留总量的绝对上限（字符）。 */
 export const PLAN_CITED_KEEP_TOTAL_CHARS = 128_000;
+/** 触发面二（带上一个 run 读过的文件）的额度上限（字符），另受剩余总量约束。 */
+export const PLAN_RECENT_KEEP_TOTAL_CHARS = 40_000;
+/** 由总量上限推出单份 / 每文件 / 触发面二额度：单份与每文件 ≤ 总量 ÷ 4（保证总量至少容得下四个文件），触发面二 ≤ 总量。 */
+const keepBudgetOf = (total: number): { total: number; perFile: number; recent: number } => ({
+    total,
+    perFile: Math.min(PLAN_CITED_KEEP_PER_FILE_CHARS, Math.floor(total / 4)),
+    recent: Math.min(PLAN_RECENT_KEEP_TOTAL_CHARS, total),
+});
+/** 交接保留的额度（字符）随窗口走：总量 ≤ 窗口 token 数 ÷ 2（估算口径约 2.5 字符折 1 token，即最多占窗口约
+ *  20% 的 token）且 ≤ 绝对上限。默认 25 万窗口：总量 12.5 万字符、单份 2.4 万；10 万窗口：总量 5 万、单份 1.25 万。
+ *  窗口未知（未传 / 非法）按全局缺省窗口算。 */
+export const planKeepBudget = (windowTokens?: number): { total: number; perFile: number; recent: number } => {
+    const win = typeof windowTokens === 'number' && Number.isFinite(windowTokens) && windowTokens > 0 ? windowTokens : appConfig.MAX_HISTORY_TOKENS;
+    return keepBudgetOf(Math.min(PLAN_CITED_KEEP_TOTAL_CHARS, Math.floor(win / 2)));
+};
+/** 「简短跟进」的长度上限（字符）：方案批准 / 调研之后的后续消息不到这个长度，视为同一任务的跟进，任务框架没换；
+ *  达到这个长度才算来了新任务。判错的代价不对称——把新任务误当跟进只是多带一轮旧文件，把跟进误当新任务则是
+ *  整段原料被折叠、动手前全部重读，所以上限取得宽。 */
+export const FOLLOWUP_MAX_CHARS = 120;
+/** 触发面二里「纯调研 run」读过的文件数下限：低于它不算调研（随手看两三个文件不算）。 */
+export const INVESTIGATION_MIN_FILES = 5;
+/** 方案里会出现的文件扩展名：点名路径与行区间归属两个正则共用这一份清单。 */
+const FILE_EXT_LIST = 'vue|ts|tsx|js|jsx|mjs|cjs|md|html?|csv|xlsx|xls|json|ya?ml|scss|less|css|py|java|xml|txt|sh|sql';
+/** 文件名 / 路径的字符集（中文、括号、盘符之外的常见字符）。 */
+const FILE_NAME_CHARS = '[A-Za-z0-9_@.\\-\\/\\\\\u4e00-\u9fa5()]';
 /** 方案里出现的带扩展名文件路径（路径必须含分隔符——裸文件名如 `index.vue` 指向不明，不作为保留依据）。 */
-const CITED_PATH_RE = /(?=[A-Za-z0-9_@.\-\/\\\u4e00-\u9fa5()]*[\/\\])[A-Za-z0-9_@.\-\/\\\u4e00-\u9fa5()]+?\.(?:vue|ts|tsx|js|jsx|mjs|cjs|md|html?|csv|xlsx|xls|json|ya?ml|scss|less|css|py|java|xml|txt|sh|sql)(?![A-Za-z0-9_])/g;
+const CITED_PATH_RE = new RegExp(`(?=${FILE_NAME_CHARS}*[\\/\\\\])${FILE_NAME_CHARS}+?\\.(?:${FILE_EXT_LIST})(?![A-Za-z0-9_])`, 'g');
+/** 方案里出现的任何文件名（不带目录的也算）：本身不作保留依据，但它的出现意味着前一个路径的行区间说明到此为止。 */
+const ANY_FILE_RE = new RegExp(`${FILE_NAME_CHARS}+?\\.(?:${FILE_EXT_LIST})(?![A-Za-z0-9_])`, 'g');
 /** 路径归一（比对键）：去 shell 转义括号、反斜杠转正斜杠、去 `./` 前缀、小写。 */
 export const normFileKey = (p: unknown): string => {
     let n = String(p ?? '').trim().replace(/\\([()[\]])/g, '$1').replace(/\\/g, '/').replace(/^\.\//, '');
     return n.toLowerCase();
 };
-/** 从已批准方案原文里抽出去重后的点名文件路径（归一键）。 */
-export const extractCitedPaths = (text: unknown): string[] => {
-    const out: string[] = [];
-    for (const raw of String(text ?? '').match(CITED_PATH_RE) || []) {
-        const key = normFileKey(raw.replace(/^[\]\)`(,\s]+/, ''));
-        if (key.includes('/') && !out.includes(key)) out.push(key);
-    }
+/** 一段文字里的行区间：带前缀的 `L53-61` / `L53` / `lines 53-61` / `第 387-470 行`，带后缀的 `988-1161 行`，
+ *  以及紧跟在路径后面的冒号写法（路径后接冒号与起止行）。起点须为正、终点不小于起点；跨度设上限防把两个不相干的
+ *  数误认成区间。 */
+const citeRangesIn = (seg: string): [number, number][] => {
+    const out: [number, number][] = [];
+    const push = (a: string | undefined, b: string | undefined): void => {
+        const start = Number(a), end = Number(b ?? a);
+        if (Number.isFinite(start) && start > 0 && end >= start && end - start <= 50_000) out.push([start, end]);
+    };
+    for (const m of seg.matchAll(/(?:\bL|lines?\s+|第)\s*(\d{1,6})(?:\s*[-–—~至到]\s*(\d{1,6}))?(?!\d)/gi)) push(m[1], m[2]);
+    for (const m of seg.matchAll(new RegExp(`(?<![\\d.])(\\d{1,6})\\s*[-–—~至到]\\s*(\\d{1,6})\\s*行`, 'g'))) push(m[1], m[2]);
+    const colon = /^[`'")\]]*\s*[:：]\s*(\d{1,6})(?:\s*[-–—~]\s*(\d{1,6}))?(?![\w.])/.exec(seg);
+    if (colon) push(colon[1], colon[2]);
     return out;
 };
+/** 从已批准方案原文里抽出点名文件及行区间：paths = 去重后的点名路径键（首次出现顺序）；ranges = 路径键 → 行区间
+ *  （只含给了行区间的路径）。行区间的归属：路径之后、下一条路径或句末（。；换行）之前的文字，最多看 200 字符。 */
+export const extractPlanCitations = (text: unknown): { paths: string[]; ranges: Record<string, [number, number][]> } => {
+    const s = String(text ?? '');
+    const hits = [...s.matchAll(CITED_PATH_RE)];
+    const paths: string[] = [];
+    const ranges: Record<string, [number, number][]> = {};
+    hits.forEach((m, i) => {
+        const key = normFileKey(m[0].replace(/^[\]\)`(,\s]+/, ''));
+        if (!key.includes('/')) return;
+        if (!paths.includes(key)) paths.push(key);
+        const from = (m.index ?? 0) + m[0].length;
+        // 归属到哪为止：下一条路径、或任何一个文件名（不带目录的也算——「`permission.ts` L121-152；先例：`sso.ts` L430-435」
+        // 里 430-435 是 sso.ts 的）、或 200 字符，取最近者；再看句末。
+        const nextName = ANY_FILE_RE.exec(s.slice(from));
+        let seg = s.slice(from, Math.min(hits[i + 1]?.index ?? s.length, nextName ? from + nextName.index : s.length, from + 200));
+        const stop = seg.search(/[。；\n]/);
+        if (stop >= 0) seg = seg.slice(0, stop);
+        const found = [...new Map(citeRangesIn(seg).map((r) => [r.join('-'), r])).values()];   // 同一区间两种写法只记一次
+        if (found.length) ranges[key] = [...(ranges[key] || []), ...found];
+    });
+    return { paths, ranges };
+};
+/** 从已批准方案原文里抽出去重后的点名文件路径（归一键）。 */
+export const extractCitedPaths = (text: unknown): string[] => extractPlanCitations(text).paths;
+/** 读取路径命中的点名路径（两者互为后缀即算：方案常写省掉前缀的短路径）。 */
+const citedPathsOf = (file: string, citedPaths: string[]): string[] => citedPaths.filter(c => file.endsWith(c) || c.endsWith(file));
 /** 工具调用的目标文件键（读/搜类取 path；run_command 取命令里唯一的文件型 token，多个=归属不明不取）。 */
 const toolCallFileKey = (name: unknown, args: unknown): string => {
     const a: any = args && typeof args === 'object' ? args : {};
@@ -84,80 +152,192 @@ export const taskAnchorText = (slot: unknown): string => {
     const li = seg.indexOf('- 最近一条：');
     return li >= 0 ? seg.slice(li + '- 最近一条：'.length).trim() : '';
 };
-/** 交接保留的点名路径：当前任务是「执行一份已批准方案」才给——本次 user 消息是批准方案，或摘要槽任务锚里仍是
- *  批准方案（实现中途「继续」/ 被上限停下后续跑的形态）。否则空数组=行为不变。 */
-export const pickHandoffCitedPaths = (currentUserMsg: Msg | null | undefined, slot: unknown): string[] => {
-    const cur = userTextOf(currentUserMsg);
-    if (isApprovedPlanDirective(cur)) return extractCitedPaths(cur);
-    const anchor = taskAnchorText(slot);
-    if (isApprovedPlanDirective(anchor)) return extractCitedPaths(anchor);
-    return [];
+/** 交接保留的触发面与依据（规则见文件头 ⑥⑦）。续跑词 / 系统注入的判定与任务锚落槽同口径（单一事实源在此，
+ *  2026-12-30 自 truncate.ts 迁入）。 */
+/** 文件内容读取类工具：其结果是某个文件的内容，才参与「未点名的文件读取」保留（③）。 */
+const READ_FILE_TOOLS = /^(read_file|read_xlsx|read_docx|read_pdf)$/;
+/** 续跑 / 附和词——不构成任务内容；压缩后窗口里只剩这类消息时，任务线索只能靠任务锚。 */
+export const CONTINUATION_RE = /^(?:\s|请|那|嗯|，|,|。|\.|!|！|~|～)*(?:(?:继续|接着|往下|go\s*on|continue|proceed|keep\s*going|next|ok(?:ay)?|好的|好|嗯+|行|可以|是的?|对|没错|yes|no|[yn])[啊呀吧呢哦啦，,。.!！~～\s]*)+$/i;
+/** 系统注入的 user 角色消息（read_image 跟随图等）——不是用户说的。 */
+export const SYSTEM_INJECTED_RE = /^\s*[（(]\s*系统注入\s*[:：]/;
+/** 单条用户消息的指令文本：非 user / 空 / 系统注入 / 纯续跑词 → null。只取 text 视图（base64 三不进红线）。 */
+export const directiveTextOf = (m: Msg): string | null => {
+    if (!m || m.role !== 'user') return null;
+    const text = msgText(m.content).trim();
+    if (!text || SYSTEM_INJECTED_RE.test(text) || CONTINUATION_RE.test(text)) return null;
+    // 槽结构防护：原文里的 fence 起始符 / 条目标签行不得冒充槽标记（换成形近字符，可读性不变）
+    return text.replace(/⟦/g, '［').replace(/^(\s*)- (最近一条|此前一条)：/gm, '$1- $2﹕');
 };
-/** 选出不折叠的 tool_call_id：被方案点名的每个文件取旧单元里最长的一份，逐份/每文件/总量三帽，按文件首次出现
- *  顺序占帽；最长一份超单份帽的大文件按最近读取优先带多片（见文件头「大文件例外」）。
- *  会话里被写过的文件不保留（其内容以磁盘为准，照旧重读）。 */
-const pickPlanCitedKeepIds = (units: Msg[][], cutoffUnitIdx: number, citedPaths: string[]): Set<string> => {
+/** 摘要槽任务锚里的指令条目（新 → 旧）：⟦DSC:TASK⟧ 段内「- 最近一条：」「- 此前一条：」各起一条，其余行是上一条的续行。
+ *  槽里按旧 → 新落（与 truncate.parseTaskAnchors 同序），这里反过来给，方便从最近的指令往回找。 */
+export const taskAnchorTexts = (slot: unknown): string[] => {
+    const s = String(slot ?? '');
+    const t = s.indexOf('⟦DSC:TASK⟧');
+    if (t < 0) return [];
+    const end = s.indexOf('⟦DSC:ARCHIVE-INDEX⟧', t);
+    const out: string[] = [];
+    for (const line of (end > t ? s.slice(t, end) : s.slice(t)).split('\n')) {
+        const m = /^- (?:最近一条|此前一条)：/.exec(line);
+        if (m) out.push(line.slice(m[0].length));
+        else if (out.length) out[out.length - 1] += `\n${line}`;
+    }
+    return out.reverse();
+};
+/** 一串指令（新 → 旧）里找任务框架：碰到已批准方案 → 返回它；碰到成段的新指令 → 任务已换；都只是简短跟进 → 没结论。 */
+const findPlanFrame = (directives: (string | null)[]): { plan: string | null; changed: boolean } => {
+    for (const t of directives) {
+        if (t === null) continue;
+        if (isApprovedPlanDirective(t)) return { plan: t, changed: false };
+        if (t.trim().length >= FOLLOWUP_MAX_CHARS) return { plan: null, changed: true };
+    }
+    return { plan: null, changed: false };
+};
+/** 触发面一的方案原文：当前任务仍是「执行一份已批准方案」时返回它（点名路径与行区间的来源），否则 null。
+ *  先看活动历史里最近的实质用户指令（旧 → 新倒着找），没有结论再看摘要槽任务锚的条目（新 → 旧）。 */
+const handoffPlanText = (currentUserMsg: Msg | null | undefined, slot: unknown, history: Msg[]): string | null => {
+    const cur = userTextOf(currentUserMsg);
+    if (isApprovedPlanDirective(cur)) return cur;
+    const found = findPlanFrame([...history].reverse().map((m) => directiveTextOf(m)));
+    if (found.plan !== null || found.changed) return found.plan;
+    return findPlanFrame(taskAnchorTexts(slot).map((t) => t.trim() || null)).plan;
+};
+/** 本次 user 消息是否是「简短跟进」：用户说的、非系统注入、不到 FOLLOWUP_MAX_CHARS（纯续跑词也算）。 */
+const isFollowUpMessage = (currentUserMsg: Msg | null | undefined): boolean => {
+    const t = userTextOf(currentUserMsg).trim();
+    return t.length > 0 && t.length < FOLLOWUP_MAX_CHARS && !SYSTEM_INJECTED_RE.test(t);
+};
+/** 一段消息是否是「纯调研」：零写入、读过的文件不少于 INVESTIGATION_MIN_FILES 个（诊断 / 问答 /「先看看怎么改」）。 */
+const isInvestigation = (msgs: Msg[]): boolean => {
+    const files = new Set<string>();
+    let writes = 0;
+    for (const m of msgs) {
+        const calls: any[] = (m as any)?.tool_calls;
+        if (!Array.isArray(calls)) continue;
+        for (const tc of calls) {
+            if (WRITE_FILE_TOOLS.has(tc?.function?.name)) writes++;
+            else if (READ_FILE_TOOLS.test(String(tc?.function?.name))) {
+                let args: any = {};
+                try { args = JSON.parse(tc?.function?.arguments || '{}'); } catch { /* 坏参按空参 */ }
+                const file = normFileKey(args.path);
+                if (file) files.add(file);
+            }
+        }
+    }
+    return writes === 0 && files.size >= INVESTIGATION_MIN_FILES;
+};
+/** 交接保留选项（decayOldToolResults 用）：触发面一给点名路径与行区间；触发面二只带上一个 run 读过的文件。
+ *  两个触发面都不成立 → null（衰减与改造前一致）。 */
+export const pickHandoffKeep = (currentUserMsg: Msg | null | undefined, slot: unknown, history: Msg[], prevRunMsgs: Msg[] = []): HandoffKeepOptions | null => {
+    if (!appConfig.handoffKeep) return null;
+    const plan = handoffPlanText(currentUserMsg, slot, history);
+    if (plan !== null) {
+        const citations = extractPlanCitations(plan);
+        return { planFace: true, citedPaths: citations.paths, citedRanges: citations.ranges, restrictTo: null };
+    }
+    if (!isFollowUpMessage(currentUserMsg) || !isInvestigation(prevRunMsgs)) return null;
+    return { planFace: false, citedPaths: [], citedRanges: {}, restrictTo: new Set(prevRunMsgs.flatMap((m) => ((m as any)?.tool_calls || []).map((tc: any) => tc?.id).filter(Boolean))) };
+};
+/** 交接保留的点名路径（触发面一；非触发面 → 空数组）。导出供测试与旧调用方。 */
+export const pickHandoffCitedPaths = (currentUserMsg: Msg | null | undefined, slot: unknown, history: Msg[] = []): string[] => pickHandoffKeep(currentUserMsg, slot, history)?.citedPaths || [];
+/** 交接保留的行区间（触发面一；键 = 点名路径）。导出供测试。 */
+export const pickHandoffCitedRanges = (currentUserMsg: Msg | null | undefined, slot: unknown, history: Msg[] = []): Record<string, [number, number][]> => pickHandoffKeep(currentUserMsg, slot, history)?.citedRanges || {};
+type CitedRanges = Record<string, [number, number][]>;
+/** 交接保留选项（decayOldToolResults 的入参）：
+ *  - planFace / citedPaths 非空：触发面一——带方案点名的文件（①②）；
+ *  - restrictTo：触发面二——只带这组 tool_call_id（上一个 run 的读取）里的文件内容读取，按 ③ 带；
+ *  - keepTotalChars：总量额度（字符），随窗口算出来（planKeepBudget）；缺省按全局缺省窗口算。
+ *  - citedRanges：点名路径 → 行区间（大文件选片用）。 */
+export type HandoffKeepOptions = { planFace?: boolean; citedPaths?: string[]; citedRanges?: CitedRanges; restrictTo?: Set<string> | null; keepTotalChars?: number };
+/** 一次可保留的读取：tool_call id、结果长度、时序号（单元号与单元内序，定先后）、read_file 的起止行（没有则 null）。 */
+type KeepRead = { id: string; len: number; seq: number; range: [number, number] | null };
+/** 选出不折叠的 tool_call_id（规则见文件头 ①～⑤）：点名文件按首次出现顺序占总量额度；触发面二另带上一个 run 读过的
+ *  文件、最近读过的优先。放不下的跳过、继续看后面的——不让一个放不下的大文件把排在它后面的都挡住。 */
+const pickHandoffKeepIds = (units: Msg[][], cutoffUnitIdx: number, keep: HandoffKeepOptions, budget: { total: number; perFile: number; recent: number }): Set<string> => {
+    const citedPaths = keep.citedPaths || [];
+    const seqOf = (u: number, k: number): number => u * 1_000_000 + k;
     const lenOf = new Map<string, number>();
-    const written = new Set<string>();
+    const lastWrite = new Map<string, number>();   // 文件 → 最后一次写入的时序号
     for (let u = 0; u < units.length; u++) for (const m of units[u]) {
         const mm = m as any;
         if (mm.role === 'tool' && typeof mm.tool_call_id === 'string') lenOf.set(mm.tool_call_id, typeof mm.content === 'string' ? mm.content.length : 0);
         const calls: any[] = mm?.tool_calls;
         if (!Array.isArray(calls)) continue;
-        for (const tc of calls) {
-            if (!WRITE_FILE_TOOLS.has(tc?.function?.name)) continue;
+        for (let k = 0; k < calls.length; k++) {
+            if (!WRITE_FILE_TOOLS.has(calls[k]?.function?.name)) continue;
             let args: any = {};
-            try { args = JSON.parse(tc?.function?.arguments || '{}'); } catch { /* 坏参按空参 */ }
+            try { args = JSON.parse(calls[k]?.function?.arguments || '{}'); } catch { /* 坏参按空参 */ }
             const file = normFileKey(args.path);
-            if (file) written.add(file);
+            if (file) lastWrite.set(file, seqOf(u, k));
         }
     }
-    const isCited = (file: string): boolean => citedPaths.some(c => file.endsWith(c) || c.endsWith(file));
-    // 点名文件 → 该文件在旧单元里的各次读取（时间顺序）。range = read_file 的起止行（去重用；命令/搜索结果没有）
-    type Read = { id: string; len: number; u: number; k: number; range: [number, number] | null };
-    const reads = new Map<string, Read[]>();   // Map 保插入序=文件首次出现顺序
+    const citedOf = (file: string): string[] => citedPathsOf(file, citedPaths);
+    // 保留区之前各单元里的读取 → 文件键：各次读取（时间顺序）。点名文件与触发面二的文件内容读取分两批。
+    const citedReads = new Map<string, KeepRead[]>();   // Map 保插入序=文件首次出现顺序
+    const otherReads = new Map<string, KeepRead[]>();
     for (let u = 0; u < cutoffUnitIdx; u++) for (const m of units[u]) {
         const calls: any[] = (m as any)?.tool_calls;
         if (!Array.isArray(calls)) continue;
         for (let k = 0; k < calls.length; k++) {
             const tc = calls[k];
+            const name = String(tc?.function?.name);
             let args: any = {};
             try { args = JSON.parse(tc?.function?.arguments || '{}'); } catch { /* 坏参按空参 */ }
-            const file = toolCallFileKey(tc?.function?.name, args);
-            if (!file || !isCited(file) || written.has(file)) continue;
+            const file = toolCallFileKey(name, args);
+            if (!file) continue;
+            const seq = seqOf(u, k);
+            if ((lastWrite.get(file) ?? -1) >= seq) continue;                 // 读在写之前：内容已过期，以磁盘为准
+            const cited = citedOf(file).length > 0;
+            if (!cited && !READ_FILE_TOOLS.test(name)) continue;             // 搜索 / 目录 / 命令结果不参与触发面二
+            if (keep.restrictTo && !keep.restrictTo.has(tc?.id)) continue;    // 触发面二：只带上一个 run 的读取
             const start = Number(args.start_line), end = Number(args.end_line);
-            const range: Read['range'] = Number.isFinite(start) && start > 0 ? [start, Number.isFinite(end) && end >= start ? end : start] : null;
-            const list = reads.get(file);
-            const read: Read = { id: tc.id, len: lenOf.get(tc?.id) || 0, u, k, range };
-            if (list) list.push(read); else reads.set(file, [read]);
+            const range: KeepRead['range'] = Number.isFinite(start) && start > 0 ? [start, Number.isFinite(end) && end >= start ? end : start] : null;
+            const read: KeepRead = { id: tc.id, len: lenOf.get(tc?.id) || 0, seq, range };
+            const target = cited ? citedReads : otherReads;
+            const list = target.get(file);
+            if (list) list.push(read); else target.set(file, [read]);
         }
     }
+    const tiny = appConfig.BOUNDARY_TOOL_KEEP_CHARS;
     const ids = new Set<string>();
     let total = 0;
-    for (const [, list] of reads) {
+    /** 为一个文件选片并记账，返回占用的总量额度（字符；0 = 没带上）。cap = 这一批另有的额度上限；
+     *  skipTiny = 不超过折叠阈值的短结果不占额度（它们本来就不会被折叠）。 */
+    const take = (file: string, list: KeepRead[], cap: number, skipTiny: boolean): number => {
         const longest = Math.max(0, ...list.map(r => r.len));
-        if (longest <= 0) continue;
-        if (longest <= PLAN_CITED_KEEP_PER_RESULT_CHARS) {
-            // 常态：最长的一份在单份帽内 → 只留它（同文件其余分片照常衰减）
-            if (total + longest > PLAN_CITED_KEEP_TOTAL_CHARS) continue;
+        if (longest <= 0 || (skipTiny && longest <= tiny)) return 0;
+        const room = Math.min(cap, budget.total - total);
+        if (longest <= budget.perFile) {
+            // 常态：最长的一份在单份上限内 → 只留它（同文件其余分片照常衰减）
+            if (longest > room) return 0;
             total += longest;
             ids.add(list.find(r => r.len === longest)!.id);
-            continue;
+            return longest;
         }
-        // 大文件：最近读取优先逐片带（同一单元内按发出顺序），每片 ≤ 单份帽、合计 ≤ 每文件预算、与大伙共用总量帽。
-        // 与已选分片同行区间的重复读取不重复带（同一区间常在任务段与调研段各读一遍）。
-        const ordered = [...list].sort((a, b) => b.u - a.u || a.k - b.k);
+        // 大文件：先带覆盖方案点名行区间的片，其余按最近读取优先；稳定排序保证组内仍是最近优先。
+        // 每片 ≤ 单份上限、合计 ≤ 每文件预算、与大伙共用总量额度。与已选分片同行区间的重复读取不重复带。
+        const want = citedOf(file).flatMap((c) => (keep.citedRanges || {})[c] || []);
+        const covers = (r: KeepRead): boolean => r.range !== null && want.some(([s, e]) => r.range![0] <= e && r.range![1] >= s);
+        const ordered = [...list].sort((a, b) => b.seq - a.seq).sort((a, b) => Number(covers(b)) - Number(covers(a)));
         const covered: [number, number][] = [];
         let used = 0;
         for (const r of ordered) {
-            if (r.len <= 0 || r.len > PLAN_CITED_KEEP_PER_RESULT_CHARS) continue;
+            if (r.len <= 0 || r.len > budget.perFile || (skipTiny && r.len <= tiny)) continue;
             if (r.range && covered.some(([s, e]) => r.range![0] >= s && r.range![1] <= e)) continue;
-            if (used + r.len > PLAN_CITED_KEEP_PER_FILE_CHARS || total + used + r.len > PLAN_CITED_KEEP_TOTAL_CHARS) break;
+            if (used + r.len > budget.perFile || used + r.len > room) continue;   // 这一片放不下：跳过，继续看更早的片
             used += r.len;
             ids.add(r.id);
             if (r.range) covered.push(r.range);
         }
         total += used;
+        return used;
+    };
+    // ①② 触发面一：点名文件按首次出现顺序占总量额度
+    for (const [file, list] of citedReads) take(file, list, Infinity, false);
+    // ③ 触发面二：上一个 run 读过的文件，最近读过的优先
+    if (keep.restrictTo) {
+        const lastSeq = (list: KeepRead[]): number => Math.max(...list.map(r => r.seq));
+        let recentLeft = Math.min(budget.recent, budget.total - total);
+        for (const [file, list] of [...otherReads].sort((a, b) => lastSeq(b[1]) - lastSeq(a[1]))) recentLeft -= take(file, list, recentLeft, true);
     }
     return ids;
 };
@@ -194,7 +374,7 @@ export const sliceTailNoSplit = (s: string, keep: number): string => {
     return s.slice(start);
 };
 
-export const decayOldToolResults = (msgs: Msg[], opts?: { citedPaths?: string[] }): Msg[] => {
+export const decayOldToolResults = (msgs: Msg[], opts?: HandoffKeepOptions): Msg[] => {
     const units = groupUnits(msgs); // assistant(tool_calls)+紧跟 tool = 不可分割单元
     const cutoffUnitIdx = Math.max(0, units.length - appConfig.KEEP_RECENT_UNITS);
     if (cutoffUnitIdx === 0) return msgs; // 全部落在保留区，无需衰减
@@ -214,14 +394,17 @@ export const decayOldToolResults = (msgs: Msg[], opts?: { citedPaths?: string[] 
     // ★ 衰减归属判定：按单元收敛出的消息引用集合（保留区之外），避免误伤最新 KEEP_RECENT_UNITS 区
     const oldRefs = new Set<any>();
     for (let u = 0; u < cutoffUnitIdx; u++) for (const m of units[u]) oldRefs.add(m);
-    // ★ 方案→实现交接保留：被已批准方案点名的文件各留最长的一份（见文件头「方案→实现交接保留」）。
-    //   keep 缺省 / 无点名路径 → 空集，下方行为与改造前逐字节一致。
-    const keepFullIds = opts?.citedPaths?.length ? pickPlanCitedKeepIds(units, cutoffUnitIdx, opts.citedPaths) : new Set<string>();
+    // ★ 交接保留（见文件头）：触发面成立时，方案点名的文件 / 最近读过的文件不折叠。
+    //   总开关关着、opts 缺省或两个触发面都不成立 → 空集，下方行为与改造前逐字节一致。
+    const keepOn = !!opts && appConfig.handoffKeep && (opts.planFace || !!opts.citedPaths?.length || !!opts.restrictTo?.size);
+    const keepFullIds = keepOn
+        ? pickHandoffKeepIds(units, cutoffUnitIdx, { ...opts!, citedPaths: opts!.citedPaths || [] }, keepBudgetOf(opts!.keepTotalChars ?? planKeepBudget().total))
+        : new Set<string>();
     return msgs.map((m) => {
         if (!oldRefs.has(m)) return m;
         const mm = m as any;
         if (mm.role === 'tool' && decayIds.has(mm.tool_call_id) && typeof mm.content === 'string' && mm.content.length > keep) {
-            if (keepFullIds.has(mm.tool_call_id)) return m;   // 方案点名文件的最完整一份：原样保留
+            if (keepFullIds.has(mm.tool_call_id)) return m;   // 交接保留选中的结果：原样保留
             // ★ 折叠头走防劈代理对切法（见 sliceHeadNoSplit 注释，2026-11-13 事故）
             const head = sliceHeadNoSplit(mm.content, keep);
             // ★ 提示与摘要槽头部引导（truncate.ts）同口径：先 recall 检索、with_full 取存档原文，
@@ -255,8 +438,9 @@ const enforceVisionGate = (msgs: Msg[], modelId?: string): Msg[] => isVisionEnab
  *   缺省回退全局 MODEL_NAME）——vision 重建闸门与实际发请求的模型（opts.model ?? MODEL_NAME）同源。
  * 必须在 appendMessage(本次user) 之前调用，否则本次 user 被重复读入。
  * currentUserMsg 传 null = 不附加本轮消息（手动压缩 compactSessionNow 用：只压既有历史）。
+ * windowTokens：本轮生效的工作窗口（宿主覆写 / eval 旋钮优先）——交接保留的额度随它走；不传按模型解析。
  */
-export const buildContextMessages = async (sessionId: string, currentUserMsg: Msg | null, systemPrompt: string, modelId?: string) => {
+export const buildContextMessages = async (sessionId: string, currentUserMsg: Msg | null, systemPrompt: string, modelId?: string, windowTokens?: number) => {
     await ensureVisionCacheLoaded();   // vision 判定（enforceVisionGate）前关掉能力缓存启动竞态窗口
     const lines = await readTranscriptLines(sessionId);
     const store = await getRollingState(sessionId);
@@ -291,11 +475,19 @@ export const buildContextMessages = async (sessionId: string, currentUserMsg: Ms
     //   legacy/闭合 → 与改造前文案一致。
     //   repair 后再入 decayOldToolResults 衰减（assistant 文本/方案不衰减，仅旧 tool content 截断）。
     const repair = repairOrphanToolCalls(messageAll, recovery.interruption.kind === 'crashed')
-    // ★ 方案→实现交接保留（见文件头）：当前任务是「执行一份已批准方案」时（本次 user 消息是批准方案，或摘要槽
-    //   任务锚里仍是批准方案——实现中途「继续」/ 续跑的形态），方案点名的文件路径交给衰减器，各留最长的一份不折叠。
-    //   非此任务形态 citedPaths 为空，衰减行为与改造前逐字节一致。
-    const citedPaths = pickHandoffCitedPaths(currentUserMsg, recovery.compaction.rollingSummary);
-    result.push(...decayOldToolResults(repair.msgs, citedPaths.length ? { citedPaths } : undefined));
+    // ★ 交接保留（见文件头「方案→实现交接保留」）：触发面成立（任务仍是执行已批准方案 / 上一个 run 纯调研后简短跟进）时，
+    //   该带的文件读取交给衰减器不折叠；额度随本轮工作窗口走。触发面不成立 → 不传选项，衰减与改造前逐字节一致。
+    const handoff = pickHandoffKeep(currentUserMsg, recovery.compaction.rollingSummary, repair.msgs, lastRunMessages(lines));
+    result.push(...decayOldToolResults(repair.msgs, handoff
+        ? { ...handoff, keepTotalChars: planKeepBudget(windowTokens ?? resolveModelWindow(modelId)).total }
+        : undefined));
     if (currentUserMsg) result.push(currentUserMsg);
     return enforceVisionGate(result, modelId);
 }
+/** 上一个 run 的消息：转录里最后一个 run.start 事件之后的消息行（本函数在追加本次 user 之前调用，所以最后一个
+ *  run.start 属于上一个 run）。没有事件行（旧会话 / 事件关闭）→ 空数组（触发面二不成立，行为同改造前）。 */
+const lastRunMessages = (lines: any[]): Msg[] => {
+    let start = -1;
+    for (let i = lines.length - 1; i >= 0; i--) if (lines[i]?.dscEvent === 'run.start') { start = i; break; }
+    return start < 0 ? [] : lines.slice(start + 1).filter((l) => !isEventLine(l)).map(cleanMsg);
+};

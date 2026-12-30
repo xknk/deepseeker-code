@@ -346,7 +346,10 @@ export const runPreparedSubagent = async (prepared: PreparedSubagent, ctx: ToolC
             await writeSpawnIdentity(subSessionId, identity);
         }
         // 构建并初始化子智能体的独立消息队列
-        const subMessages = await buildContextMessages(subSessionId, { role: "user", content: subTaskPrompt }, subSystem, resolvedModel); // ★ 生效模型同源传入（方案 B resolvedModel，含继承修正），子 agent vision 闸门按其判定
+        // ★ 生效模型同源传入（方案 B resolvedModel，含继承修正），子 agent vision 闸门按其判定；工作窗口与下方传给
+        //   runAgent 的 modelWindow 同一表达式（交接保留的额度随它走）。
+        const subWindow = resolvedModel && resolvedModel !== ctx.model ? resolveModelWindow(resolvedModel) : ctx.modelWindow;
+        const subMessages = await buildContextMessages(subSessionId, { role: "user", content: subTaskPrompt }, subSystem, resolvedModel, subWindow);
         await appendMessage({ sessionId: subSessionId, role: 'user', content: subTaskPrompt });
 
         let subResult = "";
