@@ -21,7 +21,7 @@ import {
     FRAGMENT_PARSE_AT,
     EVIDENCE_BUDGET,
     NOOP_CD_AT,
-    PLAN_WRITE_SOFT_AT, PLAN_WRITE_FIRM_AT,
+    PLAN_WRITE_SOFT_AT, PLAN_WRITE_FIRM_AT, PLAN_WRAP_SOFT_ROUNDS, PLAN_WRAP_FIRM_ROUNDS,
 } from "@/agent/agentNudges.ts";
 
 const FENCE = {
@@ -909,6 +909,40 @@ describe("PLAN_WRAP（计划模式调研收敛提醒，2026-12-29 卡 2）", () 
     it("用量不足（低于软档）不注入", () => {
         const s = createNudgeScheduler({ planMode: true, depth: 0, getContextUsage: () => usageOf(0.50) });
         assert.equal(s.pickNudge(2), null, "未达软档");
+    });
+
+    it("★ 轮数线（2026-12-30）：上下文不大、但调研轮数到了也提醒——满软档轮数提醒一次，满强档轮数再提醒一次", () => {
+        // glm-5.3 真机：调研 66 轮时上下文占比才 48%，占比线够不着；病根是「决定收了、下一轮又忘了」，与上下文无关
+        const s = createNudgeScheduler({ planMode: true, depth: 0, getContextUsage: () => usageOf(0.2) });
+        const noWrap = (r: number, why: string): void => assert.ok(!s.pickNudge(r)?.content.startsWith("⟦DSC:PLAN_WRAP⟧"), why);   // 周期性的例行提醒照常可能出，这里只看有没有收敛提醒
+        for (let r = 1; r <= PLAN_WRAP_SOFT_ROUNDS; r++) noWrap(r, `未满软档轮数（已完成 ${r - 1} 轮）不提醒`);
+        const soft = s.pickNudge(PLAN_WRAP_SOFT_ROUNDS + 1)!;
+        assert.ok(soft.content.startsWith("⟦DSC:PLAN_WRAP⟧") && soft.content.includes(`调研已经进行了 ${PLAN_WRAP_SOFT_ROUNDS} 轮`), "软档按轮数触发，文案说轮数");
+        assert.ok(!soft.content.includes("%"), "不是占比线触发的，不带百分比");
+        for (let r = PLAN_WRAP_SOFT_ROUNDS + 2; r <= PLAN_WRAP_FIRM_ROUNDS; r++) noWrap(r, `软档只提醒一次（第 ${r} 轮）`);
+        const firm = s.pickNudge(PLAN_WRAP_FIRM_ROUNDS + 1)!;
+        assert.ok(firm.content.includes("再次提醒") && firm.content.includes(`调研已进行 ${PLAN_WRAP_FIRM_ROUNDS} 轮`), "强档按轮数触发");
+        noWrap(PLAN_WRAP_FIRM_ROUNDS + 2, "强档之后不再提醒");
+        assert.ok(PLAN_WRAP_SOFT_ROUNDS >= 1 && PLAN_WRAP_FIRM_ROUNDS > PLAN_WRAP_SOFT_ROUNDS, "两档轮数有序");
+    });
+
+    it("★ 轮数线与占比线取先到者：轮数线先触发了软档，之后占比到强档线仍提醒一次；占比先到的文案不变；没有用量闭包时只剩轮数线", () => {
+        let ratio = 0.2;
+        const s = createNudgeScheduler({ planMode: true, depth: 0, getContextUsage: () => usageOf(ratio) });
+        for (let r = 1; r <= PLAN_WRAP_SOFT_ROUNDS; r++) s.pickNudge(r);
+        assert.ok(s.pickNudge(PLAN_WRAP_SOFT_ROUNDS + 1)!.content.includes("调研已经进行了"), "轮数线先到：软档");
+        ratio = 0.62;
+        assert.ok(s.pickNudge(PLAN_WRAP_SOFT_ROUNDS + 2)!.content.includes("62%"), "之后占比到强档线：仍提醒一次，文案说占比");
+        const ctxFirst = createNudgeScheduler({ planMode: true, depth: 0, getContextUsage: () => usageOf(0.57) });
+        assert.ok(ctxFirst.pickNudge(2)!.content.includes("57%"), "占比先到：文案照旧说占比");
+        const bare = createNudgeScheduler({ planMode: true, depth: 0 });   // 没有用量闭包：只剩轮数线
+        for (let r = 1; r <= PLAN_WRAP_SOFT_ROUNDS; r++) assert.ok(!bare.pickNudge(r)?.content.startsWith("⟦DSC:PLAN_WRAP⟧"));
+        assert.ok(bare.pickNudge(PLAN_WRAP_SOFT_ROUNDS + 1)!.content.includes(`调研已经进行了 ${PLAN_WRAP_SOFT_ROUNDS} 轮`));
+    });
+
+    it("★ 轮数线只在计划模式主循环武装：普通实现 run 再久也不出 PLAN_WRAP", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT, getContextUsage: () => usageOf(0.2) });
+        for (let r = 1; r <= PLAN_WRAP_FIRM_ROUNDS + 2; r++) { s.noteToolCall(r, [readCall(`src/z${r}.ts`)]); assert.ok(!s.pickNudge(r)?.content.startsWith("⟦DSC:PLAN_WRAP⟧"), `第 ${r} 轮`); }
     });
 
     it("getContextUsage 缺省 / windowTokens 0 → 不炸、不注入", () => {
