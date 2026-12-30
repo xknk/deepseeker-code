@@ -981,6 +981,23 @@ describe("PLAN_WRAP（计划模式调研收敛提醒，2026-12-29 卡 2）", () 
         const m2 = s.pickNudge(3)!;
         assert.ok(m2.content.startsWith("⟦DSC:PLAN_WRAP⟧"), "下一轮 PLAN_WRAP 才出");
     });
+
+    it("★ 卡 2 第 8 条（第七版 2026-12-30）：收敛提醒两档与被拒转向提醒末尾带方案文件路径；没传路径时原样", () => {
+        // 两个模型两次实测，模型第一次写方案文件都没照抄路径（glm-5.3 自己起文件名；flash 写到项目里的
+        // .deepseeker-code/plan.md，被拒后不再试文件、直接带 plan 参数提交）——动笔与被拒的那一刻把正确路径给它。
+        const P = "D:/scratch/plans/s8.plan.md";
+        const soft = createNudgeScheduler({ planMode: true, depth: 0, planFilePath: P, getContextUsage: () => usageOf(0.2) });
+        const m = soft.pickNudge(PLAN_WRAP_SOFT_ROUNDS + 1)!;
+        assert.ok(m.content.startsWith("⟦DSC:PLAN_WRAP⟧"), "仍是 PLAN_WRAP");
+        assert.ok(m.content.includes(`方案文件：${P}`) && m.content.includes("逐字照抄") && m.content.includes("plan 参数留空"), "软档末尾带方案文件路径");
+        const firm = createNudgeScheduler({ planMode: true, depth: 0, planFilePath: P, getContextUsage: () => usageOf(0.70) });
+        assert.ok(firm.pickNudge(2)!.content.includes(`方案文件：${P}`), "强档带路径");
+        const rej = createNudgeScheduler({ planMode: true, depth: 0, planFilePath: P });
+        rej.notePlanWriteRejected(2);   // 达 PLAN_REJECT_NUDGE_AT → 设转向 pending
+        assert.ok(rej.pickNudge(2)!.content.includes(`方案文件：${P}`), "被拒转向提醒带路径");
+        const bare = createNudgeScheduler({ planMode: true, depth: 0, getContextUsage: () => usageOf(0.2) });
+        assert.ok(!bare.pickNudge(PLAN_WRAP_SOFT_ROUNDS + 1)!.content.includes("方案文件："), "没传路径（调度器独立用法）不带这一行");
+    });
 });
 
 /**

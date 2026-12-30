@@ -15,7 +15,12 @@ export const AGENT_STRINGS = {
         planExitSubmitted: "✅ [计划模式] 实现方案已提交，等待用户审批后进入实现阶段。",
         planAlreadyInMode: "（已在计划模式中，无需重复进入。请继续只读调研，完成后调 exit_plan_mode 提交方案。）",
         planEnterSwitched: "📋 [进入计划模式] 模型请求先以只读方式调研并规划方案，已切换至计划模式。",
-        planRejectWrite: (name: string) => `❌ [计划模式] 当前为只读调研阶段，禁止 ${name}。完成方案请调 exit_plan_mode 提交，经用户审批后进入实现阶段。`,
+        // ★ 卡 2 第 8 条（第七版 2026-12-30）：带方案文件路径时，拒绝提示里直接给出它——两个模型两次实测，模型第一次
+        //   写方案文件都没照抄路径（flash 写到项目里的 .deepseeker-code/plan.md，被拒后不再试文件、直接带参数提交）；
+        //   glm-5.3 是靠「没找到方案文件 <路径>」那句引导才一次写对的。没传路径时与原句逐字相同。
+        planRejectWrite: (name: string, planFile?: string) => planFile
+            ? `❌ [计划模式] 当前为只读调研阶段，禁止 ${name}。计划模式下唯一能写的是方案文件：${planFile}（路径逐字照抄）——把方案写进去，再调 exit_plan_mode 提交，经用户审批后进入实现阶段。`
+            : `❌ [计划模式] 当前为只读调研阶段，禁止 ${name}。完成方案请调 exit_plan_mode 提交，经用户审批后进入实现阶段。`,
         planModeApprovalNote: "\n（ℹ️ 说明：当前处于计划模式——命令经此审批属正常流程（只读命令免审直接执行，其它命令需用户批准）；批准仅本次生效。）",
         planEnterTerminal: (reason: string) => `📋 模型请求进入计划模式：${reason}`,
         // ★ 卡 2（计划模式对齐 Claude Code 2026-12-30）：方案文件是方案的唯一事实源
@@ -98,7 +103,10 @@ export const AGENT_STRINGS = {
         planExitSubmitted: "✅ [Plan mode] Implementation plan submitted; entering implementation after user approval.",
         planAlreadyInMode: "(Already in plan mode — no need to re-enter. Continue read-only research, then call exit_plan_mode to submit the plan.)",
         planEnterSwitched: "📋 [Plan mode] The model requested read-only research and planning first; switched to plan mode.",
-        planRejectWrite: (name: string) => `❌ [Plan mode] Read-only research phase: ${name} is not allowed. To submit your plan, call exit_plan_mode; implementation starts after user approval.`,
+        // ★ Card 2 item 8 (7th revision, 2026-12-30): with a plan file path the rejection names it (models did not copy the path verbatim)
+        planRejectWrite: (name: string, planFile?: string) => planFile
+            ? `❌ [Plan mode] Read-only research phase: ${name} is not allowed. The only file you may write in plan mode is the plan file: ${planFile} (copy the path verbatim) — write the plan into it, then call exit_plan_mode; implementation starts after user approval.`
+            : `❌ [Plan mode] Read-only research phase: ${name} is not allowed. To submit your plan, call exit_plan_mode; implementation starts after user approval.`,
         planModeApprovalNote: "\n(ℹ️ Note: plan mode is active — command approval here is expected (read-only commands run without approval; others need user approval); approval applies to this call only.)",
         planEnterTerminal: (reason: string) => `📋 The model requested plan mode: ${reason}`,
         // ★ Card 2 (plan mode aligned with Claude Code, 2026-12-30): the plan file is the single source of truth

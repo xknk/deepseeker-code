@@ -155,6 +155,9 @@ describe("卡 2：方案文件（计划模式下唯一能写的文件）", () =>
         const out = await call("pf_other", "write_file", { path: other, content: "不该写进来" });
         assert.equal(out.ok, false, "同目录其它文件照旧拒");
         assert.match(String(out.resultForModel), /计划模式/, "计划模式拒绝文案");
+        // ★ 卡 2 第 8 条（第七版 2026-12-30）：拒绝提示直接给出方案文件的正确路径——两个模型两次实测，模型第一次写方案文件
+        //   都没照抄路径；被拒的那一刻把路径给它（glm-5.3 第三跑靠同类引导一次写对，flash 被拒后没再试文件）。
+        assert.ok(String(out.resultForModel).includes(PLAN()) && String(out.resultForModel).includes("逐字照抄"), "拒绝提示带方案文件路径");
         assert.equal(planRejections, 1, "真写工具被拒 +1");
         assert.equal(approvalCalls, 0, "执行层直接拒、不发审批");
         await assert.rejects(fs.access(other), "其它文件不得落盘");

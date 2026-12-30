@@ -359,7 +359,9 @@ const resolveEarlyOutcome = (ctx: ToolCallContext, toolCall: any, state: ToolCal
         // ★ P1-7 计划拒绝熔断：只计「真写工具」的拒绝——matchedTool 存在且非 SAFE（ask_question 等SAFE 交互类
         //   被拒属正常流程，不计；幻觉工具名 matchedTool 缺失，同样不计）。增量回传 runAgent 熔断。
         if (matchedTool && matchedTool.function.safetyLevel !== ToolSafetyLevel.SAFE) planWriteRejections?.(1);
-        const note = agentT().planRejectWrite(calledName);
+        //   ★ 卡 2 第 8 条（第七版 2026-12-30）：拒绝提示带上方案文件路径——模型动笔时离首轮 PLAN_FILE 提醒已隔十几二十轮，
+        //   两个模型两次都没照抄路径；被拒的那一刻把正确路径给它（两个模型里一个据此一次写对，另一个被拒后没再试文件）。
+        const note = agentT().planRejectWrite(calledName, planFilePath(ctx.sessionId));
         state.result = note;
         emitValidationFailed(ctx, toolCall, state);
         return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel: note, resultForUser: note, ok: false };

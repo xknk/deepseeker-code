@@ -148,6 +148,12 @@ const PLAN_WRAP_FENCE = "⟦DSC:PLAN_WRAP⟧";
 //   （<scratch 根>/plans/<sid>.plan.md，写豁免/exit_plan_mode 读文件同源此路径）。
 const PLAN_FILE_FENCE = "⟦DSC:PLAN_FILE⟧";
 const PLAN_FILE_TEXT = (p: string): string => `（方案文件：${p}）这是计划模式下你唯一能写的文件，也是用户审批时看到的内容。查实一段就写进去（新建用 create_file 或 write_file、补充用 edit_file），写时路径必须逐字照抄上面给的，不要等全部查完再一次性写；需要用户决定的问题单独列一节，每条带你的建议；会影响做法的拿不准，先用 ask_question 问用户，不要为了消除不确定去读更多文件；方案写好后调用 exit_plan_mode，它会读取这个文件——提交时 plan 参数留空，以文件为准。`;
+/** 卡 2 第 8 条（第七版 2026-12-30）：收敛提醒（PLAN_WRAP 两档）与被拒转向提醒（PLAN_REJECT）末尾带上方案文件路径。
+ *  为什么：模型是在第 16～30 轮动笔的，那时离首轮的 PLAN_FILE 提醒已隔十几二十轮；glm-5.3 第三跑与 glm-5.3-flash
+ *  臂两次实测，模型第一次写方案文件都没照抄路径（前者自己起了文件名，后者写到项目里的 .deepseeker-code/plan.md、
+ *  被拒后不再试文件直接带 plan 参数提交）。没传路径（调度器独立用法）时原样返回。 */
+const withPlanFilePath = (text: string, planFile?: string): string =>
+    planFile ? `${text}\n（方案文件：${planFile}，路径逐字照抄；提交时 plan 参数留空）` : text;
 /** 软档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */
 export const PLAN_WRAP_SOFT_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_SOFT) || 0.56;
 /** 强档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */
@@ -759,11 +765,11 @@ export const createNudgeScheduler = (opts: {
                 if (!planWrapFirmSent && (ratio >= PLAN_WRAP_FIRM_RATIO || firmByRounds)) {
                     planWrapFirmSent = true;
                     planWrapSoftSent = true;   // 已越过软档区间，不再补软提醒
-                    return { role: 'system', content: `${PLAN_WRAP_FENCE}\n${ratio >= PLAN_WRAP_FIRM_RATIO ? PLAN_WRAP_FIRM_TEXT(pct) : PLAN_WRAP_FIRM_ROUNDS_TEXT(done)}` };
+                    return { role: 'system', content: `${PLAN_WRAP_FENCE}\n${withPlanFilePath(ratio >= PLAN_WRAP_FIRM_RATIO ? PLAN_WRAP_FIRM_TEXT(pct) : PLAN_WRAP_FIRM_ROUNDS_TEXT(done), opts.planFilePath)}` };
                 }
                 if (!planWrapSoftSent && (ratio >= PLAN_WRAP_SOFT_RATIO || softByRounds)) {
                     planWrapSoftSent = true;
-                    return { role: 'system', content: `${PLAN_WRAP_FENCE}\n${ratio >= PLAN_WRAP_SOFT_RATIO ? PLAN_WRAP_SOFT_TEXT(pct) : PLAN_WRAP_SOFT_ROUNDS_TEXT(done)}` };
+                    return { role: 'system', content: `${PLAN_WRAP_FENCE}\n${withPlanFilePath(ratio >= PLAN_WRAP_SOFT_RATIO ? PLAN_WRAP_SOFT_TEXT(pct) : PLAN_WRAP_SOFT_ROUNDS_TEXT(done), opts.planFilePath)}` };
                 }
             }
             // ★ PLAN_WRITE（2026-12-30，见常量区）：已批准方案的实现 run 连续多轮只读、零写入 → 当场提醒动笔（两档各一次）。
@@ -1136,7 +1142,7 @@ export const createNudgeScheduler = (opts: {
             planRejectCount = Math.max(planRejectCount, Math.floor(total) || 0);
             if (!planRejectNudged && planRejectCount >= PLAN_REJECT_NUDGE_AT) {
                 planRejectNudged = true;
-                planRejectPending = { role: 'system', content: `${PLAN_REJECT_FENCE}\n${PLAN_REJECT_TEXT(planRejectCount)}` };
+                planRejectPending = { role: 'system', content: `${PLAN_REJECT_FENCE}\n${withPlanFilePath(PLAN_REJECT_TEXT(planRejectCount), opts.planFilePath)}` };
             }
         },
         planWriteRejections() {
