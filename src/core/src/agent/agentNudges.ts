@@ -147,7 +147,7 @@ const PLAN_WRAP_FENCE = "⟦DSC:PLAN_WRAP⟧";
 //   里，是因为用户手动开启计划模式的 run 没有入口句。路径来自 runAgent 传入的 planFilePath(sessionId)
 //   （<scratch 根>/plans/<sid>.plan.md，写豁免/exit_plan_mode 读文件同源此路径）。
 const PLAN_FILE_FENCE = "⟦DSC:PLAN_FILE⟧";
-const PLAN_FILE_TEXT = (p: string): string => `（方案文件：${p}）这是计划模式下你唯一能写的文件，也是用户审批时看到的内容。查实一段就写进去（新建用 write_file、补充用 edit_file），不要等全部查完再一次性写；需要用户决定的问题单独列一节，每条带你的建议；方案写好后调用 exit_plan_mode，它会读取这个文件。`;
+const PLAN_FILE_TEXT = (p: string): string => `（方案文件：${p}）这是计划模式下你唯一能写的文件，也是用户审批时看到的内容。查实一段就写进去（新建用 write_file、补充用 edit_file），不要等全部查完再一次性写；需要用户决定的问题单独列一节，每条带你的建议；会影响做法的拿不准，先用 ask_question 问用户，不要为了消除不确定去读更多文件；方案写好后调用 exit_plan_mode，它会读取这个文件——提交时 plan 参数留空，以文件为准。`;
 /** 软档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */
 export const PLAN_WRAP_SOFT_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_SOFT) || 0.56;
 /** 强档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */
@@ -162,7 +162,7 @@ export const PLAN_WRAP_FIRM_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_FIRM)
 export const PLAN_WRAP_SOFT_ROUNDS = Number(process.env.DEEP_SEEK_PLAN_WRAP_SOFT_ROUNDS) || 15;
 export const PLAN_WRAP_FIRM_ROUNDS = Number(process.env.DEEP_SEEK_PLAN_WRAP_FIRM_ROUNDS) || 25;
 const PLAN_WRAP_SOFT_TEXT = (pct: number): string =>
-    `调研已用掉上下文窗口的约 ${pct}%。请开始收敛：基于已掌握的信息整理并提交方案（exit_plan_mode）；还有零散事实没查清的，写进方案的「待确认」项，留到实现阶段补查，不要继续扩大检索。再读下去会触发压缩，已读的原文会被归档。方案全文控制在 5000 字以内：要参照的既有代码写出带目录的文件路径即可，不必把原文抄进方案。`;
+    `调研已用掉上下文窗口的约 ${pct}%。请开始收敛：方案文件里已有的内容够交就提交（exit_plan_mode）；会影响做法的拿不准，先用 ask_question 问用户，不要为了消除不确定去读更多文件；还有零散事实没查清的，写进方案的「待确认」项，留到实现阶段补查，不要继续扩大检索。再读下去会触发压缩，已读的原文会被归档。方案全文控制在 5000 字以内：要参照的既有代码写出带目录的文件路径即可，不必把原文抄进方案。`;
 const PLAN_WRAP_FIRM_TEXT = (pct: number): string =>
     `（再次提醒）调研已用掉约 ${pct}%，请立即提交方案；未查明项列入「待确认」。`;
 const PLAN_WRAP_SOFT_ROUNDS_TEXT = (n: number): string =>
@@ -214,9 +214,14 @@ export const PLAN_STALL_MIN_ROUNDS = Number(process.env.DEEP_SEEK_PLAN_STALL_MIN
 export const PLAN_RESEARCH_REOPEN_MAX = 2;
 /** 暂停期内被拒达此次数仍没交方案也没问 → runAgent 轮边界强制收尾。导出供测试钉。 */
 export const PLAN_RESEARCH_FORCE_AT = 4;
-/** 卡 3 停滞判据的目标提取：读取/搜索/列目录类取 path（归一；无 path 的搜索取检索词兜底——与离线回放
- *  progress-signal.mjs 口径一致），run_command 取命令串；提取不到目标的调用（web_fetch 等）不进窗口。 */
+/** 卡 3 停滞判据的目标提取：**台账只收读取 / 搜索 / 列目录 / 命令类调用**——写方案文件的 write_file /
+ *  edit_file 等写类调用不进台账（它们的目标永远是同一个方案文件，算进去只会把新目标率拉低、把边查边写
+ *  的健康调研误判成停滞；验收注入实验实锤：每轮写一次方案文件的健康节奏会被 6704c9c 口径在 46 轮误暂停）。
+ *  读取/搜索/列目录类取 path（归一；无 path 的搜索取检索词兜底——与离线回放 progress-signal.mjs 口径一致），
+ *  run_command 取命令串；提取不到目标的调用（web_fetch 等）不进窗口。 */
+const STALL_EXCLUDED_TOOLS = new Set(["write_file", "edit_file", "create_file", "notebook_edit", "delete_path", "move_file"]);
 const stallTargetOf = (name: string, args: any): string => {
+    if (STALL_EXCLUDED_TOOLS.has(name)) return "";
     const p = normPath(args?.path);
     if (p) return p;
     if (name === "run_command") return normQuery(args?.command);

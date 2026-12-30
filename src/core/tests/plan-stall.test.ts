@@ -98,6 +98,18 @@ describe("卡 3 调度器：调研停滞判据（滑窗 + 轮数线 → 锁存�
         assert.equal(s.planResearchPaused(), false, "还在读新文件 → 没有任何机制打断");
     });
 
+    it("★ 写方案文件不进台账（第四版验收注入实验）：每轮「读一个新文件 + 写一次方案文件」100 轮不触发", () => {
+        // 边查边写是卡 1/卡 2 要的健康节奏；写方案文件的目标永远是同一个文件，算进台账会把新目标率
+        // 拉低、把健康调研误判成停滞（验收注入实验：6704c9c 口径下 glm53-wrap「每 1 轮写」在 46 轮误触发）。
+        const s = createNudgeScheduler({ planMode: true, depth: 0, planStallBreaker: true });
+        const planFile = planFilePath("sess-stall");
+        for (let r = 1; r <= 100; r++) {
+            s.noteToolCall(r, [readCall(`src/fresh_${r}.ts`), { function: { name: "edit_file", arguments: JSON.stringify({ path: planFile, old_str: "a", new_str: "b" }) } }]);
+            s.pickNudge(r);
+        }
+        assert.equal(s.planResearchPaused(), false, "边查边写的健康调研不得被误暂停");
+    });
+
     it("非计划模式 / 子代理 / 开关关（planStallBreaker:false）不武装", () => {
         for (const opts of [{ depth: 0, planStallBreaker: true }, { planMode: true, depth: 1, planStallBreaker: true }, { planMode: true, depth: 0, planStallBreaker: false }]) {
             const s = createNudgeScheduler(opts as any);
