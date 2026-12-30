@@ -53,14 +53,16 @@ export const exitPlanModeToolSchema = {
     function: {
         name: "exit_plan_mode",
         // ★ P1-6 终结声明：调用即提交方案并终结本轮（调度层发 plan.proposed，上层呈现审批）
+        //   ★ 卡 2 第 6 条（第五版，2026-12-30）：plan 改可选——方案以方案文件为准（工具定义每次请求都带、
+        //   模型听工具的；一次性提醒它不听，第一跑实测）。带 plan 时的兼容行为保留（toolExecution 写回文件）。
         terminal: 'plan_exit',
-        description: "计划模式专用：完成只读调研、形成明确实现方案后调用本工具提交方案。提交后方案会呈现给用户审批；审批通过后才进入实现阶段（届时才允许修改文件/执行命令）。在计划模式下你只能读取与搜索，不能做任何修改。",
+        description: "计划模式专用：先把方案写进方案文件（路径见系统提醒，write_file 新建、edit_file 补充），写好后调用本工具提交，它读取方案文件；计划模式下除方案文件外只能读取与搜索。提交后方案会呈现给用户审批，审批通过后才进入实现阶段（届时才允许修改文件/执行命令）。",
         parameters: {
             type: "object",
             properties: {
-                plan: { type: "string", description: "完整的实现方案：要改哪些文件、具体怎么改、为什么这么做、有什么风险与取舍" }
+                plan: { type: "string", description: "可选，一般留空，方案以方案文件为准；不要把方案内容重复填在这里" }
             },
-            required: ["plan"]
+            required: []
         }
     }
 };
@@ -83,7 +85,7 @@ export const enterPlanModeToolSchema = {
         name: "enter_plan_mode",
         // ★ P1-6 终结声明：调用即请求进入计划模式并终结本轮（调度层发 plan.enterRequested）
         terminal: 'plan_enter',
-        description: "自主进入计划模式：当任务是非平凡的实现任务（多文件改动、架构决策、不确定路径、高风险操作）时调用。调用后本轮结束并进入只读调研阶段——你只能读取与搜索，产出完整实现方案（要改哪些文件、怎么改、为何、风险）经用户审批后再实现。简单任务无需调用，直接实现。",
+        description: "自主进入计划模式：当任务是非平凡的实现任务（多文件改动、架构决策、不确定路径、高风险操作）时调用。调用后本轮结束并进入调研阶段——以读取与搜索为主，边查边把方案写进方案文件（路径见系统提醒），写好后用 exit_plan_mode 提交，经用户审批后再实现。简单任务无需调用，直接实现。",
         parameters: {
             type: "object",
             properties: {
