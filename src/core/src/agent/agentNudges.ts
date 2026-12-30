@@ -147,7 +147,7 @@ const PLAN_WRAP_FENCE = "⟦DSC:PLAN_WRAP⟧";
 //   里，是因为用户手动开启计划模式的 run 没有入口句。路径来自 runAgent 传入的 planFilePath(sessionId)
 //   （<scratch 根>/plans/<sid>.plan.md，写豁免/exit_plan_mode 读文件同源此路径）。
 const PLAN_FILE_FENCE = "⟦DSC:PLAN_FILE⟧";
-const PLAN_FILE_TEXT = (p: string): string => `（方案文件：${p}）这是计划模式下你唯一能写的文件，也是用户审批时看到的内容。查实一段就写进去（新建用 write_file、补充用 edit_file），不要等全部查完再一次性写；需要用户决定的问题单独列一节，每条带你的建议；会影响做法的拿不准，先用 ask_question 问用户，不要为了消除不确定去读更多文件；方案写好后调用 exit_plan_mode，它会读取这个文件——提交时 plan 参数留空，以文件为准。`;
+const PLAN_FILE_TEXT = (p: string): string => `（方案文件：${p}）这是计划模式下你唯一能写的文件，也是用户审批时看到的内容。查实一段就写进去（新建用 create_file 或 write_file、补充用 edit_file），写时路径必须逐字照抄上面给的，不要等全部查完再一次性写；需要用户决定的问题单独列一节，每条带你的建议；会影响做法的拿不准，先用 ask_question 问用户，不要为了消除不确定去读更多文件；方案写好后调用 exit_plan_mode，它会读取这个文件——提交时 plan 参数留空，以文件为准。`;
 /** 软档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */
 export const PLAN_WRAP_SOFT_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_SOFT) || 0.56;
 /** 强档触发占比（窗口比例）。导出供测试钉（阈值契约）。 */

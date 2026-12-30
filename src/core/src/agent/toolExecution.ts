@@ -343,15 +343,18 @@ const resolveEarlyOutcome = (ctx: ToolCallContext, toolCall: any, state: ToolCal
     //   被门禁拒）；但阶段二里计划期命令被拒（用户拒绝 / 无应答方）会补记同一熔断计数（见 runSecurityGates
     //   审批段）——防「命令被拒循环」。文件修改类工具照旧拒绝、后台命令工具（isSync:false）不豁免。
     //   ★ 卡 2（计划模式对齐 Claude Code 2026-12-30）方案文件写豁免：计划模式下模型唯一能写的是本会话
-    //   方案文件（planFilePath(sessionId)）——write_file / edit_file 且目标路径恰好等于它 → 放行进阶段二
-    //   安全链（分类器快路径 / 审批 / undo / 围栏判定照常；scratch 根恒在写入围栏内，不弹 outside-fence）。
+    //   方案文件（planFilePath(sessionId)）——create_file / write_file / edit_file 且目标路径恰好等于它 →
+    //   放行进阶段二安全链（分类器快路径 / 审批 / undo / 围栏判定照常；scratch 根恒在写入围栏内，不弹 outside-fence）。
     //   路径比对两边归一（相对补全 / 正反斜杠 / 大小写按平台）；其余写入照旧拒绝并计入 PLAN_REJECT。
+    //   ★ 卡 2 第 7 条（第六版 2026-12-30）：豁免补 create_file——模型建新文件的习惯工具是它，第三跑实测
+    //   路径写对了仍被拒、换 write_file 才成功（一次提交多绕 3 轮、多计 2 次计划拒绝）；delete_path / move_file
+    //   不放行。目标仍只认那一个精确文件。
     if (!parseFailed && planMode
         && calledName !== 'enter_plan_mode' && calledName !== 'exit_plan_mode'
         && declaredTerminal !== 'plan_enter' && declaredTerminal !== 'plan_exit'
         && !planToolAllowed(matchedTool)
         && !(matchedTool?.function?.argKind === 'command' && matchedTool.function.isSync !== false)
-        && !((calledName === 'write_file' || calledName === 'edit_file')
+        && !((calledName === 'create_file' || calledName === 'write_file' || calledName === 'edit_file')
             && samePathNormalized(calledArgs?.path, planFilePath(ctx.sessionId), ctx.cwd))) {
         // ★ P1-7 计划拒绝熔断：只计「真写工具」的拒绝——matchedTool 存在且非 SAFE（ask_question 等SAFE 交互类
         //   被拒属正常流程，不计；幻觉工具名 matchedTool 缺失，同样不计）。增量回传 runAgent 熔断。

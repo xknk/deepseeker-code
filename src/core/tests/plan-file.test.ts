@@ -51,7 +51,8 @@ setActiveProvider(riskyProvider);
 
 const writeTool = fsTools.find((t: any) => t.function.name === "write_file")!;
 const editTool = fsTools.find((t: any) => t.function.name === "edit_file")!;
-assert.ok(writeTool && editTool, "write_file / edit_file 工具应存在");
+const createTool = fsTools.find((t: any) => t.function.name === "create_file")!;
+assert.ok(writeTool && editTool && createTool, "write_file / edit_file / create_file 工具应存在");
 
 let approvalCalls = 0;
 let planRejections = 0;
@@ -77,7 +78,7 @@ const mkCtx = (rawTools: any[], planMode = true): any => ({
 const call = (id: string, name: string, args: Record<string, unknown>, planMode = true) =>
     runWithWorkspaceRoot(WS, () => processToolCall(
         { id, type: "function", function: { name, arguments: JSON.stringify(args) } },
-        mkCtx([writeTool, editTool, exitPlanModeToolSchema as any], planMode),
+        mkCtx([createTool, writeTool, editTool, exitPlanModeToolSchema as any], planMode),
     ));
 
 const PLAN = () => planFilePath("sess-plan-file");
@@ -115,6 +116,23 @@ describe("卡 2：方案文件（计划模式下唯一能写的文件）", () =>
         assert.equal(out.ok, true, `方案文件编辑应放行：${String(out.resultForModel).slice(0, 200)}`);
         assert.equal(planRejections, 0);
         assert.ok((await fs.readFile(PLAN(), "utf-8")).includes("- 改 b.ts"), "编辑落盘");
+    });
+
+    it("★ 卡 2 第 7 条：create_file 到方案文件放行；到同目录其它文件照旧拒并计 PLAN_REJECT", async () => {
+        const createTool = (await import("@/tool/registry/fs.ts")).fsTools.find((t: any) => t.function.name === "create_file")!;
+        assert.ok(createTool, "create_file 工具应存在");
+        approvalCalls = 0; planRejections = 0; decisions = [];
+        await fs.rm(PLAN(), { force: true });   // create_file 仅用于新建：先删掉前面用例留下的方案文件
+        // 豁免链里 create_file 与 write_file 同待遇：放行免审、内容落盘
+        const okOut = await call("pf_c1", "create_file", { path: PLAN(), content: "# 方案（create_file 建的）" }, true);
+        assert.equal(okOut.ok, true, `create_file 到方案文件应放行：${String(okOut.resultForModel).slice(0, 200)}`);
+        assert.equal(planRejections, 0);
+        assert.equal(await fs.readFile(PLAN(), "utf-8"), "# 方案（create_file 建的）");
+        // 同目录其它文件照旧拒（豁免只认那一个精确文件，create_file 不例外）
+        const denyOut = await call("pf_c2", "create_file", { path: path.join(path.dirname(PLAN()), "other-c.md"), content: "x" }, true);
+        assert.equal(denyOut.ok, false, "create_file 到其它文件照旧拒");
+        assert.match(String(denyOut.resultForModel), /计划模式/, "计划模式拒绝文案");
+        assert.equal(planRejections, 1, "真写工具被拒 +1");
     });
 
     it("路径写法归一：反斜杠写法仍认（两平台）；win32 下大小写不同也认", async () => {

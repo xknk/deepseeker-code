@@ -19,7 +19,7 @@ export const AGENT_STRINGS = {
         planModeApprovalNote: "\n（ℹ️ 说明：当前处于计划模式——命令经此审批属正常流程（只读命令免审直接执行，其它命令需用户批准）；批准仅本次生效。）",
         planEnterTerminal: (reason: string) => `📋 模型请求进入计划模式：${reason}`,
         // ★ 卡 2（计划模式对齐 Claude Code 2026-12-30）：方案文件是方案的唯一事实源
-        planFileMissing: (p: string) => `没找到方案文件 ${p}：请先把方案写进去再调用（新建用 write_file、补充用 edit_file）。`,
+        planFileMissing: (p: string) => `没找到方案文件 ${p}：请先把方案写进去再调用（新建用 create_file 或 write_file、补充用 edit_file；路径逐字照抄）。`,
         planExitSubmittedFromFile: (p: string) => `✅ [计划模式] 已从方案文件读取实现方案（${p}），等待用户审批后进入实现阶段。`,
         // ★ 卡 3（计划模式对齐 Claude Code 2026-12-30）：调研停滞暂停读取
         planResearchPausedReject: (n: number) => `调研已 ${n} 轮，最近几乎没有读到新文件，已暂停读取。请二选一：① 任务确实复杂、需要继续调研 → 调用 ask_question 让用户决定；② 调用 exit_plan_mode 提交方案，没查清的写进「待确认」。`,
@@ -102,7 +102,7 @@ export const AGENT_STRINGS = {
         planModeApprovalNote: "\n(ℹ️ Note: plan mode is active — command approval here is expected (read-only commands run without approval; others need user approval); approval applies to this call only.)",
         planEnterTerminal: (reason: string) => `📋 The model requested plan mode: ${reason}`,
         // ★ Card 2 (plan mode aligned with Claude Code, 2026-12-30): the plan file is the single source of truth
-        planFileMissing: (p: string) => `Plan file not found at ${p}: write your plan into it first (create with write_file, extend with edit_file), then call again.`,
+        planFileMissing: (p: string) => `Plan file not found at ${p}: write your plan into it first (create with create_file or write_file, extend with edit_file; copy the path verbatim), then call again.`,
         planExitSubmittedFromFile: (p: string) => `✅ [Plan mode] Implementation plan read from the plan file (${p}); entering user approval before implementation.`,
         // ★ Card 3 (plan mode aligned with Claude Code, 2026-12-30): research stalled — reads paused
         planResearchPausedReject: (n: number) => `Research has run ${n} rounds and almost no new files have been read recently; reads are now paused. Pick one: (1) the task genuinely needs more research → call ask_question and let the user decide; (2) call exit_plan_mode to submit the plan, putting unresolved items under "to confirm".`,

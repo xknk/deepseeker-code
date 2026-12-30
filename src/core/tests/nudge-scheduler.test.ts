@@ -877,6 +877,8 @@ describe("PLAN_FILE（方案文件首轮提醒，2026-12-30 卡 2）", () => {
         assert.ok(m.content.startsWith("⟦DSC:PLAN_FILE⟧"), "fence 在首行");
         assert.ok(m.content.includes("D:/scratch/plans/s1.plan.md"), "带路径");
         assert.ok(m.content.includes("唯一能写") && m.content.includes("exit_plan_mode"), "用法：唯一可写 + 提交方式");
+        // ★ 卡 2 第 7 条（第六版）：新建工具含 create_file，路径要求逐字照抄
+        assert.ok(m.content.includes("create_file 或 write_file") && m.content.includes("逐字照抄"), "新建工具两可 + 路径照抄");
         assert.ok(m.content.includes("每条带你的建议"), "需要用户决定的问题每条带建议（卡 1 口径）");
         assert.equal(s.pickNudge(2), null, "仅首轮一次");
     });
