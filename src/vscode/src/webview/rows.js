@@ -190,7 +190,7 @@ function buildRowEl(row) {
       //   （2026-12-17 反馈截图实锤）；float 占位恒定，hover 显形无位移，正文永不被盖。
       //   流式中不挂，收尾 rebuildRow 后自然生效。
       const copyBtn = row.streaming ? "" : `<button type="button" class="msg-copy" title="${S.rwCopyMsg}">⧉</button>`;
-      wrap.innerHTML = `<div class="assistant-body">${copyBtn}${mdToHtml(row.text)}${row.streaming ? '<span class="cursor">▊</span>' : ""}</div>`;
+      wrap.innerHTML = `<div class="assistant-body">${copyBtn}${mdToHtml(row.text, { streaming: row.streaming })}${row.streaming ? '<span class="cursor">▊</span>' : ""}</div>`;
       wrap.querySelector(".msg-copy")?.addEventListener("click", (e) => {
         e.stopPropagation();
         flashCopied(e.currentTarget, copyText(row.text || ""));
@@ -731,7 +731,7 @@ function flush() {
     if (row) {
       row.text += t;
       const el = messagesEl().querySelector(`[data-key="${CSS.escape(row.key)}"] .assistant-body`);
-      if (el) el.innerHTML = mdToHtml(row.text) + '<span class="cursor">▊</span>';
+      if (el) el.innerHTML = mdToHtml(row.text, { streaming: true }) + '<span class="cursor">▊</span>';
     }
   }
   if (th && state.currentThinking != null) {

@@ -53,7 +53,9 @@ const mdInline = (seg) => {
 // 围栏代码块解析（CommonMark：闭栏反引号数 ≥ 开栏才算闭合）：逐行扫描取代此前的 ```...``` 懒匹配正则——
 // 懒匹配撞上块内第一个 ``` 就误收栏，模型用 4+ 反引号包整份可复制文档（内部再嵌 ``` 块）时，
 // 一份完整围栏被切成多个 pre + 裸文本散段（截图实锤：交接文档前半进孤块、报错段漏成正文）。
-// 未闭合到 EOF 时按旧表现还原为纯文本（流式中收栏未到，等收栏后整体成形）。
+// 未闭合到 EOF 时整段当代码块画到文末（CommonMark 与 CLI MessageBlock.tsx 同构，#28 卡 5 2026-12-31）：
+// 闭栏到了自然成形不再翻转；被中止的消息也停在正确的样子（带复制按钮）。旧行为「还原纯文本」会让
+// 围栏内内容被行内规则当场画成标题/表格、开栏行被行内码规则劈出裸反引号（会话 eca428a9 截图实锤）。
 const mdFences = (seg) => {
   const lines = seg.split("\n");
   const out = [];
@@ -73,20 +75,30 @@ const mdFences = (seg) => {
       }
       body.push(lines[j]);
     }
-    if (close < 0) {
-      out.push(lines[i], ...body);
-      return out.join("\n");
-    }
+    // 未闭合：与闭合路径同构产出代码块（body 到文末），闭栏到达后渲染结果不变（不翻转）
     out.push(
       `<div class="md-code"><button type="button" class="md-copy" title="${S.rwCopyCode}">⧉</button><pre><code>${body.join("\n").trim()}</code></pre></div>`
     );
-    i = close;
+    if (close >= 0) i = close;
   }
   return out.join("\n");
 };
 
-export const mdToHtml = (src) => {
+// 流式尾巴压行判定：开栏瞬间只流出半截语言名（如 "````ts" 无换行）——该行还处在「正在变成开栏行」
+// 的中间态，此时画会出现裸反引号闪现；先不画（保留纯文本），等换行或更多内容到了再画。仅流式生效，
+// 收尾重建与非流式渲染不压（row.streaming === false/undefined）。
+const isHalfOpenFenceTail = (src) => {
+  const last = src.split("\n").pop() ?? "";
+  return /^`{2,}[a-z0-9_-]*$/i.test(last.trim()) && last.trim().length < 20;
+};
+
+export const mdToHtml = (src, opts = {}) => {
   if (!src) return "";
+  // 流式尾巴：半截开栏行「先不画」——整行从渲染里掐掉（等完整成行再出现），其余照常
+  if (opts.streaming && isHalfOpenFenceTail(src)) {
+    const cut = src.slice(0, src.lastIndexOf("\n") + 1);
+    return escapeHtml(cut).replace(/\n/g, "<br/>");
+  }
   let h = escapeHtml(src);
   // 围栏代码块包一层 .md-code + 右上角复制按钮（点击行为全局委托在 app.js；title 渲染时经 S 取词，/lang 重渲染即跟随）
   h = mdFences(h);
