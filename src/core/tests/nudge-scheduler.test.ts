@@ -1290,3 +1290,45 @@ describe("STOP_HELD 闸（#28 卡 1，2026-12-31）", () => {
         assert.equal(s.interceptFinal(LONG_INCOMPLETE, 5), null);
     });
 });
+
+describe("读侧升级重提醒 + 压缩重武装（#30，2026-12-31 bea19dd2 审计：同文件 8 读仅 1 提醒）", () => {
+    const driveReads = (s: ReturnType<typeof createNudgeScheduler>, path: string, times: number, startRound = 1): string[] => {
+        const fired: string[] = [];
+        for (let i = 0; i < times; i++) {
+            const r = startRound + i;
+            const m = s.pickNudge(r);
+            if (m && String(m.content).includes(path)) fired.push(`r${r}:${String(m.content)}`);
+            s.noteToolCall(r, [readCall(path)], "任务");
+        }
+        return fired;
+    };
+
+    it("同路径第 3 次读首提醒、第 7 次升级提醒（信息已足够，立即产出）", () => {
+        const s = createNudgeScheduler({ firstPrompt: "调研并修改" });
+        const fired = driveReads(s, "src/a.ts", 8);
+        assert.equal(fired.length, 2, "恰好两次：首提醒 + 一次升级（8 读内）");
+        assert.ok(fired[1].includes("立即基于已有内容产出") || fired[1].includes("足够"), "第二次为升级文案");
+    });
+
+    it("升级重提醒独立预算：最多 2 次/run（第 7、11 次），不挤占检索预算", () => {
+        const s = createNudgeScheduler({ firstPrompt: "调研" });
+        const fired = driveReads(s, "src/a.ts", 12);
+        assert.equal(fired.length, 3, "3 提醒 + 2 升级");
+    });
+
+    it("noteCompaction 重武装：压缩后同路径重读重新计数（第 3 次重新首提醒）", () => {
+        const s = createNudgeScheduler({ firstPrompt: "调研" });
+        driveReads(s, "src/a.ts", 5);   // 首提醒@3 已发
+        s.noteCompaction(5);
+        const fired = driveReads(s, "src/a.ts", 4, 6);   // 压缩后再读：第 3 次重新首提醒（r8 置 pending、r9 消费）
+        assert.equal(fired.length, 1, "压缩后重新计数，第 3 次重新提醒");
+    });
+
+    it("压缩重置升级预算与检索预算（新一轮照常工作）", () => {
+        const s = createNudgeScheduler({ firstPrompt: "调研" });
+        driveReads(s, "src/a.ts", 12);  // 升级 2 次已用满
+        s.noteCompaction(12);
+        const fired = driveReads(s, "src/b.ts", 4, 13);
+        assert.equal(fired.length, 1, "压缩后预算重置，b.ts 第 3 次照常首提醒");
+    });
+});

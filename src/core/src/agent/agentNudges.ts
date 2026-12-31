@@ -81,6 +81,18 @@ const REPEAT_FENCE = "⟦DSC:REPEAT_RETRIEVAL⟧";
 const READ_REPEAT_THRESHOLD = 3;     // 同一路径第 3 次读取 → nudge（前两次可能是先浏览后细读，属正常）
 const GREP_REPEAT_THRESHOLD = 2;     // 同一检索（同词+同路径）第 2 次即 nudge（grep 重复几乎必为浪费；跨目录扩围不算）
 const REPEAT_NUDGE_MAX = 3;          // 整个 run 最多推 3 次重复检索 nudge（推满即停，避免与无效模型无限拉扯）
+// ★ #30 真机 bea19dd2 审计（2026-12-31）：读侧 once-per-path 欠 firing——同文件读到 8 次全程只提醒 1 次
+//   （检索侧有 3 次预算+升级梯，读侧第 2 次后永久沉默）。两级修：①已提醒路径每多读 READ_ESCALATE_EVERY
+//   次升级重提醒一次（文案升级为「信息已足够，立即产出」，独立小预算 2 次/run）；②noteCompaction 重置
+//   读/检索计数与预算——压缩后上下文重建，模型重读是合法的（硬缓存会饿死模型），旧计数不该继承。
+//   env DEEP_SEEK_READ_ESCALATE_EVERY=0 关升级（保留压缩重置）。
+export const READ_ESCALATE_EVERY = (() => {
+    const v = Number(process.env.DEEP_SEEK_READ_ESCALATE_EVERY);
+    return Number.isFinite(v) && v >= 0 ? Math.floor(v) : 4;
+})();
+const READ_ESCALATE_MAX = 2;         // 升级重提醒每 run 上限（独立于 REPEAT_NUDGE_MAX，防读侧吃光检索预算）
+const READ_ESCALATE_TEXT = (p: string, n: number): string =>
+    `「${p}」你已第 ${n} 次读取——此前提醒后仍在重复读它。该文件已到手的信息足够动手了：立即基于已有内容产出（修改 / 结论 / 方案的下一步），不要再发对它的读取。确因上下文压缩丢失原文而需要回看，用 recall 工具检索取回需要的段落，不要整文件顺序重读。`;
 
 // —— todo 完成度守卫（TODO_INCOMPLETE）——
 //   final 时任务清单仍有未完成项 → 推一轮核对（更新清单或继续推进）。清单状态直接取模型本 run 最后一次
@@ -650,6 +662,7 @@ export const createNudgeScheduler = (opts: {
     const nudgedReads = new Set<string>();           // 已 nudge 过的读路径（同一路径不重复 nudge，除非其间被改动重置）
     const nudgedGreps = new Set<string>();           // 已 nudge 过的检索键（词+路径）
     let repeatNudges = 0;                            // 本 run 已注入的重复检索 nudge 次数（受 REPEAT_NUDGE_MAX 约束）
+    let readEscalations = 0;                         // ★ #30：读侧升级重提醒已发次数（独立预算 READ_ESCALATE_MAX）
     let repeatRetrievalPending: NudgeMsg | null = null;
     // —— todo 完成度守卫状态（per-run）——
     let todosTouchedThisRun = false;                 // 本 run 是否发生过 todo_write（守卫武装信号）
@@ -1097,6 +1110,12 @@ export const createNudgeScheduler = (opts: {
                         nudgedReads.add(p);
                         repeatNudges++;
                         repeatRetrievalPending = { role: "system", content: `${REPEAT_FENCE}\n${REPEAT_READ_TEXT(p, n)}` };
+                    } else if (nudgedReads.has(p) && READ_ESCALATE_EVERY > 0 && readEscalations < READ_ESCALATE_MAX
+                        && n > READ_REPEAT_THRESHOLD && (n - READ_REPEAT_THRESHOLD) % READ_ESCALATE_EVERY === 0
+                        && !repeatRetrievalPending) {
+                        // ★ #30 升级重提醒：已提醒路径每多读 EVERY 次再提醒一次，文案升级为「信息已足够，立即产出」
+                        readEscalations++;
+                        repeatRetrievalPending = { role: "system", content: `${REPEAT_FENCE}\n${READ_ESCALATE_TEXT(p, n)}` };
                     }
                     probeTarget(absish(p, cwdBase));
                     continue;
@@ -1264,6 +1283,10 @@ export const createNudgeScheduler = (opts: {
             // ★ 卡 B：post-compact 置位——pickNudge 在 round > 捕获轮号时消费（给 runAgent 的异步预取留时间）；
             //   round 缺省 = -1（任意下一轮可消费，调度器独立单测兼容）。
             if (postCompactArmed) postCompactAtRound = (typeof round === "number" && round > 0) ? round : -1;
+            // ★ #30（2026-12-31）：压缩重武装——压缩后上下文重建，模型重读/重检索是合法的（旧读取已被归档），
+            //   旧计数不该继承；读/检索计数与提醒预算全部清零（重读从第 1 次重新数，提醒预算重新给 3 次）。
+            readCounts.clear(); nudgedReads.clear(); grepCounts.clear(); nudgedGreps.clear();
+            repeatNudges = 0; readEscalations = 0;
         },
         barrenForceDue(round) {
             // 卡 C：强提醒发出后 BARREN_FORCE_AFTER 轮仍无进展 → 强制交还。
