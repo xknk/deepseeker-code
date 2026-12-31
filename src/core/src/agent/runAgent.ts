@@ -14,6 +14,7 @@
  *  产出：通过 AsyncGenerator<AgentEvent> 向上层 yield 流程事件；通过 options.events 回传埋点。
  */
 import OpenAI from "openai";
+import { statSync } from "node:fs";   // ★ #30：方案文件实况闭包（PLAN_WRAP 触发轮 O(1) 读 size）
 import { appendMessage, appendMessages, appendEvent } from "@/session/transcript.ts";
 import { claimSessionInbox, flushLeftoverToTranscript } from "./inbox.ts";
 import { clearQueuedWake } from "./agentWake.ts";
@@ -218,6 +219,12 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
         getBudgetStatus: ledger.getBudgetStatus, // ★ E2 预算 soft 读数（闭包在账本内 O(1) 读数；未武装返回 null，管线自判）
         postCompactArmed: true, // ★ 卡 B：post-compact 通用句注入武装（runAgent 创建的调度器恒武装，与撤快照前同口径）
         planFilePath: planFilePath(sessionId), // ★ 卡 2（2026-12-30）：计划模式首轮 PLAN_FILE 提醒的路径源（非计划模式由 planWrapActive 挡住不注入）
+        // ★ #30（2026-12-31 真机 1a06dbc1）：方案文件实况闭包——PLAN_WRAP 触发轮读一次 statSync，
+        //   文件空 → 收敛提醒升级为「先写已查明的」当场命令（治 49 轮 0 写方案文件的不收敛）。
+        getPlanFileState: () => {
+            try { const st = statSync(planFilePath(sessionId)); return { exists: true, bytes: st.size }; }
+            catch { return { exists: false, bytes: 0 }; }
+        },
     });
     // ★ P3-8 run 级 read_file 读取追踪（path → mtime + 次数）：本 run 内重复读同一文件时结果头标
     //   「第 N 次读取 · 内容未变更/已变更」，让模型自决是否还需重读。每 run 一个 Map、逐轮传同一引用；

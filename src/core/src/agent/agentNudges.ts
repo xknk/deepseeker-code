@@ -167,6 +167,13 @@ export const PLAN_WRAP_FIRM_RATIO = Number(process.env.DEEP_SEEK_PLAN_WRAP_FIRM)
  *  env DEEP_SEEK_PLAN_WRAP_SOFT_ROUNDS / DEEP_SEEK_PLAN_WRAP_FIRM_ROUNDS 可覆盖。 */
 export const PLAN_WRAP_SOFT_ROUNDS = Number(process.env.DEEP_SEEK_PLAN_WRAP_SOFT_ROUNDS) || 15;
 export const PLAN_WRAP_FIRM_ROUNDS = Number(process.env.DEEP_SEEK_PLAN_WRAP_FIRM_ROUNDS) || 25;
+// —— #30（2026-12-31 真机 1a06dbc1 修正）：方案文件实况感知 ——
+//   事故：49 轮调研 0 次写方案文件、0 次 exit_plan_mode——「边查边写」在系统提示词与入口提示里都有，但都是
+//   静态指令、无状态反馈，模型一路「全查完再写」永不收敛（对照：同模型同文件的非方案摘要任务 14 轮即交付）。
+//   治法 = 收敛提醒带方案文件实况：文件空 → 当场命令「先写已查明的」（exit_plan_mode 读的就是方案文件，
+//   空文件根本无方案可提交）。闭包注入保持调度器零 IO（runAgent 读 statSync，单测注假）。
+/** 方案文件「视为空」的字节门槛（标题/占位符不算开写）。 */
+export const PLAN_FILE_MIN_BYTES = 200;
 const PLAN_WRAP_SOFT_TEXT = (pct: number): string =>
     `调研已用掉上下文窗口的约 ${pct}%。请开始收敛：方案文件里已有的内容够交就提交（exit_plan_mode）；会影响做法的拿不准，先用 ask_question 问用户，不要为了消除不确定去读更多文件；还有零散事实没查清的，写进方案的「待确认」项，留到实现阶段补查，不要继续扩大检索。再读下去会触发压缩，已读的原文会被归档。方案全文控制在 5000 字以内：要参照的既有代码写出带目录的文件路径即可，不必把原文抄进方案。`;
 const PLAN_WRAP_FIRM_TEXT = (pct: number): string =>
@@ -550,6 +557,9 @@ export const createNudgeScheduler = (opts: {
     /** ★ 卡 2（2026-12-30）本会话方案文件路径（planFilePath(sessionId)）：计划模式主循环首轮注入 PLAN_FILE
      *  提醒用。缺省（undefined，调度器独立单测）不注入。 */
     planFilePath?: string;
+    /** ★ #30（2026-12-31）方案文件实况闭包（惰性，仅 PLAN_WRAP 触发轮调用一次）：返回 null = 不判（行为同旧）。
+     *  runAgent 用 statSync 实现；调度器保持零 IO，单测注假。 */
+    getPlanFileState?: () => { exists: boolean; bytes: number } | null;
     /** ★ 卡 3（2026-12-30）调研停滞暂停读取开关覆盖（单测用）；缺省读 appConfig.planStallBreaker
      *  （env DEEP_SEEK_PLAN_STALL_BREAKER=0 关）。 */
     planStallBreaker?: boolean;
@@ -706,6 +716,12 @@ export const createNudgeScheduler = (opts: {
     const planWrapActive = planMode && verifyDepth === 0;
     let planWrapSoftSent = false;
     let planWrapFirmSent = false;
+    // ★ #30：方案文件实况（null=闭包缺省不判，行为同旧；true=文件缺省/小于门槛字节数=「还没开写」）
+    const planFileEmptyNow = (): boolean | null => {
+        const st = opts.getPlanFileState?.() ?? null;
+        if (!st) return null;
+        return !st.exists || st.bytes < PLAN_FILE_MIN_BYTES;
+    };
     // —— PLAN_FILE 状态（per-run，2026-12-30 卡 2）：同 planWrapActive 口径，首轮一次。
     let planFileSent = false;
     // —— 卡 3 调研停滞状态（per-run，2026-12-30）：仅计划模式主循环武装。台账刻意独立于 §12 seenTargets
@@ -789,11 +805,22 @@ export const createNudgeScheduler = (opts: {
                 if (!planWrapFirmSent && (ratio >= PLAN_WRAP_FIRM_RATIO || firmByRounds)) {
                     planWrapFirmSent = true;
                     planWrapSoftSent = true;   // 已越过软档区间，不再补软提醒
-                    return { role: 'system', content: `${PLAN_WRAP_FENCE}\n${withPlanFilePath(ratio >= PLAN_WRAP_FIRM_RATIO ? PLAN_WRAP_FIRM_TEXT(pct) : PLAN_WRAP_FIRM_ROUNDS_TEXT(done), opts.planFilePath)}` };
+                    // ★ #30（2026-12-31 真机 1a06dbc1：49 轮 0 次写方案文件）：提醒带方案文件实况——
+                    //   文件仍空时「提交方案」是做不到的动作（exit_plan_mode 读的就是它），先命令写再谈收敛。
+                    const emptyFirm = planFileEmptyNow();
+                    const body = emptyFirm === true
+                        ? `（再次提醒）你的方案文件至今还是空的——没有可提交的方案。立即把已查明的部分写进方案文件（write_file），没查清的列入「待确认」，写完即调 exit_plan_mode 提交。`
+                        : (ratio >= PLAN_WRAP_FIRM_RATIO ? PLAN_WRAP_FIRM_TEXT(pct) : PLAN_WRAP_FIRM_ROUNDS_TEXT(done));
+                    return { role: 'system', content: `${PLAN_WRAP_FENCE}\n${withPlanFilePath(body, opts.planFilePath)}` };
                 }
                 if (!planWrapSoftSent && (ratio >= PLAN_WRAP_SOFT_RATIO || softByRounds)) {
                     planWrapSoftSent = true;
-                    return { role: 'system', content: `${PLAN_WRAP_FENCE}\n${withPlanFilePath(ratio >= PLAN_WRAP_SOFT_RATIO ? PLAN_WRAP_SOFT_TEXT(pct) : PLAN_WRAP_SOFT_ROUNDS_TEXT(done), opts.planFilePath)}` };
+                    // ★ #30：软档同样带实况——空文件把「边查边写」从静态指令升级为当场命令（治调研不收敛的根：只读不写）。
+                    const emptySoft = planFileEmptyNow();
+                    const body = emptySoft === true
+                        ? `⚠️ 你的方案文件至今还是空的——这正是调研停不下来的原因。现在立即把已查明的部分写进方案文件（write_file，哪怕只有第一部分），之后每查完一部分就写一部分；调研完成的判据是方案文件各节都非空，不是把一切查清。`
+                        : (ratio >= PLAN_WRAP_SOFT_RATIO ? PLAN_WRAP_SOFT_TEXT(pct) : PLAN_WRAP_SOFT_ROUNDS_TEXT(done));
+                    return { role: 'system', content: `${PLAN_WRAP_FENCE}\n${withPlanFilePath(body, opts.planFilePath)}` };
                 }
             }
             // ★ PLAN_WRITE（2026-12-30，见常量区）：已批准方案的实现 run 连续多轮只读、零写入 → 当场提醒动笔（两档各一次）。

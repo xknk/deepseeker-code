@@ -1093,3 +1093,62 @@ describe("READ_ONLY_CAP（普通模式只读长跑熔断，2026-12-31 #29 追加
         assert.equal(s.readOnlyForceDue(20), false);
     });
 });
+
+describe("PLAN_WRAP 方案文件实况感知（#30，2026-12-31 真机 1a06dbc1：49 轮 0 次写方案文件）", () => {
+    const drive = (s: ReturnType<typeof createNudgeScheduler>, upto: number): void => {
+        for (let r = 1; r <= upto; r++) {
+            s.pickNudge(r);
+            s.noteToolCall(r, [readCall(`src/uniq-${r}.ts`)], "调研任务");
+        }
+    };
+
+    it("方案文件空（<门槛字节）→ 软档升级为命令式「先写已查明的」", () => {
+        const s = createNudgeScheduler({
+            planMode: true, firstPrompt: "调研并出方案", planFilePath: "X/plan.md",
+            getPlanFileState: () => ({ exists: true, bytes: 50 }),
+        });
+        drive(s, PLAN_WRAP_SOFT_ROUNDS);
+        const m = s.pickNudge(PLAN_WRAP_SOFT_ROUNDS + 1);
+        assert.ok(m && String(m.content).includes("方案文件至今还是空的"), "空文件 → 命令式先写");
+        assert.ok(m && String(m.content).includes("每查完一部分就写一部分"), "边查边写硬节奏句在位");
+    });
+
+    it("方案文件不存在 → 同样按空处理", () => {
+        const s = createNudgeScheduler({
+            planMode: true, firstPrompt: "调研", planFilePath: "X/plan.md",
+            getPlanFileState: () => ({ exists: false, bytes: 0 }),
+        });
+        drive(s, PLAN_WRAP_SOFT_ROUNDS);
+        const m = s.pickNudge(PLAN_WRAP_SOFT_ROUNDS + 1);
+        assert.ok(m && String(m.content).includes("方案文件至今还是空的"));
+    });
+
+    it("方案文件已有内容（≥门槛字节）→ 维持原软档文案（不加空文件段）", () => {
+        const s = createNudgeScheduler({
+            planMode: true, firstPrompt: "调研", planFilePath: "X/plan.md",
+            getPlanFileState: () => ({ exists: true, bytes: 5000 }),
+        });
+        drive(s, PLAN_WRAP_SOFT_ROUNDS);
+        const m = s.pickNudge(PLAN_WRAP_SOFT_ROUNDS + 1);
+        assert.ok(m && String(m.content).includes("请开始收敛"), "原软档文案在位");
+        assert.ok(!String(m?.content ?? "").includes("方案文件至今还是空的"), "非空不加空文件段");
+    });
+
+    it("闭包缺省（调度器独立用法）→ 行为同旧（不判空）", () => {
+        const s = createNudgeScheduler({ planMode: true, firstPrompt: "调研" });
+        drive(s, PLAN_WRAP_SOFT_ROUNDS);
+        const m = s.pickNudge(PLAN_WRAP_SOFT_ROUNDS + 1);
+        assert.ok(m && String(m.content).includes("请开始收敛"));
+        assert.ok(!String(m?.content ?? "").includes("方案文件至今还是空的"));
+    });
+
+    it("强档 + 文件仍空 → 「没有可提交的方案，先写」", () => {
+        const s = createNudgeScheduler({
+            planMode: true, firstPrompt: "调研", planFilePath: "X/plan.md",
+            getPlanFileState: () => ({ exists: true, bytes: 30 }),
+        });
+        drive(s, PLAN_WRAP_FIRM_ROUNDS);
+        const m = s.pickNudge(PLAN_WRAP_FIRM_ROUNDS + 1);
+        assert.ok(m && String(m.content).includes("没有可提交的方案"), "强档空文件 → 先写再提交");
+    });
+});
