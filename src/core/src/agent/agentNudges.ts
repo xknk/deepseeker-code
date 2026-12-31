@@ -257,6 +257,21 @@ const BARREN_TEXT = (limit: number): string => `本轮自开始（或上次写�
 /** 进展工具：自家写工具 + 委派 / 后台启动类。只认成功回执（失败 / 被拒不算）。 */
 const PROGRESS_TOOLS = new Set(["edit_file", "write_file", "create_file", "move_file", "notebook_edit", "spawn_agent", "run_workflow", "run_in_background"]);
 
+// —— 普通模式只读长跑熔断（READ_ONLY_CAP，2026-12-31 #29 追加卡）——
+//   事故 4926c804：普通模式 185 轮全只读、零产物烧 ¥53——BARREN 按成功压缩次数武装，该会话压缩全程
+//   402 失败（衰减锯齿不计数）→ 永不武装；MAX_AGENT_ROUNDS=500 兜底太远。本闸按轮数兜底：
+//   非计划模式（卡 3 停滞闸主治，不重复武装）、depth 0、从未有写/委派类成功回执（firstWriteRound===0）
+//   且已跑满 READ_ONLY_CAP_AT 轮 → 强提醒一次 → 仍零写入再过 READ_ONLY_CAP_FORCE 轮 → runAgent 强制交还。
+//   env DEEP_SEEK_READ_ONLY_CAP_AT=0 关（opts.readOnlyCapAt 供单测覆盖）。
+const READ_ONLY_CAP_FENCE = "⟦DSC:READ_ONLY_CAP⟧";
+export const READ_ONLY_CAP_AT = (() => {
+    const v = Number(process.env.DEEP_SEEK_READ_ONLY_CAP_AT);
+    return Number.isFinite(v) && v >= 0 ? Math.floor(v) : 45;
+})();
+/** 强提醒后 N 轮仍零写入 → 强制交还。 */
+export const READ_ONLY_CAP_FORCE = 8;
+const READ_ONLY_CAP_TEXT = (rounds: number, limit: number): string => `本 run 已进行 ${rounds} 轮，至今没有任何写入或交付物落地（不是计划模式——计划模式的停滞治理不适用）。继续只读下去成本会失控：请在接下来最多 ${limit} 轮内收尾——用最终回复向用户交代任务目标、已查明什么、还差什么、建议下一步；需要用户决策（范围 / 落点 / 是否继续 / 预算）就现在用 ask_question 提出。不要再发起新的检索或读取；确需更多信息，先说明为什么已有信息不够。`;
+
 // ============ 2026-12-22 复核空转治理批（.ai-docs/复核空转治理-2026-12-22.md）============
 
 // —— 卡 C：复核任务先建清单 + 默认范围=diff（REVIEW_CHECKLIST，§四 终版 B+ 措辞）——
@@ -538,6 +553,9 @@ export const createNudgeScheduler = (opts: {
     /** ★ 卡 3（2026-12-30）调研停滞暂停读取开关覆盖（单测用）；缺省读 appConfig.planStallBreaker
      *  （env DEEP_SEEK_PLAN_STALL_BREAKER=0 关）。 */
     planStallBreaker?: boolean;
+    /** ★ #29 追加卡（2026-12-31）普通模式只读长跑熔断阈值覆盖（单测用）；缺省 READ_ONLY_CAP_AT
+     *  （env DEEP_SEEK_READ_ONLY_CAP_AT，0=关）。 */
+    readOnlyCapAt?: number;
 } = {}): {
     pickNudge: (round: number) => NudgeMsg | null;
     interceptFinal: (finalText: string, round: number) => NudgeFinalHit | null;
@@ -585,6 +603,9 @@ export const createNudgeScheduler = (opts: {
     planResearchPaused: () => boolean;
     /** ★ 卡 3：暂停成立时的已完成轮数（拒绝文案「调研已 N 轮」用）。 */
     planResearchPausedAtRounds: () => number;
+    /** ★ #29 追加卡（2026-12-31）：普通模式只读长跑熔断——强提醒发出后 READ_ONLY_CAP_FORCE 轮仍零写入
+     *  → true（runAgent 轮边界强制交还，stopReason='limit'）。 */
+    readOnlyForceDue: (round: number) => boolean;
 } => {
     const firstPrompt = opts.firstPrompt ?? "";
     const planMode = !!opts.planMode;
@@ -635,6 +656,9 @@ export const createNudgeScheduler = (opts: {
     const barrenActive = barrenEnabled && !planMode && verifyDepth === 0;  // 仅主循环、非计划模式生效
     let barrenCompactions = 0;                       // 自上次进展以来的成功压缩数（noteCompaction 增量）
     let barrenFirmRound = 0;                         // 强提醒发出的轮号（0 = 未发；只发一次）
+    // —— #29 追加卡（2026-12-31）：普通模式只读长跑熔断状态（per-run）——
+    const readOnlyCapAt = opts.readOnlyCapAt ?? READ_ONLY_CAP_AT;
+    let readOnlyCapFiredRound = 0;                   // READ_ONLY_CAP 强提醒发出的轮号（0 = 未发；只发一次）
     // —— 2026-12-22 复核空转治理批状态（per-run）——
     // §12 共享判定数据面：已见集合只记「有效新信息」目标（仓库文件/目录/检索 scope）；档案面/环境面目标
     // 记独立台账仅用于 strike 与诊断（§12.6-3，两集合刻意分开——档案目标永不复位零新信息计数）。
@@ -791,6 +815,15 @@ export const createNudgeScheduler = (opts: {
             if (barrenActive && barrenFirmRound === 0 && barrenCompactions >= BARREN_COMPACT_AT) {
                 barrenFirmRound = round;
                 return { role: 'system', content: `${BARREN_FENCE}\n${BARREN_TEXT(BARREN_FORCE_AFTER)}` };
+            }
+            // ★ #29 追加卡（2026-12-31）普通模式只读长跑熔断：BARREN 的轮数兜底——按压缩计数武装在
+            //   压缩失败/衰减锯齿下永不触发（4926c804 实锤：185 轮全只读、压缩全程 402）。
+            //   判据全部来自机制信号：非计划模式、depth 0、开过工、从未有写/委派成功回执、轮数到线。
+            //   排位紧随 BARREN（同为烧钱失控保护，先于 pending 消费口，不被饿死）。
+            if (!planMode && (opts.depth ?? 0) === 0 && readOnlyCapAt > 0 && readOnlyCapFiredRound === 0
+                && firstWriteRound === 0 && lastToolCallRound > 0 && round >= readOnlyCapAt) {
+                readOnlyCapFiredRound = round;
+                return { role: 'system', content: `${READ_ONLY_CAP_FENCE}\n${READ_ONLY_CAP_TEXT(round, READ_ONLY_CAP_FORCE)}` };
             }
             // ★ 卡 C（复核空转治理 §四，2026-12-22）：复核/验收类任务首轮引导——先建清单、默认先核 diff、
             //   超范围先问用户。非锚定匹配（「看下」在句尾，QUERY_LEAD 的 ^ 锚定学不得）；仅首轮一次、仅非计划模式。
@@ -1230,6 +1263,9 @@ export const createNudgeScheduler = (opts: {
         },
         planResearchPausedAtRounds() {
             return planResearchClosedAt;
+        },
+        readOnlyForceDue(round) {
+            return readOnlyCapFiredRound > 0 && firstWriteRound === 0 && round - readOnlyCapFiredRound >= READ_ONLY_CAP_FORCE;
         },
     };
 };

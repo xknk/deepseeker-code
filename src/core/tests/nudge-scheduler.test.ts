@@ -1026,3 +1026,70 @@ describe("判定词表钉（防静默漂移）", () => {
         });
     }
 });
+
+describe("READ_ONLY_CAP（普通模式只读长跑熔断，2026-12-31 #29 追加卡）", () => {
+    const FENCE_ROC = "⟦DSC:READ_ONLY_CAP⟧";
+    /** 逐轮只读推进（每轮换新路径，避开 REPEAT 检测的干扰） */
+    const driveReadOnly = (s: ReturnType<typeof createNudgeScheduler>, upto: number, pick = true): string[] => {
+        const fired: string[] = [];
+        for (let r = 1; r <= upto; r++) {
+            if (pick) { const m = s.pickNudge(r); if (m && String(m.content).startsWith(FENCE_ROC)) fired.push(`r${r}`); }
+            s.noteToolCall(r, [readCall(`src/uniq-${r}.ts`)], "核对任务");
+            s.noteToolOutcome("read_file", { path: `src/uniq-${r}.ts` }, true);
+        }
+        return fired;
+    };
+
+    it("普通模式、零写入、到线触发一次（先于 pending 消费口，不被饿死）", () => {
+        const s = createNudgeScheduler({ firstPrompt: "调研核对四个改动点并产出清单", readOnlyCapAt: 5 });
+        const fired = driveReadOnly(s, 8);
+        assert.deepEqual(fired, ["r5"], "恰在第 5 轮触发一次");
+        const m = s.pickNudge(9);
+        assert.ok(!(m && String(m.content).startsWith(FENCE_ROC)), "之后不再重复触发");
+    });
+
+    it("有过写工具成功回执 → 永不触发（实现期任务不受此闸管）", () => {
+        const s = createNudgeScheduler({ firstPrompt: "调研并修改四个文件", readOnlyCapAt: 5 });
+        driveReadOnly(s, 3, false);
+        s.noteToolCall(4, [editCall("src/a.ts")], "改");
+        s.noteToolOutcome("edit_file", { path: "src/a.ts" }, true);
+        const fired = driveReadOnly(s, 10);
+        assert.deepEqual(fired, [], "写成功后不触发");
+    });
+
+    it("计划模式不武装（卡 3 停滞闸主治，不重复）", () => {
+        const s = createNudgeScheduler({ firstPrompt: "调研并出方案", planMode: true, readOnlyCapAt: 5 });
+        const fired = driveReadOnly(s, 8);
+        assert.deepEqual(fired, []);
+    });
+
+    it("子代理（depth>0）不武装", () => {
+        const s = createNudgeScheduler({ firstPrompt: "查一个点", depth: 1, readOnlyCapAt: 5 });
+        const fired = driveReadOnly(s, 8);
+        assert.deepEqual(fired, []);
+    });
+
+    it("阈值 0 = 关（逃生通道口径与 opts 覆盖缝一致）", () => {
+        const s = createNudgeScheduler({ firstPrompt: "调研", readOnlyCapAt: 0 });
+        const fired = driveReadOnly(s, 60);
+        assert.deepEqual(fired, []);
+    });
+
+    it("readOnlyForceDue：触发后 +READ_ONLY_CAP_FORCE 轮仍零写入 → true；期间写入 → false", () => {
+        const s = createNudgeScheduler({ firstPrompt: "调研", readOnlyCapAt: 5 });
+        driveReadOnly(s, 5);
+        assert.equal(s.readOnlyForceDue(12), false, "观察窗内不交还");
+        assert.equal(s.readOnlyForceDue(13), true, "5+8=13 轮到线交还");
+        const s2 = createNudgeScheduler({ firstPrompt: "调研", readOnlyCapAt: 5 });
+        driveReadOnly(s2, 5);
+        s2.noteToolCall(7, [editCall("src/b.ts")], "补一笔");
+        s2.noteToolOutcome("edit_file", { path: "src/b.ts" }, true);
+        assert.equal(s2.readOnlyForceDue(20), false, "写入后永不交还");
+    });
+
+    it("从未开过工（零工具调用）不触发——纯问答不受此闸管", () => {
+        const s = createNudgeScheduler({ firstPrompt: "你好", readOnlyCapAt: 3 });
+        for (let r = 1; r <= 5; r++) { const m = s.pickNudge(r); assert.ok(!m || !String(m.content).startsWith(FENCE_ROC)); }
+        assert.equal(s.readOnlyForceDue(20), false);
+    });
+});

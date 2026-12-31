@@ -713,6 +713,15 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 yield { type: 'final', text: agentT().barrenForceFinal(latestTaskAnchor(message[1]?.content)) };
                 return;
             }
+            // ★ #29 追加卡（2026-12-31）：普通模式只读长跑熔断——READ_ONLY_CAP 强提醒发出后观察窗内仍零写入
+            //   → 轮边界强制交还（stopReason='limit'，与 barrenForceDue 同形态，final 带任务锚）。
+            //   BARREN 按「成功压缩次数」武装，压缩失败/衰减锯齿下永不触发（4926c804：185 轮全只读烧 ¥53）；
+            //   本闸按轮数兜底，计划模式/子代理不武装（前者有卡 3 停滞闸，后者由父治理）。
+            if (nudges.readOnlyForceDue(round)) {
+                stopReason = 'limit';
+                yield { type: 'final', text: agentT().readOnlyCapFinal(round, latestTaskAnchor(message[1]?.content)) };
+                return;
+            }
             // ★ 卡 A v2 REPEAT 升级梯（复核空转治理 §二，2026-12-22）：dry 档只记 would_fire 事件不动作
             //   （影子期数据，§11.3-3）；strong 档 STRONG 已设 pending（经 pickNudge 消费口记账 injected:true，
             //   此处不发事件防双计数）、FORCE 仍只记；on 档 FORCE 轮边界强制交还（stopReason='limit'，
