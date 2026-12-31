@@ -28,6 +28,23 @@ const FORCED_THINKING_MODELS = new Set(["glm-5.4", "glm-5.3", "glm-5.3-flash", "
 const STREAM_IDLE_TIMEOUT_MS = Number(process.env.DEEP_SEEK_STREAM_IDLE_TIMEOUT_MS) || 120_000;
 
 /**
+ * ★ #30 真机 bea19dd2（2026-12-31）压缩后 400 根因修复：智谱 OpenAI 兼容端点要求 messages 至少含
+ *  一条 user 角色——压缩把 user 消息（任务书）折进摘要槽后，保留区只剩 assistant/tool 轮，零 user
+ *  请求被端点 400/1214「messages 参数非法」拒（离线确定性矩阵：无 user 恒 400、同形态插一条 user
+ *  恒 200；DS 端点无此约束，故仅智谱暴露。12-25 4955399f 同签名，当时只打了「恢复重试一次/run」
+ *  的绷带未挖到此根因）。此处补契约：无 user 时在 system 块之后插入一条最小 user 消息（活文档语义：
+ *  「继续当前任务」——模型把它当续跑指令，与压缩后继续推进的实际意图一致）。纯函数，导出供单测。
+ */
+export const ensureUserTurn = (messages: Msg[]): Msg[] => {
+    if (messages.some(m => m.role === 'user')) return messages;
+    let i = 0;
+    while (i < messages.length && messages[i].role === 'system') i++;
+    const out = [...messages];
+    out.splice(i, 0, { role: 'user', content: '（继续当前任务）' } as Msg);
+    return out;
+};
+
+/**
  * 智谱流式对话：yield 标准化 ProviderStreamChunk。
  * - thinking 等级映射（运行时覆盖，缺省回退全局 env：ZHIPU_THINKING_ENABLED / ZHIPU_REASONING_EFFORT）
  *   ★ 分档（P5 定案）：关闭思考（level==='off' / env=0）时——强制思考清单内 id 不发 thinking.type
@@ -53,7 +70,7 @@ export const streamChat = async function* (
     // 强制思考清单分档：清单内 id 关思考时跳过 thinking.type（不发 disabled——标准端点会 400/1210）
     const omitThinking = !thinkingEnabled && FORCED_THINKING_MODELS.has(effectiveModel);
     const requestBody = {
-        messages: sanitizeChatMessages(stripHistoricalReasoning(messages)),   // ★ 出口剥离历史思考记录（复用 deepseek 版，P3 七形状 200 实证）+ 孤立代理守门（surrogateGuard.ts）
+        messages: sanitizeChatMessages(stripHistoricalReasoning(ensureUserTurn(messages))),   // ★ 出口剥离历史思考记录（复用 deepseek 版，P3 七形状 200 实证）+ 孤立代理守门 + user 角色契约（#30 压缩后 400 根因修复）
         model: effectiveModel, // per-agent 覆盖（声明式子 Agent）；缺省回退 zhipu 全局
         tool_choice: "auto",
         tools,
