@@ -63,6 +63,15 @@ test("流式尾巴：半截围栏行（开栏行未收完）被压住不画", ()
     assert.ok(!html.includes("````"), "半截开栏行的反引号不应裸露");
 });
 
+test("流式尾巴：压行时前缀保格式——标题/行内码仍是 markdown 产物，不塌成转义纯文本", () => {
+    // 验收纠偏钉死（2026-12-31）：此前分支返回 escapeHtml(整条前缀)，开栏瞬间整条消息闪成纯文本再弹回
+    const html = mdToHtml("# 标题\n\n用 `npm test` 验证\n\n````ts", { streaming: true });
+    assert.ok(html.includes("<strong class='md-h'>"), "前缀标题应仍渲染为标题");
+    assert.ok(html.includes("<code>npm test</code>"), "前缀行内码应仍渲染为行内码");
+    assert.ok(!html.includes("# 标题"), "前缀不得退化为转义纯文本（# 字面裸露=闪屏形态）");
+    assert.ok(!html.includes("md-code") && !html.includes("````"), "半截开栏行仍被压住不画");
+});
+
 test("流式尾巴：半截围栏行换行后（已成完整开栏行）放出并按未闭合代码块渲染", () => {
     const html = mdToHtml("好的，如下：\n````ts\nprint(1)", { streaming: true });
     assert.ok(html.includes("md-code"), "开栏行完整后应按未闭合代码块渲染到文末");

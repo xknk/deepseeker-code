@@ -95,9 +95,12 @@ const isHalfOpenFenceTail = (src) => {
 export const mdToHtml = (src, opts = {}) => {
   if (!src) return "";
   // 流式尾巴：半截开栏行「先不画」——整行从渲染里掐掉（等完整成行再出现），其余照常
+  // ★ 验收纠偏（2026-12-31）：前缀必须仍走 markdown 规则（递归调自身、不带 streaming），不得 escapeHtml
+  //   整条前缀——那会让已渲染的标题/粗体/代码块在开栏瞬间塌成纯转义文本再弹回（整条消息闪一下）。
+  //   cut 以 \n 结尾（或为空串）→ isHalfOpenFenceTail 不会再命中，无递归风险。
   if (opts.streaming && isHalfOpenFenceTail(src)) {
     const cut = src.slice(0, src.lastIndexOf("\n") + 1);
-    return escapeHtml(cut).replace(/\n/g, "<br/>");
+    return mdToHtml(cut);
   }
   let h = escapeHtml(src);
   // 围栏代码块包一层 .md-code + 右上角复制按钮（点击行为全局委托在 app.js；title 渲染时经 S 取词，/lang 重渲染即跟随）
