@@ -228,6 +228,12 @@ switch (evt.type) {
         addInfo(S.evPlanOverride(String(evt.model ?? ""), String(evt.sessionModel ?? "")));
         break;
       }
+      case "model.plan_fallback": {
+        // ★ 卡 7（2026-12-31）：计划期模型不可用已自动退回会话模型——仅在真退化时发，前端只渲染词表行。
+        flush();
+        addInfo(S.evPlanFallback(String(evt.planModel ?? ""), String(evt.sessionModel ?? ""), String(evt.reasonCode ?? "")));
+        break;
+      }
       case "subagent.count": {
         // ★ 子 agent 运行计数（对标 CC「● N agent」胶囊）：镜像 core 在飞 Set size，经 syncToolbar 刷生成中条内胶囊
         state.runningAgents = Math.max(0, Number(evt.running) || 0);

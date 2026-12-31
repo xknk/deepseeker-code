@@ -65,6 +65,8 @@ let workspaceState: vscode.Memento | null = null;
 type UserPrefsLike = { locale?: string; model?: string; planModel?: string };
 let userPrefsCache: UserPrefsLike = {};
 let userPrefsUpdate: ((patch: Record<string, string | undefined>) => Promise<void>) | null = null;
+/** ★ 卡 7（2026-12-31）：计划期模型不可用缓存清除器（activate 期动态注入；null=引擎未就绪，跳过即可）。 */
+let clearPlanModelFallbackFn: ((id: string) => void) | null = null;
 /** 全局状态栏 busy 指示（懒建）：任一页签执行中即显示旋转图标，面板被编辑器盖住时仍可见。 */
 let busyStatusBar: vscode.StatusBarItem | null = null;
 
@@ -1062,7 +1064,10 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
       // ★ /plan-model 收口（CC 多模型对齐方案 A，2026-12-18）：webview 直输/选择器/清除三条路统一走这里
       //   （与 setModel 同款收口）。空串/undefined=清除；双写 workspaceState（本窗）+ prefs.json（跨重启单源，
       //   与 CLI 同键；清除=undefined 移除键，匹配 CLI「off/首项移除」语义）。
+      //   ★ 卡 7（2026-12-31）：重设/清除时清旧 id 的不可用缓存（充值/配 key 后给一次重试机会）。
       const pm = typeof msg.model === "string" ? msg.model.trim() : "";
+      const prevPm = h.currentPlanModel;
+      if (prevPm && prevPm !== pm) clearPlanModelFallbackFn?.(prevPm);
       h.setPlanModel(pm || undefined);
       void workspaceState?.update("deepseekerCode.planModel", pm);
       void userPrefsUpdate?.({ planModel: pm || undefined });
@@ -1210,6 +1215,9 @@ async function doActivate(context: vscode.ExtensionContext): Promise<void> {
   userPrefsCache = prefsLeaf.readUserPrefs() as UserPrefsLike;
   userPrefsUpdate = prefsLeaf.updateUserPrefs;
   readGlobalConfigModelsForPicker = readGlobalConfigModels;
+  // ★ 卡 7（2026-12-31）：计划期模型不可用缓存清除器（setPlanModel 消息处理点用——重设/清除时给重试机会）。
+  //   planModelFallback.ts 同 providerEnv 纪律（零 core import 叶子，node only），提前动态 import 安全。
+  clearPlanModelFallbackFn = (await import("@/llm/planModelFallback.ts")).clearPlanModelFallback;
   const flat = {
     apiKey: cfg.get<string>("apiKey"),
     apiUrl: cfg.get<string>("apiUrl"),

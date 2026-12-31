@@ -565,7 +565,7 @@ describe("红线回归：显式面只认静态 selectableModels；streamInferenc
 
     it("streamInference 接线七点全走 routed（防回退扫描）", async () => {
         const s = stripComments(await readRepo("src/agent/streamInference.ts"));
-        assert.match(s, /resolveProviderForModel\(effModel\)/);
+        assert.match(s, /resolveProviderForModel\(effModel\(\)\)/);
         assert.match(s, /routed\.streamChat\(/);
         assert.match(s, /routed\.isConnectivityError\?\.\(streamErr\)/);
         assert.match(s, /routed\.isTransientError\(streamErr\)/);

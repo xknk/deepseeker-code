@@ -140,7 +140,9 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
     const compactRatio = options.compactRatio
     const parentSystemPrompt = options.parentSystemPrompt
     // ★ 生效模型（P1-4 上移至此）：校准按模型维度分键读取/写回需要它，成本折价与 usageLog 同源共用
-    const effectiveModel = options.model?.trim() || activeProvider.fallbackModel;
+    //   ★ 卡 7（2026-12-31）：改 let——计划期模型运行期退化时经 onPlanFallback 回调同步（usageLog 事件 /
+    //   provider 解析 / 校准写回全部跟实际模型）。
+    let effectiveModel = options.model?.trim() || activeProvider.fallbackModel;
     // ★ setup：工具表裁剪（planMode/env）+ schema 清洗 + 摘要槽 + fence 注入（locale/outputStyle/skills/
     //   agents/projectGuide/memory）。抽出到 systemInjections.ts；validationCtx 在其内部构造。
     //   fence 注入幂等、不动 message 下标——保 DeepSeek 隐式前缀缓存（P0-4）。
@@ -448,6 +450,12 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 onUIEvent: options.onUIEvent,
                 onAuxUsage: reportAuxUsage,
                 windowCheck: lastWindowCheck,
+                // ★ 卡 7（2026-12-31）：计划期模型退化三件套透传（serve 层按 planMode 命中才传；缺省 undefined 全关零变化）。
+                //   onPlanFallback 缺省闭包同步本 run 的 effectiveModel + ledger 计价键（usageLog/provider 解析/
+                //   校准写回全部跟实际模型；退化前 plan 模型零成功 usage，无账目分段污染）。
+                planModelOverride: options.planModelOverride,
+                sessionModel: options.sessionModel,
+                onPlanFallback: options.onPlanFallback ?? ((info) => { effectiveModel = info.sessionModel; ledger.setModel(info.sessionModel); }),
             });
             if (infResult.kind === 'aborted') {
                 // partialText 由 streamInference 在仅文本无半截 tool_call 时落盘后带回；异常路径中止则空，回落 lastContent
@@ -476,6 +484,9 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                         onUIEvent: options.onUIEvent,
                         onAuxUsage: reportAuxUsage,
                         windowCheck: lastWindowCheck,
+                        planModelOverride: options.planModelOverride,
+                        sessionModel: options.sessionModel,
+                        onPlanFallback: options.onPlanFallback ?? ((info) => { effectiveModel = info.sessionModel; ledger.setModel(info.sessionModel); }),
                     });
                 }
             }

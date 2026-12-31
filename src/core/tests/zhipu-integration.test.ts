@@ -56,7 +56,8 @@ describe("§1 收口：MODEL_NAME 泄漏点全量换 provider 字段（源码扫
 
     it("runAgent：effectiveModel 兜底 provider 字段 + :685 复用同一值（去掉重复兜底）", () => {
         const s = readRepo("src/agent/runAgent.ts");
-        assert.match(s, /const effectiveModel = options\.model\?\.trim\(\) \|\| activeProvider\.fallbackModel;/);
+        // ★ 卡 7（2026-12-31）：effectiveModel 改 let——计划期模型运行期退化时经 onPlanFallback 同步
+        assert.match(s, /let effectiveModel = options\.model\?\.trim\(\) \|\| activeProvider\.fallbackModel;/);
         assert.match(s, /model: effectiveModel,/, "usageLog.model 复用已算好的 effectiveModel");
         assert.doesNotMatch(s, /options\.model\?\.trim\(\) \|\| MODEL_NAME/, "重复兜底已移除");
     });
@@ -68,7 +69,8 @@ describe("§1 收口：MODEL_NAME 泄漏点全量换 provider 字段（源码扫
         const si = readRepo("src/agent/streamInference.ts");
         // ★ #17 跨厂路由（2026-12-23）：span 兜底口径跟 routed（同厂解析=activeProvider 本体，值不变）
         assert.match(si, /model: model\?\.trim\(\) \|\| routed\.fallbackModel, round,/);
-        assert.match(si, /const effModel = \(typeof model === "string" && model\.trim\(\)\) \? model\.trim\(\) : activeProvider\.fallbackModel;/);
+        // ★ 卡 7（2026-12-31）：effModel 改函数——退化切模型后全部消费点实时取当前值
+        assert.match(si, /const effModel = \(\): string => \(typeof model === "string" && model\.trim\(\)\) \? model\.trim\(\) : activeProvider\.fallbackModel;/);
         const cp = readRepo("src/session/contentParts.ts");
         assert.match(cp, /\? modelId\.trim\(\) : activeProvider\.fallbackModel;/);
     });

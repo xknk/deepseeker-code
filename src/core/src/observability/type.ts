@@ -178,4 +178,7 @@ export type UIEvent =
      *  planMode=true 且计划期模型已解析出（命令层/env 层）且与生效会话模型不同，三个条件缺一不发。
      *  sessionModel 与 runAgent effectiveModel 兜底同式（opts.model 未设回退 MODEL_NAME），比较与展示同口径。
      *  ★ 解析单一事实源在 core（chatProcessing），客户端只渲染本事件、不得复刻命令层/env 层回退判断。 */
-    | { type: 'model.plan_override'; model: string; sessionModel: string };
+    | { type: 'model.plan_override'; model: string; sessionModel: string }
+    /** ★ #28 卡 7（2026-12-31）：计划期模型不可用已自动退回会话模型。仅在真的退化时发——
+     *  客户端只渲染词表行、不复刻触发判断。 */
+    | { type: 'model.plan_fallback'; planModel: string; sessionModel: string; reasonCode: string };

@@ -24,6 +24,11 @@ export type ErrorClassifierParams = {
     /** 429 中「重试无意义」的厂商 error.code（智谱 1113 = key/端点不匹配或无余额——429 形态但
      *  重试无意义，2026-12-18 探针 P1/P9 实测）。缺省 []（DeepSeek 429 一律可重试，行为不变）。 */
     transientNoRetryCodes?: string[];
+    /** ★ #28 卡 7（2026-12-31）模型不可用白名单（计划期模型退化判据）：结构化状态码/业务码判定，
+     *  不靠文案正则硬猜。两白名单独立 OR：statuses 命中（401 无权限/402 欠费/404 模型不存在）或
+     *  codes 命中（429 形态厂商欠费码如 1113）→ 不可用；429 真限流/5xx/请求格式 400 不命中。
+     *  msgRe 保留为可选字段（个别厂若需文案特征叠加时用，当前两厂均不需要）。 */
+    modelUnavailable?: { statuses: number[]; codes: string[]; msgRe?: RegExp };
 };
 
 /** DeepSeek/OpenAI 兼容协议共享的「瞬时网络层」正则（协议层知识，厂商原样共享）。 */
@@ -132,7 +137,26 @@ export const makeErrorClassifiers = (p: ErrorClassifierParams) => {
         return TRANSIENT_NET_RE.test(errorChainBlob(e));
     };
 
-    return { isContextLengthError, isImageUnsupportedError, isTransientError, isConnectivityError };
+    /**
+     * ★ #28 卡 7（2026-12-31）识别「模型不可用」错误（计划期模型退化的运行期判据）：
+     *  仅白名单形态命中——401（无权限）/ 402（欠费）/ 404（模型不存在）+ 厂商业务码
+     *  （智谱 1113 欠费形态）。429 限流/5xx/网络错误/请求格式 400 一律不命中（照旧重试或报错）。
+     *  可选挂载（p.modelUnavailable 缺省 = 工厂不产出本分类器）——replay 不挂，消费点可选调用天然不触发。
+     */
+    const isModelUnavailableError = p.modelUnavailable ? ((e: any): boolean => {
+        const mu = p.modelUnavailable!;   // 闭包内判窄：p 只读，守卫成立后恒在
+        if (!e) return false;
+        // 语义：status 白名单 与 业务码白名单 是独立 OR 判定——
+        //  status ∈ statuses → 不可用（401/402/404 结构化状态即证据）；
+        //  code ∈ codes → 不可用（429 形态的厂商欠费码如 1113，HTTP 状态不在白名单也能凭码命中）；
+        //  两者都不中（如 429+1305 真限流、400 参数错）→ 不认，走既有重试/报错路径。
+        const status = e.status ?? e.response?.status;
+        if (mu.statuses.includes(status)) return true;
+        const code = String(errCodeOf(e) ?? "");
+        return mu.codes.includes(code);
+    }) : undefined;
+
+    return { isContextLengthError, isImageUnsupportedError, isTransientError, isConnectivityError, isModelUnavailableError };
 };
 
 /** 类型自检：工厂产物必须满足 LLMProvider 的错误分类器签名（防漂移，编译期守门）。 */

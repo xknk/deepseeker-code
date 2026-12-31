@@ -102,7 +102,7 @@ const classifyRisk = async (
  * - 瞬态：429/5xx 同款 + **1113 不可重试**（key/端点不匹配或无余额——429 形态但重试无意义，
  *   快速失败比长等有用）；401（code "401"）鉴权失败自然不命中。
  */
-const { isContextLengthError, isImageUnsupportedError, isTransientError, isConnectivityError } = makeErrorClassifiers({
+const { isContextLengthError, isImageUnsupportedError, isTransientError, isConnectivityError, isModelUnavailableError } = makeErrorClassifiers({
     contextLength: {
         statuses: [400],
         codes: ["1261"],
@@ -114,6 +114,9 @@ const { isContextLengthError, isImageUnsupportedError, isTransientError, isConne
         msgRe: /messages\.content\.type/i,
     },
     transientNoRetryCodes: ["1113"],
+    // ★ #28 卡 7（2026-12-31）：模型不可用白名单——401 无权限 / 404 模型不存在；欠费是两形态：
+    // 402（标准 HTTP）与 1113（429 形态业务码，蚂蚁/智谱欠费实报）。结构化状态码/码判定，不猜文案。
+    modelUnavailable: { statuses: [401, 402, 404], codes: ["1113"] },
 });
 
 /**
@@ -147,4 +150,5 @@ export const zhipuProvider: LLMProvider = {
     isTransientError,
     isConnectivityError,
     isImageUnsupportedError,
+    isModelUnavailableError,
 };

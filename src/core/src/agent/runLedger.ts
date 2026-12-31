@@ -67,8 +67,10 @@ export const createRunLedger = (opts: {
     // ★ P1-5 子 run 成本中继：把累计总额转成只报正增量；每 run 一实例，flush 基数实时读预算圈。
     const relay = createCostRelay(opts.costSink);
 
-    /** 主模型 token 入账（每轮真实 usage）：token 合计累计 + 按 opts.model 当时单价折算，同笔钱并入预算圈。
-     *  无价模型（calcCostYuan=null）→ costKnown=false，收尾绝不编数。入账点裸浮点累加（精度红线见文件头）。 */
+    /** 主模型 token 入账（每轮真实 usage）：token 合计累计 + 按【当前】modelId 当时单价折算，同笔钱并入预算圈。
+     *  无价模型（calcCostYuan=null）→ costKnown=false，收尾绝不编数。入账点裸浮点累加（精度红线见文件头）。
+     *  ★ 卡 7：计价键读 modelId 变量（setModel 可中途切换——退化后新 usage 按会话模型计价）。 */
+    let modelId = opts.model;
     const addUsage = (u?: UsageSnapshot): void => {
         if (!u) return;
         usageSum = {
@@ -77,13 +79,17 @@ export const createRunLedger = (opts: {
             total_tokens: (usageSum?.total_tokens ?? 0) + (u.total_tokens ?? 0),
             cached_tokens: (usageSum?.cached_tokens ?? 0) + (u.cached_tokens ?? 0),
         };
-        const cost = calcCostYuan(opts.model, { promptTokens: u.prompt_tokens, completionTokens: u.completion_tokens, cachedTokens: u.cached_tokens });
+        const cost = calcCostYuan(modelId, { promptTokens: u.prompt_tokens, completionTokens: u.completion_tokens, cachedTokens: u.cached_tokens });
         if (cost == null) costKnown = false;
         else {
             costYuanAcc += cost;
             budgetSpentYuan += cost; // 预算圈同轮入账（落盘分账、预算并账）
         }
     };
+
+    /** ★ #28 卡 7（2026-12-31）中途换模型（计划期退化）：仅改计价键——退化前 plan 模型零成功 usage
+     *  （失败零 delta），之后全按会话模型计价，账目无分段污染。轻量 setter，一处小改。 */
+    const setModel = (m: string): void => { modelId = m; };
 
     /** 按次计费工具入账（web 工具经 toolCostSink 上报）：落盘工具账 + 预算圈。
      *  入账守卫：非有限数 / ≤0 一律忽略——NaN 一旦进圈，硬截断判定恒 false 且无人报错（静默失效）。 */
@@ -120,6 +126,8 @@ export const createRunLedger = (opts: {
         addToolCost,
         reportAuxUsage,
         reportSubCost,
+        /** ★ 卡 7：中途换计价模型（计划期退化回调同步）。 */
+        setModel,
         /** 预算 soft 判定读数（nudge 管线消费）：未武装返回 null。O(1) 闭包读数。 */
         getBudgetStatus: snapshot,
         /** 预算硬线判定（E2）：spent >= budget×1.2（>= 语义与收拢前逐字节等价，恰 1.2× 即触发）。

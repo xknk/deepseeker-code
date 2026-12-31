@@ -52,6 +52,14 @@ export const PROVIDER_ENV_MAP: Record<string, Record<(typeof ENTRY_FIELDS)[numbe
     zhipu: { apiKey: "ZHIPU_API_KEY", apiUrl: "ZHIPU_API_URL", model: "ZHIPU_MODEL", auxModel: "ZHIPU_AUX_MODEL" },
 };
 
+/** 厂 id → key 环境变量名（#28 卡 7，2026-12-31 计划期模型退化预检用）：PROVIDER_ENV_MAP 的 apiKey 槽是
+ *  "[MASKED_SECRET]" 掩码占位、不承载真实 env 名（防日志泄漏的刻意设计），本表是 key env 名的单一事实源。
+ *  消费点仅 planModelFallback 的 keyPresenceCheck（读 env 判在 absence）——与 applyProvidersConfig 的写入同源。 */
+export const PROVIDER_KEY_ENV: Record<string, string> = {
+    deepseek: "DEEP_SEEK_API_KEY",
+    zhipu: "ZHIPU_API_KEY",
+};
+
 /** 条目字段收窄为真值字符串（空串/缺省/非字符串 → undefined）。 */
 export const entryField = (entry: unknown, k: (typeof ENTRY_FIELDS)[number]): string | undefined => {
     if (typeof entry !== "object" || entry === null) return undefined;

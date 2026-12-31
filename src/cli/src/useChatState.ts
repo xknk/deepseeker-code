@@ -10,6 +10,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { handleUnifiedChat, type HostOptions } from "@/serve/chatProcessing.ts";
+import { clearPlanModelFallback } from "@/llm/planModelFallback.ts";   // ★ 卡 7：/plan-model 重设清不可用缓存
 import { getOrCreateSessionId, listSessions, type SessionSummary } from "@/session/store.ts";
 import { readTranscriptLines } from "@/session/transcript.ts";
 import { forkSession, listForkAnchors, type ForkAnchor } from "@/session/fork.ts";
@@ -514,6 +515,12 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
                 pushInfo(S.planOverrideLine(String(obj.model ?? ""), String(obj.sessionModel ?? "")));
                 break;
             }
+            case "model.plan_fallback": {
+                // ★ 卡 7（2026-12-31）：计划期模型不可用已自动退回会话模型——仅在真退化时发，端上只拼词。
+                flush();
+                pushInfo(S.planFallbackLine(String(obj.planModel ?? ""), String(obj.sessionModel ?? ""), String(obj.reasonCode ?? "")));
+                break;
+            }
             case "plan.proposed": {
                 // ★ 方案作为 Static 消息行渲染（写一次、不参与动态区擦写）→ 治审批切换闪屏。
                 //   assistant kind 享 RichText（代码块/列表）；不带 streaming → 进 Static。proposedPlanRef 仍供编辑预填。
@@ -996,10 +1003,12 @@ const submit = useCallback(async (content: string) => {
             setPendingModel({ models, resolve, current: planModelRef.current || followLabel, title: S.planModelPickerTitle(planModelRef.current || followLabel), prompt: S.planModelPickerPrompt }));
         if (picked == null) return; // Esc 取消，不动现状
         if (picked === followLabel) {
+            if (planModelRef.current) clearPlanModelFallback(planModelRef.current);   // ★ 卡 7：清除时清缓存
             setPlanModelOverride(undefined);
             pushInfo(S.planModelCleared);
             return;
         }
+        if (planModelRef.current && planModelRef.current !== picked) clearPlanModelFallback(planModelRef.current);   // ★ 卡 7：重设清旧 id 缓存
         setPlanModelOverride(picked);
         pushInfo(S.planModelSet(picked));
     }, [pushInfo, setPlanModelOverride]);

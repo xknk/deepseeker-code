@@ -42,6 +42,7 @@ import { StatusStrip } from "./components/StatusStrip.tsx";
 import { TopPanel } from "./components/TopPanel.tsx";
 import { inspectUsage, inspectContext, inspectPermissions, inspectMcp, inspectHooks, inspectDebug } from "@/observability/inspect.ts";
 import { restoreLast } from "@/tool/undo/restore.ts";
+import { clearPlanModelFallback } from "@/llm/planModelFallback.ts";   // ★ 卡 7：/plan-model 重设清不可用缓存
 import { resolvePlanModel } from "@/serve/chatProcessing.ts";
 
 const CWD = process.cwd();
@@ -456,9 +457,15 @@ export const App = ({ resumeSessionId, initialPlanMode, initialAutoMode, initial
                 // 计划期模型覆盖（CC 多模型对齐方案 A，2026-12-18）：/plan-model <id> 直输 · off 清除 · 无参弹选择器。
                 // 仅 planMode=true 的 run 生效（core 双层解析：命令层 > env DEEP_SEEK_PLAN_MODEL > 跟随会话模型）；
                 // 与 /model 相互独立，实现期模型永远走 /model 链路。
+                // ★ 卡 7（2026-12-31）：重设/清除时清该 id 的不可用缓存（充值/配 key 后给一次重试机会）。
                 const a = arg.trim();
                 if (!a) { void state.openPlanModelPicker(); return true; }
-                if (a.toLowerCase() === "off") { state.setPlanModelOverride(undefined); state.pushInfo(S.planModelCleared); return true; }
+                if (a.toLowerCase() === "off") {
+                    const prev = state.getPlanModel();
+                    if (prev) clearPlanModelFallback(prev);
+                    state.setPlanModelOverride(undefined); state.pushInfo(S.planModelCleared); return true;
+                }
+                clearPlanModelFallback(a);
                 state.setPlanModelOverride(a);
                 state.pushInfo(S.planModelSet(a));
                 return true;

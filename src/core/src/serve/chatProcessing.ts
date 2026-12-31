@@ -34,7 +34,9 @@ import fs from "fs";
 import { buildSystemPrompt } from "@/agent/systemPrompt.ts";
 import { appendBatchBoundary } from "@/batch/sync/boundary.ts";
 import { activeProvider } from "@/llm/model.ts";
-import { resolveProviderForModel } from "@/llm/providerRoute.ts";   // ★ #17 跨厂路由：身份段按主循环路由厂（2026-12-23）
+import { resolveProviderForModel } from "@/llm/providerRoute.ts";
+import { PROVIDER_KEY_ENV } from "@/llm/providerEnv.ts";
+import { getPlanModelFallbackReason, planModelPreflightNoKey } from "@/llm/planModelFallback.ts";   // ★ #17 跨厂路由：身份段按主循环路由厂（2026-12-23）
 import { markRunStart, markRunEnd, registerWakeDriverIfAbsent, AGENT_DONE_SENTINEL } from "@/agent/agentWake.ts";
 import { clearMemorySnapshot } from "@/memory/inject.ts";
 
@@ -152,7 +154,18 @@ const handleUnifiedChatRun = async (
     //     /model 覆盖且无计划期覆盖时 effectiveModel 恒非 undefined，resolveModelWindow 的 MODEL_WINDOWS
     //     glm 条目与 vision 闸门才能命中 zhipu 默认 id（此前 undefined → 全局 250K 回退，表条目永不命中）。
     const planModel = resolvePlanModel(opts?.planModel); // ★ 命令层 > env 层（与 CLI /status 共用的单一事实源）
-    const effectiveModel = (opts?.planMode && planModel ? planModel : opts?.model?.trim()) || activeProvider.fallbackModel;
+    // ★ 卡 7：预检退化判定（与 streamInference 预检同构，提前到 serve 层）：跨厂（路由厂 ≠ 默认厂）
+    //   且（对方 key 不在 env 或缓存已记不可用）→ 本 run 直接按会话模型口径跑（下游窗口/vision/账本/trace 全跟）
+    const planFallbackEarly = !!(opts?.planMode && planModel
+        && planModel !== ((opts?.model?.trim()) || activeProvider.fallbackModel)
+        && (planModelPreflightNoKey(resolveProviderForModel(planModel).id, activeProvider.id, (id) => PROVIDER_KEY_ENV[id])
+            || getPlanModelFallbackReason(planModel)));
+    let effectiveModel = (opts?.planMode && planModel ? planModel : opts?.model?.trim()) || activeProvider.fallbackModel;
+    if (planFallbackEarly) effectiveModel = (opts?.model?.trim()) || activeProvider.fallbackModel;
+    // ★ 卡 7（2026-12-31）计划期模型不可用缓存预查：命中（本轮计划覆盖且已知不可用）→ 本 run 直接按
+    //   会话模型跑（effectiveModel 改会话口径，下游窗口/vision/账本/trace 全跟）；cacheHit 供下方
+    //   plan_override/fallback 事件分流与 options 透传。sessionModel 口径与下方 options 组装处同名
+    //   sessionModel 同式（单点实现在此重算）。
     // ★ 始终经 getOrCreateSessionId：复用已持久化会话；新会话（含 createServer 生成的 uuid）据此"创建即落盘"
     //   身份记录。旧实现 `inbound.sessionId || ...` 因 createServer 总回填 sessionId 而恒 truthy 短路，
     //   新会话从不落 createAt 等元信息，listSessions 只能回退目录 mtime 排序。
@@ -289,7 +302,15 @@ const handleUnifiedChatRun = async (
         //   解析单一事实源在 core，客户端只渲染本事件、不复刻命令层/env 层回退判断。
         const sessionModel = opts?.model?.trim() || activeProvider.fallbackModel;
         const planModelEffective = planModel.trim();
-        if (opts?.planMode && planModelEffective && planModelEffective !== sessionModel) {
+        // ★ 卡 7：serve 层预检/缓存命中（计划模型已知不可用或缺 key）→ 不发 plan_override（它没真生效），
+        //   改发 fallback 事件；effectiveModel 已在头部改会话口径，options 也不再透传 planModelOverride
+        //   （streamInference 预检零触发）。
+        const planFallbackCacheHit = !!(opts?.planMode && planModelEffective && planModelEffective !== sessionModel
+            && (planModelPreflightNoKey(resolveProviderForModel(planModelEffective).id, activeProvider.id, (id) => PROVIDER_KEY_ENV[id])
+                || getPlanModelFallbackReason(planModelEffective)));
+        if (planFallbackCacheHit) {
+            onUIEvent({ type: 'model.plan_fallback', planModel: planModelEffective, sessionModel, reasonCode: (getPlanModelFallbackReason(planModelEffective) ?? 'no_key') });
+        } else if (opts?.planMode && planModelEffective && planModelEffective !== sessionModel) {
             onUIEvent({ type: 'model.plan_override', model: planModelEffective, sessionModel });
         }
         const options: RunAgentOptions = {
@@ -313,6 +334,13 @@ const handleUnifiedChatRun = async (
             planMode: opts?.planMode,
             permissionMode: opts?.permissionMode,
             model: effectiveModel, // ★ 计划期模型覆盖后（方案 A）：都未设时 === opts?.model，逐字节不变
+            // ★ 卡 7（2026-12-31）：计划期模型退化三件套——缓存命中时不透传（本轮已按会话模型跑，
+            //   streamInference 预检零触发）；未命中且覆盖真实生效才透传（运行期 401/402/404/1113 退化链启用）。
+            //   onPlanFallback 回调在 runAgent 内部消费（同步 effectiveModel + ledger.setModel——ledger
+            //   在 runAgent 工厂内构造，serve 层拿不到，这里只传会话模型口径，计价同步由 runAgent 完成）。
+            ...(opts?.planMode && planModelEffective && planModelEffective !== sessionModel && !planFallbackCacheHit
+                ? { planModelOverride: true, sessionModel }
+                : {}),
             thinkingLevel: opts?.thinkingLevel,
             locale: opts?.locale,
             outputStyle: opts?.outputStyle,

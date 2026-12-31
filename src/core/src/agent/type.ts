@@ -122,6 +122,12 @@ export interface RunAgentOptions {
     /** 辅助模型用量上报（成本信任链 P0-2）：runAgent 注入给压缩摘要与工具分类器的回调，
      *  按 AUX_MODEL_NAME 计价汇入账本辅助账（runLedger：receipt.auxCostYuan / usageLog / 预算圈）。 */
     onAuxUsage?: AuxUsageReporter,
+    /** ★ #28 卡 7（2026-12-31）计划期模型退化三件套（serve 层 planMode 命中才传，缺省全关零变化）：
+     *  planModelOverride=本轮跑计划期模型；sessionModel=退化目标（会话模型口径）；
+     *  onPlanFallback=退化发生时同步本 run 的 effectiveModel / ledger 计价键。 */
+    planModelOverride?: boolean,
+    sessionModel?: string,
+    onPlanFallback?: (info: { planModel: string; sessionModel: string; reasonCode: string }) => void,
 }
 
 /**

@@ -95,4 +95,8 @@ export interface LLMProvider {
     isConnectivityError: (e: any) => boolean;
     /** 识别「模型不支持图片输入」错误（乐观直发的降级信号）→ 记能力 + 折叠为文本占位重试一次。 */
     isImageUnsupportedError: (e: any) => boolean;
+    /** ★ #28 卡 7（2026-12-31）识别「模型不可用」错误（可选）：计划期模型覆盖时收 401/402/404/1113
+     *  → 首次零 delta 自动退化到会话模型重发（计划模型不可用不烂尾整轮）。缺省未挂（replay/旧实现）
+     *  = 消费点可选调用天然不触发，行为与改前一致。 */
+    isModelUnavailableError?: (e: any) => boolean;
 }

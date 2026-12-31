@@ -100,7 +100,7 @@ const classifyRisk = async (
  * 此处传 DeepSeek 英文关键词/错误码现值——行为逐字节不变（model.test.ts 等既有错误分类测试为验收线）。
  * 历史实证注释（SDK cause 链包装 / terminated 补判 / connectivity 分流）随实现迁至工厂内，不再重复。
  */
-const { isContextLengthError, isImageUnsupportedError, isTransientError, isConnectivityError } = makeErrorClassifiers({
+const { isContextLengthError, isImageUnsupportedError, isTransientError, isConnectivityError, isModelUnavailableError } = makeErrorClassifiers({
     contextLength: {
         statuses: [400],
         codes: ["context_length_exceeded"],
@@ -113,6 +113,9 @@ const { isContextLengthError, isImageUnsupportedError, isTransientError, isConne
     },
     // DeepSeek 现状：429 一律可重试（无厂商不可重试码）
     transientNoRetryCodes: [],
+    // ★ #28 卡 7（2026-12-31）：模型不可用白名单——401 无权限 / 402 欠费 / 404 模型不存在
+    // （计划期模型退化判据；DS 无类似 1113 的 429 形态业务码）。code 面留空 → 全靠 status 判定。
+    modelUnavailable: { statuses: [401, 402, 404], codes: [] },
 });
 
 /**
@@ -156,4 +159,5 @@ export const deepseekProvider: LLMProvider = {
     isTransientError,
     isConnectivityError,
     isImageUnsupportedError,
+    isModelUnavailableError,
 };

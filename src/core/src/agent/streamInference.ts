@@ -26,6 +26,9 @@ import { appendMessage } from "@/session/transcript.ts";
 import { estimateTokens } from "@/session/contextCore.ts";
 import { msgText, collapseToText, VISION_DEGRADE_NOTE } from "@/session/contentParts.ts";
 import { learnVisionCapability } from "@/llm/visionCapability.ts";
+import { getPlanModelFallbackReason, setPlanModelFallback, planModelPreflightNoKey, reasonCodeOfStatus } from "@/llm/planModelFallback.ts";
+import { PROVIDER_KEY_ENV } from "@/llm/providerEnv.ts";
+import { errCodeOf } from "@/llm/providers/shared/errors.ts";
 
 /** sha1 前 10 位短哈希：前缀分段指纹用（只入 trace 供跨会话对比，不上模型）。 */
 const sha1short = (s: string): string => createHash('sha1').update(s).digest('hex').slice(0, 10);
@@ -181,6 +184,13 @@ export type StreamInferenceContext = {
      *  由 runAgent 经 onWindowCheck 收集后随每轮 llm.request 落 trace（estReal/thresholdAtSend/
      *  correctionRatioUsed 三值 + windowDecision）。缺省不落（首轮/旧调用方兼容）。 */
     windowCheck?: WindowCheckInfo;
+    /** ★ #28 卡 7（2026-12-31）计划期模型退化三件套（可选，serve 层按 planMode 命中才传）：
+     *  planModelOverride=本轮跑的是计划期模型（≠会话模型）；sessionModel=会话模型口径（退化目标）；
+     *  onPlanFallback=退化发生回调（runAgent 同步 effectiveModel / ledger 计价键）。
+     *  缺省全不传 = 全部退化逻辑关闭，行为与改前逐字节一致（非计划轮零变化红线）。 */
+    planModelOverride?: boolean;
+    sessionModel?: string;
+    onPlanFallback?: (info: { planModel: string; sessionModel: string; reasonCode: string }) => void;
 };
 
 /**
@@ -203,16 +213,37 @@ const withNudgeTail = (base: Msg[], nudge: { role: string; content: string } | n
  */
 export const streamInference = async function* (ctx: StreamInferenceContext): AsyncGenerator<AgentEvent, InferenceResult> {
     const { message, nudgeMsg, sessionId, depth, round, startTime, userDecisionSource, llmDecisionSource,
-        signal, cleanedToolSchemas, model, thinkingLevel, events, keepRecentUnits, compactRatio, modelWindow,
-        toolsTokens = 0, windowCheck } = ctx;
+        signal, cleanedToolSchemas, thinkingLevel, events, keepRecentUnits, compactRatio, modelWindow,
+        toolsTokens = 0, windowCheck,
+        planModelOverride = false, sessionModel, onPlanFallback } = ctx;
+    // ★ 卡 7：model 从解构中提出改 let——退化时局部改写（后续 streamChat/trace/span 全跟新值），
+    //   ctx 本体不动（调用方经 onPlanFallback 获知）。
+    let model: string | undefined = ctx.model;
     // ★ 跨厂路由（#17 方案 §2，2026-12-23）一处收拢：effModel（opts.model 优先，回落默认厂兜底模型——
     //   与 runAgent effectiveModel 同口径）→ resolver 解析实际服务厂 routed。streamChat / 四个错误分类器 /
     //   buildAssistantMessage / trace span 全部改走 routed——发给智谱的请求必须用智谱的分类器判
     //   （1113 不可重试/1261 超长/1210+message 特征贴图；错用 DS 分类器=重试风暴或压缩链失效）。
     //   第 0/5 步保证：测试注入假 provider（非内置 id）与同厂场景逐字节回落 activeProvider 本体
     //   （31 个既有 setActiveProvider 系测试文件零回归，providerRoute.test.ts 反向钉死）。
-    const effModel = (typeof model === "string" && model.trim()) ? model.trim() : activeProvider.fallbackModel;
-    const routed = resolveProviderForModel(effModel);
+    const effModel = (): string => (typeof model === "string" && model.trim()) ? model.trim() : activeProvider.fallbackModel;
+    let routed = resolveProviderForModel(effModel());
+    // ★ 卡 7 免费预检（发请求前）：计划轮 + 跨厂（路由厂 ≠ 默认厂）且对方 key 不在 env，或缓存已记
+    //   不可用 → 不发请求直接退化（不发 = 不烧一次全量 re-prefill 的失败请求）。
+    if (planModelOverride && sessionModel
+        && (planModelPreflightNoKey(routed.id, activeProvider.id, (id) => PROVIDER_KEY_ENV[id])
+            || getPlanModelFallbackReason(effModel()) !== undefined)) {
+        const planModelId = effModel();
+        const reasonCode = getPlanModelFallbackReason(planModelId) ?? 'no_key';
+        console.warn(`⚠️ [计划期模型退化] ${planModelId} ${reasonCode === 'no_key' ? '所在厂未配 key' : `已知不可用（${reasonCode}）`}，改用会话模型 ${sessionModel} 继续`);
+        try {
+            ctx.onUIEvent?.({ type: 'model.plan_fallback', planModel: planModelId, sessionModel, reasonCode });
+        } catch { /* UI 旁路 */ }
+        onPlanFallback?.({ planModel: planModelId, sessionModel, reasonCode });
+        model = sessionModel;
+        routed = resolveProviderForModel(effModel());
+    }
+    // ★ 卡 7 退化一次性标志（仿 visionDegradedThisRound）：每轮最多退化一次，二次仍不可用交既有收尾报错。
+    let planFallbackDegradedThisRound = false;
     let inferenceMessages = withNudgeTail(message, nudgeMsg);
     let assistantMessage: Msg = { role: 'assistant', content: null } as Msg;
     try {
@@ -460,22 +491,43 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                 //   不再二次 400；transcript 归档原件（含图）不受影响；下一轮 buildContextMessages 经
                 //   enforceVisionGate 按缓存 false 折叠历史——跨 run 行为自动一致。
                 if (routed.isImageUnsupportedError(streamErr) && noOutputYet && !visionDegradedThisRound) {
-                    // ★ 跨厂路由（#17）：effModel 复用函数顶部路由口径（opts.model ?? 默认厂兜底）——
-                    //   能力缓存按模型 id，跨厂轮折叠判定/记忆键与实际请求模型一致
-                    learnVisionCapability(effModel, false);   // 内存同步生效（重试前即见），落盘异步
+                    // ★ 卡 7：effModel 已改函数，能力缓存按模型 id 取当前值
+                    learnVisionCapability(effModel(), false);   // 内存同步生效（重试前即见），落盘异步
                     for (let i = 0; i < message.length; i++) message[i] = collapseToText(message[i], VISION_DEGRADE_NOTE) as Msg;
                     inferenceMessages = withNudgeTail(message, nudgeMsg);   // 重算请求视图（nudge ephemeral 副本）
                     visionDegradedThisRound = true;
                     events({
                         sessionId,
                         eventType: 'llm.visionDowngraded',
-                        metadata: { depth, decisionSource: llmDecisionSource, ok: true, round, model: effModel },
+                        metadata: { depth, decisionSource: llmDecisionSource, ok: true, round, model: effModel() },
                         payload: { output: streamErr instanceof Error ? streamErr.message : String(streamErr) },
                     });
-                    yield { type: 'vision.downgraded', model: effModel };
-                    console.warn(`⚠️ 模型 ${effModel} 不支持图片输入（API ${(streamErr as any)?.status ?? '?'}），已自动降级为文本占位并重试（能力已记住，后续消息直接按文本发送）`);
+                    yield { type: 'vision.downgraded', model: effModel() };
+                    console.warn(`⚠️ 模型 ${effModel()} 不支持图片输入（API ${(streamErr as any)?.status ?? '?'}），已自动降级为文本占位并重试（能力已记住，后续消息直接按文本发送）`);
                     contentBuf = ""; reasoningBuf = ""; toolCallsBuf.clear(); lastUsage = undefined;
                     chatTrace?.end({ error: streamErr, note: 'vision_downgrade' });
+                    continue;
+                }
+                // ★ 卡 7（2026-12-31）计划期模型不可用退化：白名单错误（401/402/404/1113）+ 首次尝试
+                //   且零 delta（缓冲全空——未向用户推过任何字，重试对用户不可见）→ 退化一次：切回会话模型、
+                //   重解析路由厂、缓存记原因码、发 UI 事件 + 回调，清缓冲 continue 重发。429/5xx/瞬时
+                //   已在上方 isTransientError 分支走既有重试，到不了这里；已出 delta / 400 请求格式错 /
+                //   超长也不退化（各自有既有路径）。
+                if (planModelOverride && sessionModel && !planFallbackDegradedThisRound && noOutputYet
+                    && routed.isModelUnavailableError?.(streamErr)) {
+                    const planModelId = effModel();
+                    const reasonCode = reasonCodeOfStatus((streamErr as any)?.status ?? 0, String(errCodeOf(streamErr) ?? ""));
+                    setPlanModelFallback(planModelId, reasonCode);   // 进程级缓存：本 run 后续轮预检直接退化
+                    console.warn(`⚠️ [计划期模型退化] ${planModelId} 不可用（${reasonCode}），改用会话模型 ${sessionModel} 重发本轮`);
+                    try {
+                        ctx.onUIEvent?.({ type: 'model.plan_fallback', planModel: planModelId, sessionModel, reasonCode });
+                    } catch { /* UI 旁路 */ }
+                    onPlanFallback?.({ planModel: planModelId, sessionModel, reasonCode });
+                    model = sessionModel;
+                    routed = resolveProviderForModel(effModel());
+                    planFallbackDegradedThisRound = true;
+                    contentBuf = ""; reasoningBuf = ""; toolCallsBuf.clear(); lastUsage = undefined;
+                    chatTrace?.end({ error: streamErr, note: 'plan_model_fallback' });
                     continue;
                 }
                 chatTrace?.end({ error: streamErr });
