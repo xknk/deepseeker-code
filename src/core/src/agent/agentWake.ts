@@ -184,6 +184,11 @@ export const releaseSubagentInFlight = (parentSessionId: string, subSessionId: s
     notifyQuiesceWaiters(parentSessionId);
 };
 
+/** ★ #28 卡 1（2026-12-31）只读查询：本会话是否有在飞子代理（收尾提醒闸 ③ 信号源之一）。
+ *  runAgent 经闭包注入给 nudge 调度器，刻意不让 agentNudges 直接 import 本模块（防模块环）。 */
+export const hasInFlightSubagents = (parentSessionId: string): boolean =>
+    !!(inFlightByParent.get(parentSessionId)?.size);
+
 const notifyQuiesceWaiters = (sessionId: string): void => {
     const waiters = quiesceWaiters.get(sessionId);
     if (!waiters || waiters.size === 0) return;

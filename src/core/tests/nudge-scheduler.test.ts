@@ -1152,3 +1152,141 @@ describe("PLAN_WRAP 方案文件实况感知（#30，2026-12-31 真机 1a06dbc1�
         assert.ok(m && String(m.content).includes("没有可提交的方案"), "强档空文件 → 先写再提交");
     });
 });
+
+// ═════════════════════════════════════════════════════════════════════
+// ★ #28 卡 1（2026-12-31）STOP_HELD 闸：模型「正当停下」时不推「继续推进」类提醒。
+//   三类信号（blocked/question/async）成立时三分支入口被旗标跳过（预算不消耗），
+//   全部未命中时返回 STOP_HELD 记账（injected:false + reason）；VERIFY dry 记账
+//   不受闸管；空回复不走闸（照旧 PHANTOM）。
+// ═════════════════════════════════════════════════════════════════════
+
+describe("STOP_HELD 闸（#28 卡 1，2026-12-31）", () => {
+    // 共用：走若干轮「有工具、正文实质」的推进轮（避开 EARLY_FINAL 早期窗口与 PHANTOM 空包）；
+    //   每轮 read 路径唯一（防 REPEAT 计数）。
+    const drive = (s: ReturnType<typeof createNudgeScheduler>, upto: number): void => {
+        for (let r = 1; r <= upto; r++) {
+            s.pickNudge(r);
+            s.noteToolCall(r, [readCall(`src/x-${r}.ts`)], COMPLEX_PROMPT);
+        }
+    };
+
+    it("① 被拒后收尾：出 STOP_HELD 记账（reason=blocked，injected:false 不真推）", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT });
+        drive(s, 3);
+        s.noteToolOutcome("edit_file", { path: "src/a.ts" }, false, { denied: true });
+        const hit = s.interceptFinal(LONG_INCOMPLETE, 4);
+        assert.ok(hit, "有信号 → 有 hit");
+        assert.equal(hit!.fence, "STOP_HELD");
+        assert.equal(hit!.disposition, "held");
+        assert.equal(hit!.reason, "blocked");
+        assert.equal(hit!.injected, false, "不真推（放行收尾）");
+    });
+
+    it("② 提问没拿到回答 → STOP_HELD（reason=question）", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT });
+        drive(s, 3);
+        s.noteToolOutcome("ask_question", { question: "用哪种方案" }, true, { awaitingUser: true });
+        const hit = s.interceptFinal(LONG_INCOMPLETE, 4);
+        assert.ok(hit && hit.fence === "STOP_HELD" && hit.reason === "question", JSON.stringify(hit));
+    });
+
+    it("③ 子代理还在飞（isAsyncPending 闭包注入 true）→ STOP_HELD（reason=async）", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT, isAsyncPending: () => true });
+        drive(s, 3);
+        s.noteToolOutcome("spawn_agent", { task: "x" }, true, {});
+        const hit = s.interceptFinal(LONG_INCOMPLETE, 4);
+        assert.ok(hit && hit.fence === "STOP_HELD" && hit.reason === "async", JSON.stringify(hit));
+    });
+
+    it("① 被拒后成功非只读工具 → 清位不再 held（正当停下信号解除）", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT });
+        drive(s, 3);
+        s.noteToolOutcome("edit_file", { path: "src/a.ts" }, false, { denied: true });
+        assert.ok(s.interceptFinal(LONG_INCOMPLETE, 4)?.fence === "STOP_HELD", "先确认 held 在位");
+        // 用 spawn_agent ok 清位（刻意不用 edit_file ok——那会武装 VERIFY，干扰本例断言焦点）
+        s.noteToolOutcome("spawn_agent", { task: "后续推进" }, true, { readOnly: false });
+        assert.equal(s.interceptFinal(LONG_INCOMPLETE, 5), null, "信号已解除 → 无闸无提醒");
+    });
+
+    it("① 被拒后只有只读成功 → 不清位，仍 held", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT });
+        drive(s, 3);
+        s.noteToolOutcome("edit_file", { path: "src/a.ts" }, false, { denied: true });
+        s.noteToolOutcome("read_file", { path: "src/b.ts" }, true, { readOnly: true });
+        const hit = s.interceptFinal(LONG_INCOMPLETE, 5);
+        assert.ok(hit && hit.fence === "STOP_HELD" && hit.reason === "blocked");
+    });
+
+    it("② 提问后被回答 → 清位不再 held", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT });
+        drive(s, 3);
+        s.noteToolOutcome("ask_question", { question: "用哪种方案" }, true, { awaitingUser: true });
+        s.noteToolOutcome("ask_question", { question: "用哪种方案" }, true, {});
+        assert.equal(s.interceptFinal(LONG_INCOMPLETE, 5), null, "已拿到回答 → 不闸");
+    });
+
+    it("③ 后台已结束（isAsyncPending=false）→ 不 held", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT, isAsyncPending: () => false });
+        drive(s, 3);
+        s.noteToolOutcome("run_in_background", { command: "npm test" }, true, {});
+        assert.equal(s.interceptFinal(LONG_INCOMPLETE, 5), null);
+    });
+
+    it("③ isAsyncPending 缺省（undefined）→ ③ 永不成立（调度器独立用法不判 async）", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT });
+        drive(s, 3);
+        s.noteToolOutcome("spawn_agent", { task: "x" }, true, {});
+        assert.equal(s.interceptFinal(LONG_INCOMPLETE, 5), null);
+    });
+
+    it("held 时 TODO_INCOMPLETE 预算不消耗：清位后同一清单仍能拦（预算还在）", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT });
+        s.noteToolCall(1, [todoCall([{ content: "未竟之事", status: "pending" }])]);
+        s.noteToolOutcome("edit_file", { path: "src/a.ts" }, false, { denied: true });
+        const held = s.interceptFinal("已全部完成", 2);
+        assert.ok(held && held.fence === "STOP_HELD" && held.reason === "blocked", "有信号 → 压住 TODO，出 held");
+        s.noteToolOutcome("edit_file", { path: "src/a.ts" }, true, { readOnly: false });
+        const hit2 = s.interceptFinal("已全部完成", 3);
+        assert.ok(hit2 && hit2.fence === "TODO_INCOMPLETE" && hit2.injected === true, "清位后 TODO 照常拦（预算未被 held 消耗）");
+    });
+
+    it("reason 优先序：blocked > question > async，各取第一个成立的", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT });
+        drive(s, 3);
+        s.noteToolOutcome("run_command", { command: "npm test" }, false, { denied: true });
+        assert.equal(s.interceptFinal(LONG_INCOMPLETE, 4)?.reason, "blocked");
+        // spawn ok 清 blocked（不用 edit_file ok——会武装 VERIFY 抢先记账，干扰本例焦点）
+        s.noteToolOutcome("spawn_agent", { task: "x" }, true, { readOnly: false });
+        s.noteToolOutcome("ask_question", { question: "选哪种" }, true, { awaitingUser: true });
+        const h5 = s.interceptFinal(LONG_INCOMPLETE, 5);
+        assert.ok(h5?.fence === "STOP_HELD" && h5?.reason === "question", `实际 ${JSON.stringify(h5)}`);
+        s.noteToolOutcome("ask_question", { question: "选哪种" }, true, {});
+        assert.equal(s.interceptFinal(LONG_INCOMPLETE, 6), null, "信号全解除 → 正常放行（缺省闭包下 async 不成立）");
+    });
+
+    it("空回复不走闸（照旧 PHANTOM）", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT });
+        drive(s, 3);
+        s.noteToolOutcome("edit_file", { path: "src/a.ts" }, false, { denied: true });
+        // final 挪到消化窗口外（TOOL_DIGEST_WINDOW=2，隔 5 轮）——否则空文本会先被 TOOL_DIGEST 拦（它管的是
+        // 「刚干完活空手收尾」，与空回复 PHANTOM 是两个机制），本例焦点是「闸不拦空回复」。
+        const hit = s.interceptFinal("", 8);
+        assert.ok(hit && hit.fence === "PHANTOM", `空回复应走 PHANTOM，实际 ${hit?.fence}`);
+    });
+
+    it("VERIFY dry 记账不受闸管：held 成立时 VERIFY 仍照常记账（Gate 分母不丢）", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT, verifyFenceMode: "dry" });
+        s.noteToolCall(1, [editCall("src/a.ts")]);
+        s.noteToolOutcome("edit_file", { path: "src/a.ts" }, true, { readOnly: false });
+        s.noteToolOutcome("run_command", { command: "git status" }, false, { denied: true });
+        const hit = s.interceptFinal(LONG_INCOMPLETE, 4);
+        assert.ok(hit && hit.fence === "VERIFY_UNPROVEN" && hit.disposition === "fired" && hit.injected === false,
+            `VERIFY dry 记账应照常，实际 ${JSON.stringify(hit)}`);
+    });
+
+    it("无任何信号 → 不出闸（正常收尾无 STOP_HELD 事件）", () => {
+        const s = createNudgeScheduler({ firstPrompt: COMPLEX_PROMPT });
+        drive(s, 4);
+        assert.equal(s.interceptFinal(LONG_INCOMPLETE, 5), null);
+    });
+});

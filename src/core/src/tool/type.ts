@@ -60,6 +60,10 @@ export type ToolExecuteResult = {
      *  生命周期与 image_url parts 同规：vision 关闸折叠、跨 run 衰减折叠、估算按张计价。
      */
     images?: Array<{ name?: string; mime: string; base64: string }>;
+    /** ★ #28 卡 1（2026-12-31）收尾提醒闸信号：true = 本次提问没拿到回答（宿主无提问通道 / 请求异常 /
+     *  用户取消未选）。ask_question 出口带标记，执行层原样抄到 ToolCallState → outcome——收尾提醒
+     *  据此判定「模型在等用户」不推轮。仅结构化标记，不改变 status/ok 语义。 */
+    awaitingUser?: boolean;
 };
 
 /**

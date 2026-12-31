@@ -91,7 +91,7 @@ export interface TraceBase {
         // —— nudge.injected 计量随附（T1，2026-11-13）——
         fence?: string;                     // 命中/将命中的 fence 标识（⟦DSC:XXX⟧ 内的 XXX，如 NUDGE / VERIFY_UNPROVEN）
         injected?: boolean;                 // true=真的注入了（推了一轮）；false=dry-run / 已解除（Gate 分母事件恒 false）
-        disposition?: 'fired' | 'verified' | 'disclaimed' | 'would_fire';  // 仅 VERIFY_UNPROVEN 有实际语义：会拦 / 已跑成功验证 / 文案已交代；
+        disposition?: 'fired' | 'verified' | 'disclaimed' | 'would_fire' | 'held';  // 仅 VERIFY_UNPROVEN 有实际语义：会拦 / 已跑成功验证 / 文案已交代；
                                                             //   would_fire=卡 A v2 dry 档 REPEAT_STRONG/REPEAT_FORCE 本该触发（2026-12-22，
                                                             //   只记不动作）；其余 fence 恒 'fired'（§2.2② 施工单 2026-11-13）
         zeroInfoStreakAtFire?: number;  // 卡 A v2 would_fire 随附：触发时刻连续零新信息轮数（影子期回测定 K1/K2 用）

@@ -26,6 +26,13 @@
  *   三卡共用的「有效新信息」判定是本文件的单点 helper（§12.6-3，禁止复制判定逻辑），语义见其注释块。
  *   2026-12-29 调研阶段收敛治理（.ai-docs/调研阶段收敛治理-2026-12-29.md）：PLAN_WRAP（卡 2，计划模式
  *   调研收敛提醒——窗口占比 56%/61% 两档各一次，仅 planMode 且 depth===0，提醒提交方案不做强制交还）。
+ *
+ *   ★ #28 卡 1（2026-12-31）STOP_HELD 闸：模型「正当停下」时不推「继续推进」类提醒。三类机制信号
+ *   （① 本 run 有工具被闸门/审批拒且之后无成功的非只读工具；② ask_question 没拿到回答且之后无被回答
+ *   的提问；③ 本 run 派出的子代理/后台任务还在飞——isAsyncPending 闭包由 runAgent 注入，本模块不
+ *   import agentWake/background 防模块环）任一成立 → interceptFinal 最前面返回 STOP_HELD 记账
+ *   （injected:false + reason，预算不消耗，放行收尾）；空回复不走这闸（照旧 PHANTOM）。信号源：
+ *   runAgent 的 onToolOutcome 第 4 参 meta（toolExecution 组装 denied/readOnly/awaitingUser/autoBg）。
  */
 
 import os from "os";
@@ -43,7 +50,7 @@ export type NudgeMsg = { role: 'system'; content: string; disposition?: string }
  *  injected:true → runAgent continue（pending 下一轮经 pickNudge 消费、pickNudge 内记账 injected:true）；
  *  injected:false → dry-run / 武装后被解除，runAgent 放行收尾并在 interceptFinal 出口记账（不 continue）。
  *  ★ disposition 仅 VERIFY_UNPROVEN 有 verified/disclaimed 两种解除语义，其余 fence 恒 'fired'。 */
-export type NudgeFinalHit = { fence: string; injected: boolean; disposition: 'fired' | 'verified' | 'disclaimed' };
+export type NudgeFinalHit = { fence: string; injected: boolean; disposition: 'fired' | 'verified' | 'disclaimed' | 'held'; reason?: string };
 
 /** 从 nudge 文案首行提取 fence 标识（⟦DSC:XXX⟧ 内的 XXX）：nudge.injected 计量事件的 fence 字段来源。
  *  所有 nudge 文案的首行都是 fence 行（构造惯例：`${FENCE}\n${TEXT}`），无命中返回 'UNKNOWN'（不应出现，出现即文案构造惯例被破坏）。 */
@@ -444,8 +451,8 @@ const classifyRunCommand = (cmd: string, cwd?: string): {
 // —— 文案（集中于此，调措辞不动控制流）——
 const PHANTOM_TEXT = "你的上一条回复没有任何内容、也没有调用任何工具，但任务尚未完成。请继续推进（调用工具或给出实质回答）；若确实受阻、需要用户决策，用 ask_question 说明具体阻塞点。不要返回空回复。";
 const EARLY_FINAL_TEXT = (round: number): string =>
-    `你仅 ${round} 轮就准备收尾，且回答中没有明确的完成声明。请自检：若用户输入本就无需工具（寒暄/闲聊/纯问答）、或你在等用户澄清决策，直接正常回应即可，忽略本自检、不要输出任何自检说明；若确有任务未落地（所需信息未获取齐 / 该改的文件未改完 / 未验证），立即继续调用工具推进，不要草率总结收尾；若确已全部完成，请明确回复「已完成」并用简短自然的总结交代成果（结论一句 + 改动与验证要点），勿写长篇报告。`;
-const TOOL_DIGEST_TEXT = "你刚执行完工具拿到结果，却未基于该结果给出实质回应就准备收尾。请结合工具返回结果继续推进；若结果表明任务尚未完成（如仍在编译/运行、需继续轮询），立即采取下一步行动，不要空手收尾。若确已全部完成，请明确回复「已完成」并用简短自然的总结交代成果（结论一句 + 改动与验证要点），勿写长篇报告。";
+    `你仅 ${round} 轮就准备收尾，且回答中没有明确的完成声明。请自检：若用户输入本就无需工具（寒暄/闲聊/纯问答）、或你在等用户澄清决策，直接正常回应即可，忽略本自检、不要输出任何自检说明；若确有任务未落地（所需信息未获取齐 / 该改的文件未改完 / 未验证），立即继续调用工具推进，不要草率总结收尾；若确已全部完成，请明确回复「已完成」并用简短自然的总结交代成果（结论一句 + 改动与验证要点），勿写长篇报告。本提醒是系统的收尾检查，不是用户发来的新消息。`;
+const TOOL_DIGEST_TEXT = "你刚执行完工具拿到结果，却未基于该结果给出实质回应就准备收尾。请结合工具返回结果继续推进；若结果表明任务尚未完成（如仍在编译/运行、需继续轮询），立即采取下一步行动，不要空手收尾。若确已全部完成，请明确回复「已完成」并用简短自然的总结交代成果（结论一句 + 改动与验证要点），勿写长篇报告。本提醒是系统的收尾检查，不是用户发来的新消息。";
 /** 上下文用量快照（P1-2）：估算口径（estimateTokens × calibRatio + toolsTokens），非 API 真实值。 */
 type ContextUsage = { usedTokens: number; windowTokens: number };
 /** 用量提示句（P1-2 让模型感知窗口余量）：数字必须标「估算」——calibRatio 是 EMA 口径、与 ensureFitsWindow
@@ -511,7 +518,7 @@ const REPEAT_GREP_TEXT = (q: string, n: number): string =>
     `你已第 ${n} 次检索「${q}」——之前的结果你已拥有。请用 recall 取回早前检索结果，或基于已有结果推进；确需新信息才换检索词或范围，不要重复同一检索。`;   // ★ 卡 D（2026-12-22）：原「改用 read_file 读完整目标文件」把模型往读更多文件推，改为引导 recall/基于已有结果
 /** todo 完成度守卫文案：openItems 为清单里未完成项的内容（最多取 3 条做提示）。 */
 const TODO_INCOMPLETE_TEXT = (openItems: string[]): string =>
-    `你的任务清单仍有 ${openItems.length} 项未完成${openItems.length ? `（如：${openItems.slice(0, 3).join("；")}）` : ""}。请核对：若这些子目标确已落地，先调 todo_write 把对应项置 completed 再收尾；若确未完成，继续推进，不要拿着未勾完的清单草率总结；若任务已被用户取消或变更，也用 todo_write 更新清单以反映最新计划。`;
+    `你的任务清单仍有 ${openItems.length} 项未完成${openItems.length ? `（如：${openItems.slice(0, 3).join("；")}）` : ""}。请核对：若这些子目标确已落地，先调 todo_write 把对应项置 completed 再收尾；若确未完成，继续推进，不要拿着未勾完的清单草率总结；若任务已被用户取消或变更，也用 todo_write 更新清单以反映最新计划；若其中有项因为需要用户决定、或被安全闸拦下而做不了，不要再推进，按现状收尾即可。本提醒是系统的收尾检查，不是用户发来的新消息，也不算新的回合。`;
 
 /**
  * 创建一个 nudge 调度器（持有跨轮可变状态）。runAgent 每次 run 创建一个实例。
@@ -566,6 +573,10 @@ export const createNudgeScheduler = (opts: {
     /** ★ #29 追加卡（2026-12-31）普通模式只读长跑熔断阈值覆盖（单测用）；缺省 READ_ONLY_CAP_AT
      *  （env DEEP_SEEK_READ_ONLY_CAP_AT，0=关）。 */
     readOnlyCapAt?: number;
+    /** ★ #28 卡 1（2026-12-31）收尾提醒闸 ③ 信号：本会话是否有在飞的子代理/后台任务。runAgent 用
+     *  闭包注入（agentWake.hasInFlightSubagents + listBackgroundTasks 过滤），刻意不让本模块直接
+     *  import agentWake/background（防模块环）。缺省 undefined = 调度器独立单测不判 ③。 */
+    isAsyncPending?: () => boolean;
 } = {}): {
     pickNudge: (round: number) => NudgeMsg | null;
     interceptFinal: (finalText: string, round: number) => NudgeFinalHit | null;
@@ -574,7 +585,7 @@ export const createNudgeScheduler = (opts: {
     noteToolCall: (round: number, toolCalls?: any[], currentUserText?: string) => void;
     /** T1 VERIFY_UNPROVEN 武装/解除信号：写工具成功且 path 命中代码扩展名 → 武装（新 arm 周期）；
      *  武装后 run_command 成功且命中验证命令 → 解除（verified）。 */
-    noteToolOutcome: (name: string, args: any, ok: boolean) => void;
+    noteToolOutcome: (name: string, args: any, ok: boolean, meta?: { denied?: boolean; readOnly?: boolean; awaitingUser?: boolean; autoBg?: boolean }) => void;
     /** P1-7 计划拒绝熔断：runAgent 在写工具被拒后回传累计次数；达 NUDGE_AT 设转向 nudge（下一轮消费）。 */
     notePlanWriteRejected: (total: number) => void;
     /** P1-7 已知的累计被拒次数（runAgent 据此对照 FORCE_AT 决定强制收尾）。 */
@@ -734,6 +745,14 @@ export const createNudgeScheduler = (opts: {
     let planResearchClosed = false;
     let planResearchClosedAt = 0;
     let planReopenCount = 0;
+    // —— ★ #28 卡 1（2026-12-31）收尾提醒闸三状态位（per-run）——
+    //   模型「正当停下」的三个机制信号：① 被拦（本 run 有工具被闸门/审批拒，之后无成功的非只读工具）；
+    //   ② 没拿到回答（ask_question 以 awaitingUser 结束，之后无被回答的提问）；③ 在等后台（本 run 派出
+    //   子代理/后台任务且现在还在飞——③ 由 asyncStartedThisRun × opts.isAsyncPending 联合判定）。
+    //   任一成立 → interceptFinal 对「继续推进」类提醒返回 STOP_HELD（不推、预算不消耗）。
+    let blockedSinceDeny = false;
+    let awaitingAnswer = false;
+    let asyncStartedThisRun = false;
     // —— PLAN_WRITE 状态（per-run，2026-12-30）：仅「首条指令是已批准方案」的主循环、非计划模式武装；首写后不再提醒。
     const planWriteActive = !planMode && verifyDepth === 0 && isApprovedPlanDirective(firstPrompt);
     let planWriteSoftSent = false;
@@ -927,13 +946,26 @@ export const createNudgeScheduler = (opts: {
         },
         interceptFinal(finalText, round) {
             const text = (finalText || "").trim();
+            // ★ #28 卡 1（2026-12-31）STOP_HELD 闸（旗标模式）：模型「正当停下」时——
+            //   ① 本 run 有工具被闸门/审批拒（之后无成功的非只读工具）② 提问没拿到回答且此后无被回答的提问
+            //   ③ 本 run 派出的子代理/后台任务还在飞——「继续推进」类提醒（TOOL_DIGEST / EARLY_FINAL /
+            //   TODO_INCOMPLETE）一律不推：命中旗标时三分支入口直接跳过（各档预算不消耗），全部未命中才返回
+            //   STOP_HELD 记账（injected:false + reason，runAgent 发事件后放行收尾）。
+            //   ★ 红线：VERIFY_UNPROVEN 不受闸管——dry 档记账照常走（Gate 分母不丢）；on 档真推在 ③ fired
+            //   处降级为记账（不设 pending，仍记 fired——一条 final 仍只发一个事件，防双计数）。
+            //   空回复不走闸（text==="" 时 heldReason 恒 null，落到 PHANTOM 照旧）。reason 按 blocked →
+            //   question → async 序取第一个成立的。
+            const heldReason = text !== "" ? (blockedSinceDeny ? "blocked"
+                : awaitingAnswer ? "question"
+                : (asyncStartedThisRun && opts.isAsyncPending?.()) ? "async"
+                : null) : null;
             // TOOL_DIGEST：刚执行完工具（消化期内）却「空手收尾」——finalText 空/极短且无完成声明。
             //   ★ 必须限长（< TOOL_DIGEST_TEXT_MAX_LEN）：只拦「拿到结果一句话不说/只蹦几个字就走」，
             //   绝不能拦「实质总结」。否则总结轮被 continue，每轮正文各落一条 assistant 消息 →
             //   出现「连续多个 final、中间无 user」的"没有结尾"症状（2026-08-11 复现于长轮询会话：
             //   looksComplete 漏判"已简化完成/都已就位/核对完毕"等合法收尾，误拦后连发 2~3 个总结）。
             //   looksComplete 关键词太窄不可靠，故以「文本长度」为准判定是否给了实质回应。
-            if (lastToolCallRound > 0 && round - lastToolCallRound <= TOOL_DIGEST_WINDOW
+            if (!heldReason && lastToolCallRound > 0 && round - lastToolCallRound <= TOOL_DIGEST_WINDOW
                 && toolDigestNudges < TOOL_DIGEST_MAX
                 && text.length < TOOL_DIGEST_TEXT_MAX_LEN && !looksComplete(finalText)) {
                 toolDigestNudges++;
@@ -951,7 +983,7 @@ export const createNudgeScheduler = (opts: {
             //   仅当 ①本 run 已开过工（发生过工具调用，此时草率收尾才可疑）或 ②首条 prompt 疑似非平凡
             //   实现任务（复用 looksComplex，文本-only = 逃避干活）时拦。纯寒暄/闲聊/问答/含糊短句
             //   没有「子目标」可言，硬推自检只会逼出对空话的结题报告（「你好」被写检讨事故），一律放行。
-            if (!noEarlyFinal && (lastToolCallRound > 0 || looksComplex(firstPrompt)) && text !== ""
+            if (!heldReason && !noEarlyFinal && (lastToolCallRound > 0 || looksComplex(firstPrompt)) && text !== ""
                 && round <= EARLY_FINAL_TURN_THRESHOLD
                 && earlyFinalNudges < EARLY_FINAL_MAX && !looksComplete(finalText)) {
                 earlyFinalNudges++;
@@ -961,7 +993,7 @@ export const createNudgeScheduler = (opts: {
             // TODO_INCOMPLETE：本 run 建过/更新过任务清单，final 时清单仍有未完成项 → 推一轮核对。
             //   与 EARLY_FINAL 互补：那个只管 ≤2 轮的草率收尾，这个管全程（任何轮次收尾都核对清单）。
             //   清单状态取模型最后一次 todo_write 的 args 快照（进程内零 IO）；预算 1 次，放行后不拦。
-            if (todosTouchedThisRun && todoNudges < TODO_INCOMPLETE_MAX) {
+            if (!heldReason && todosTouchedThisRun && todoNudges < TODO_INCOMPLETE_MAX) {
                 const open = lastTodos.filter((t) => t && t.status !== "completed" && t.content).map((t) => t.content);
                 if (open.length > 0) {
                     todoNudges++;
@@ -984,14 +1016,19 @@ export const createNudgeScheduler = (opts: {
                     verifyReported = true;
                     return { fence: 'VERIFY_UNPROVEN', injected: false, disposition: 'disclaimed' };
                 }
-                // ③ fired：dry 只记账（injected:false，runAgent interceptFinal 出口发事件后放行）；on 设 pending 真推一轮
+                // ③ fired：dry 只记账（injected:false，runAgent interceptFinal 出口发事件后放行）；on 设 pending 真推一轮。
+                //   ★ 卡 1 闸：heldReason 成立时 on 档真推降级为记账（不设 pending，仍记 fired）——正当停下时
+                //   连 VERIFY 也不该推，但 Gate 分母不能丢；一条 final 仍只发一个事件（防双计数）。
                 verifyReported = true;
-                if (verifyMode === 'on') {
+                if (verifyMode === 'on' && !heldReason) {
                     verifyPending = { role: 'system', content: `${VERIFY_FENCE}\n${VERIFY_UNPROVEN_TEXT}`, disposition: 'fired' };
                     return { fence: 'VERIFY_UNPROVEN', injected: true, disposition: 'fired' };
                 }
                 return { fence: 'VERIFY_UNPROVEN', injected: false, disposition: 'fired' };
             }
+            // STOP_HELD：heldReason 成立且本条 final 没有落入任何记账分支（VERIFY 已记/未武装等均在此之前
+            //   return 或被旗标跳过）→ held 记账（runAgent 发事件后放行收尾，预算不消耗）。
+            if (heldReason) return { fence: 'STOP_HELD', injected: false, disposition: 'held', reason: heldReason };
             return null;
         },
         noteToolCall(round, toolCalls, currentUserText) {
@@ -1149,7 +1186,20 @@ export const createNudgeScheduler = (opts: {
                 zeroInfoStreak++;
             }
         },
-        noteToolOutcome(name, args, ok) {
+        noteToolOutcome(name, args, ok, meta) {
+            // ★ #28 卡 1（2026-12-31）收尾提醒闸三状态位维护（必须先于下方 verifyMode off 早退——
+            //   否则 off 档时信号源失效）：按 meta 快照更新，无 meta 的调用（旧签名兼容）不动状态位。
+            if (meta) {
+                // ① 被拦：本 call 被拒 → 置真；之后任何 ok && !readOnly 的结局 = 已绕开（成功的非只读工具）→ 清假。
+                //   参数校验失败（errorCategory syntax）不算——那是调用写错了，不是被拦（toolExecution 组装时已排除）。
+                if (meta.denied) blockedSinceDeny = true;
+                else if (ok && !meta.readOnly) blockedSinceDeny = false;
+                // ② 没拿到回答：本次提问没等到答案 → 置真；之后被回答的 ask_question（ok 且非 awaitingUser）→ 清假。
+                if (meta.awaitingUser) awaitingAnswer = true;
+                else if (ok && name === "ask_question") awaitingAnswer = false;
+                // ③ 在等后台：本 run 成功派出子代理/后台任务，或命令被自动转后台（autoBg）→ 置真（运行时是否仍在飞由 isAsyncPending 判）。
+                if ((ok && (name === "spawn_agent" || name === "run_workflow" || name === "run_in_background")) || meta.autoBg) asyncStartedThisRun = true;
+            }
             // ★ 卡 3：ask_question 成功回执 → 解除暂停、清空滑窗重计（重开上限内）。上限用尽后不再解除
             //   （ask_question 仍被门禁放行——模型仍能问，但暂停保持，强制收尾是唯一出路）。
             if (planStallActive && ok && name === "ask_question" && planResearchClosed && planReopenCount < PLAN_RESEARCH_REOPEN_MAX) {

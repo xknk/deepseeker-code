@@ -40,6 +40,8 @@ import { recordUsageRun } from "@/observability/usageLog.ts";
 import { flushTraceBuffer } from "@/observability/trace.ts";
 import { activeProvider } from "@/llm/model.ts";   // ★ 生效模型兜底走 provider 字段（智谱接入方案 §1 收口，2026-12-21）
 import { resolveProviderForModel } from "@/llm/providerRoute.ts";   // ★ #17 跨厂路由：usageLog provider 字段解析（2026-12-23）
+import { hasInFlightSubagents } from "./agentWake.ts";   // ★ #28 卡 1：收尾提醒闸 ③ 信号源（闭包注入，不进 agentNudges 防模块环）
+import { listBackgroundTasks } from "@/tool/registry/background.ts";   // ★ #28 卡 1：后台任务在飞判定（同上）
 
 // ★ 估算校准 EMA 权重（打磨计划 C 项提为常量）：历史 0.6 / 新观测 0.4——平滑单轮抖动（消费点见主循环校准处）。
 const CALIB_EMA_KEEP = 0.6;
@@ -225,6 +227,10 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             try { const st = statSync(planFilePath(sessionId)); return { exists: true, bytes: st.size }; }
             catch { return { exists: false, bytes: 0 }; }
         },
+        // ★ #28 卡 1（2026-12-31）收尾提醒闸 ③：本会话在飞子代理非空，或后台任务表里本会话有 running 任务。
+        //   闭包注入——agentNudges 不 import agentWake/background（防模块环）；缺省 undefined 时调度器不判 ③。
+        isAsyncPending: () => hasInFlightSubagents(sessionId)
+            || listBackgroundTasks().some((t: any) => t.sessionId === sessionId && t.status === "running"),
     });
     // ★ P3-8 run 级 read_file 读取追踪（path → mtime + 次数）：本 run 内重复读同一文件时结果头标
     //   「第 N 次读取 · 内容未变更/已变更」，让模型自决是否还需重读。每 run 一个 Map、逐轮传同一引用；
@@ -572,7 +578,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                         events({
                             sessionId,
                             eventType: 'nudge.injected',
-                            metadata: { depth, round, fence: intercepted.fence, injected: false, disposition: intercepted.disposition },
+                            metadata: { depth, round, fence: intercepted.fence, injected: false, disposition: intercepted.disposition, ...(intercepted.reason ? { reason: intercepted.reason } : {}) },
                         });
                     }
                     if (intercepted.injected) continue;
@@ -659,8 +665,8 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 //   ★ 卡 2（2026-12-29）：写工具成功回执同步记入写入账本 sidecar（代码侧事实源——压缩时
                 //   ⟦DSC:LEDGER⟧ 段的原料，检查点「已完成」的建/改文件项以此为准）。子 run 写自己 sub sid
                 //   的 sidecar，主循环压缩渲染时自动收编并标「（子代理）」。fire-and-forget：账本失败不阻断工具链。
-                onToolOutcome: (name: string, args: any, ok: boolean) => {
-                    nudges.noteToolOutcome(name, args, ok);
+                onToolOutcome: (name: string, args: any, ok: boolean, meta?: { denied?: boolean; readOnly?: boolean; awaitingUser?: boolean; autoBg?: boolean }) => {
+                    nudges.noteToolOutcome(name, args, ok, meta);
                     if (ok && WRITE_LEDGER_TOOLS.has(name)) appendWriteLedger(sessionId, String(args?.path ?? ''), depth);
                 },
             };

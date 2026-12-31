@@ -33,6 +33,11 @@ import { withToolTraceSpan, captureAgentError } from "@/observability/sentryTrac
 import { RequestApprovalFn, RequestQuestionFn, RequestIdeActionFn } from "@/host/type.ts";
 import { planFilePath } from "./planMode.ts";
 
+// ★ #28 卡 1：run_command 自动转后台哨兵（⟦DSC_BG⟧，定义在 tool/registry/command.ts）。
+//   字面量与正则源同值——autoBg 信号判定与 AUTO_BG_SENTINEL_RE 同口径（尾部命中），
+//   若 command.ts 侧改哨兵，本常量与源文件字面量同步改（scan 测试钉住两处一致）。
+const AUTO_BG_SENTINEL_SOURCE = "⟦DSC_BG⟧";
+
 // ★ #8b（2026-09-16）：成败前缀嗅探通道（FAILED_PREFIXES + explicitOk）结构性退役——
 //   ok 判定唯一来源是本函数内 resultStatus 结构化跟踪：execute 返回的 ToolExecuteResult.status /
 //   verifyResult 的 FAILED / 各拒绝路径显式置 failed。文案不再承载成败语义，动态透传的命令 stdout
@@ -81,6 +86,14 @@ export type ToolCallOutcome = {
     terminal?: { kind: 'exit_plan_mode' | 'enter_plan_mode' | 'generic'; plan?: string; reason?: string };
     /** ★ read_image 附带图像（base64 只在此中转，不进 resultForModel 文本）——调度层注入 user 附件消息 */
     imageAttachments?: ToolExecuteResult['images'];
+    /** ★ #28 卡 1（2026-12-31）收尾提醒闸的信号快照：denied=被闸门/审批拒（参数校验失败不算）；
+     *  readOnly=SAFE 免审工具；awaitingUser=ask_question 没拿到回答；autoBg=命令被自动转后台。
+     *  计划门禁拒绝（resolveEarlyOutcome 提前 return）与调研暂停拒绝不置本字段——它们是模式指引，
+     *  不是「被拦」，收尾提醒闸不吃这个信号（有 PLAN_REJECT/调研暂停自己的提醒链）。 */
+    denied?: boolean;
+    readOnly?: boolean;
+    awaitingUser?: boolean;
+    autoBg?: boolean;
 };
 
 /**
@@ -141,8 +154,10 @@ export type ToolCallContext = {
     /** ★ T1 VERIFY_UNPROVEN 武装/解除信号（2026-11-13）：工具执行【后】的结局回传（name/args/ok）。
      *  在 processToolCall 包装层单点调用——processToolCallInner 有 6+ 个提前 return（计划类/中止/
      *  审批拒绝/校验失败…），只有包装层能无遗漏拿到最终结果；aborted:true 的 outcome 也回传
-     *  （ok:false 天然不武装，不必特判）。回调自身异常由消费侧 catch，不影响工具结果。 */
-    onToolOutcome: ((name: string, args: any, ok: boolean) => void) | undefined;
+     *  （ok:false 天然不武装，不必特判）。回调自身异常由消费侧 catch，不影响工具结果。
+     *  ★ #28 卡 1（2026-12-31）扩第 4 参 meta（denied/readOnly/awaitingUser/autoBg）：收尾提醒闸
+     *  「正当停下不推」的三类信号源；缺省 undefined = 调度器不判（向后兼容）。 */
+    onToolOutcome: ((name: string, args: any, ok: boolean, meta?: { denied?: boolean; readOnly?: boolean; awaitingUser?: boolean; autoBg?: boolean }) => void) | undefined;
     /** ★ 父 run 实际生效模型（方案 B 继承修正，2026-12-18）：runAgent 注入 effectiveModel，
      *  经 processToolCallInner 转成 toolCtx.model 供 spawn_agent/run_workflow 的子代理继承链消费。 */
     model: string | undefined;
@@ -201,6 +216,9 @@ type ToolCallState = {
      *  'provenance' = 内容/来源不可信（不接受"白名单自动放行"，必须人工或直接拒绝）。
      *  缺省 undefined = 常规 safetyLevel / 权限规则触发。 */
     approvalCause?: ApprovalCause;
+    /** ★ #28 卡 1：ask_question 没拿到回答（宿主超时/无提问通道/用户取消）——工具结果结构化标记
+     *  经 executeTool 抄到 state，finalizeOutcome 组装进 outcome。不靠比对文案。 */
+    awaitingUser?: boolean;
 };
 
 /** 审批触发原因（ApprovalMeta.cause 的取值源）。
@@ -719,6 +737,7 @@ const executeTool = async (ctx: ToolCallContext, toolCall: any, state: ToolCallS
             state.result = collected.content;
             state.resultStatus = collected.status;
             state.imageAttachments = collected.images;
+            state.awaitingUser = collected.awaitingUser === true ? true : undefined;
             if (collected.status === 'failed') state.errorCategory = collected.errorCategory ?? 'runtime';
             // verifyResult 判定：FAILED 时置结构化失败并前置警告（防模型对报错产生"成功"幻觉）。
             //   ★ #8b：ok 不再依赖「【系统判定」文案前缀——状态由 verdict 直接驱动，文案仅保留提示职责。
@@ -827,7 +846,12 @@ const finalizeOutcome = async (ctx: ToolCallContext, toolCall: any, state: ToolC
     if (declaredTerminal === true) {
         return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel, resultForUser, ok, imageAttachments: state.imageAttachments, terminal: { kind: 'generic' } };
     }
-    return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel, resultForUser, ok, imageAttachments: state.imageAttachments };
+    return { toolCallId: toolCall.id, calledName, calledArgs, resultForModel, resultForUser, ok, imageAttachments: state.imageAttachments,
+        denied: state.denied && state.errorCategory !== 'syntax' ? true : undefined,
+        readOnly: matchedTool?.function?.safetyLevel === ToolSafetyLevel.SAFE ? true : undefined,
+        awaitingUser: state.awaitingUser,
+        autoBg: state.result?.includes(AUTO_BG_SENTINEL_SOURCE) ? true : undefined,
+    };
 };
 
 /**
@@ -872,7 +896,8 @@ export const processToolCall = async (toolCall: any, ctx: ToolCallContext): Prom
     // ★ T1 VERIFY_UNPROVEN 计量（2026-11-13）：执行【后】结局单点回传——成功路径与 catch 兜底路径统一
     //   在此接住（内层 6+ 个提前 return 全被覆盖）。aborted:true 的 outcome 同样回传（ok:false，
     //   天然不武装）。旁路计量绝不阻塞主链路：回调异常吞掉，工具结果照常返回。
-    try { ctx.onToolOutcome?.(outcome.calledName, outcome.calledArgs, outcome.ok); } catch { /* 计量旁路不阻塞 */ }
+    //   ★ #28 卡 1：第 4 参透传收尾提醒闸信号快照（denied/readOnly/awaitingUser/autoBg）。
+    try { ctx.onToolOutcome?.(outcome.calledName, outcome.calledArgs, outcome.ok, { denied: outcome.denied, readOnly: outcome.readOnly, awaitingUser: outcome.awaitingUser, autoBg: outcome.autoBg }); } catch { /* 计量旁路不阻塞 */ }
     return outcome;
 };
 

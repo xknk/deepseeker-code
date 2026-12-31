@@ -76,7 +76,8 @@ export const askTools: CustomTool[] = [
 
                 if (!ctx?.requestQuestion) {
                     // 工具未能履职（宿主无结构化提问通道）→ 按失败处理（ok=false），文案引导模型回退纯文本
-                    return toolFailure(askT().notSupported);
+                    // ★ #28 卡 1：awaitingUser 标记——没拿到回答，收尾提醒闸据此不推「继续推进」类提醒
+                    return { ...toolFailure(askT().notSupported), awaitingUser: true };
                 }
 
                 let answer: { selected: string[]; freeText?: string };
@@ -87,7 +88,8 @@ export const askTools: CustomTool[] = [
                         multiSelect: !!args?.multiSelect,
                     });
                 } catch (e: any) {
-                    return toolFailure(askT().askException(e?.message ?? String(e)));
+                    // ★ #28 卡 1：提问通道异常同属「没拿到回答」
+                    return { ...toolFailure(askT().askException(e?.message ?? String(e))), awaitingUser: true };
                 }
 
                 const t = askT();
@@ -95,7 +97,8 @@ export const askTools: CustomTool[] = [
                     // Other 自由输入：selected 为空但 freeText 有值 = 用户经 Other 档键入的原文，不是取消
                     const free = (answer.freeText ?? "").trim();
                     if (free) return t.freeTextOnly(free);
-                    return t.cancelled;
+                    // ★ #28 卡 1：用户取消未选 = 没拿到回答（结构化 success + awaitingUser，不靠文案嗅探）
+                    return { content: t.cancelled, status: "success" as const, awaitingUser: true };
                 }
                 const free = (answer.freeText ?? "").trim();
                 if (free) {
