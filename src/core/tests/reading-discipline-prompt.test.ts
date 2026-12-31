@@ -54,3 +54,27 @@ describe("调研读取纪律 — systemPrompt 措辞扫描钉（#29 卡 2，2026
         assert.ok(src.includes("多个互不依赖的只读调用（读多个文件、多个检索、多个定义查询）应在同一条消息里一次性全部发出"));
     });
 });
+
+describe("CC 式每轮纪律两条（2026-12-31 晚补，用户拍板直接加完）", () => {
+    it("信息够就行动 + 不重新推导已确认事实（回答准则段）", async () => {
+        const src = await fs.readFile(path.join(CORE_ROOT, "src", "agent", "systemPrompt.ts"), "utf8");
+        for (const kw of [
+            "信息够就行动，不重新推导已确认的事实（每轮自检）",
+            "不再为消除不确定多读一个文件",
+            "不重读、不重跑、不重新推导",
+        ]) {
+            assert.ok(src.includes(kw), `系统提示词应含「${kw.slice(0, 20)}…」`);
+        }
+    });
+
+    it("拿不准就现场验证（工具使用准则段，含可照抄命令形态）", async () => {
+        const src = await fs.readFile(path.join(CORE_ROOT, "src", "agent", "systemPrompt.ts"), "utf8");
+        for (const kw of [
+            "拿不准就现场验证，不要凭猜（重要）",
+            "node -e 或 python -c 跑一行",
+            "计划模式里只读命令免审可直接跑",
+        ]) {
+            assert.ok(src.includes(kw), `系统提示词应含「${kw.slice(0, 20)}…」`);
+        }
+    });
+});
