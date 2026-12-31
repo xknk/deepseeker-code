@@ -132,20 +132,22 @@ if (inp) inp.focus();
 }
 }
 
-/** 去重 + 搜索过滤后的清单按归档标记分两段（各自 updatedAt 降序——索引回包已排，stable filter 保序）。 */
+/** 去重 + 搜索过滤后的清单分三段：收藏（活跃段内置顶，段内仍按原 updatedAt 降序）→ 普通 → 归档（
+ *  各自保持索引回包的排序——索引回包已按 updatedAt 降序，stable filter 保序）。 */
 function sessionGroups() {
 const q = sessionsFilter;
 const all = dedupBySessionId(state.sessions).filter((s) => !q || String(s.title || s.preview || "").toLowerCase().includes(q));
 return {
-active: all.filter((s) => s.archived !== true),
+starred: all.filter((s) => s.starred === true && s.archived !== true),
+active: all.filter((s) => s.starred !== true && s.archived !== true),
 archived: all.filter((s) => s.archived === true),
 };
 }
 
-/** data-i 下标口径的合并清单：折叠态仅活跃段；展开态/搜索态 = 活跃 + 归档（折叠头不算下标）。 */
+/** data-i 下标口径的合并清单：折叠态 = 收藏置顶 + 普通活跃；展开态/搜索态再接归档段（折叠头不算下标）。 */
 function sessionList() {
-const { active, archived } = sessionGroups();
-return (archivedOpen || sessionsFilter) ? [...active, ...archived] : active;
+const { starred, active, archived } = sessionGroups();
+return (archivedOpen || sessionsFilter) ? [...starred, ...active, ...archived] : [...starred, ...active];
 }
 
 /** 全量重绘（打开浮层 / 过滤词变化 / host 推来新索引 / 折叠切换）：活跃段 → 折叠头 →（展开时）归档段。
@@ -153,9 +155,10 @@ return (archivedOpen || sessionsFilter) ? [...active, ...archived] : active;
 function renderSessionsPanel() {
 const panel = $("#sessions-panel");
 if (!panel || panel.style.display === "none") return;
-const { active, archived } = sessionGroups();
+const { starred, active, archived } = sessionGroups();
+const activeAll = [...starred, ...active]; // 活跃段 = 收藏置顶 + 普通（同段内仍按原时间序）
 const showArchived = archivedOpen || !!sessionsFilter;
-const all = showArchived ? [...active, ...archived] : active;
+const all = showArchived ? [...activeAll, ...archived] : activeAll;
 const box = $("#sessions-list");
 if (!box) return;
 const headHtml = archivedHeadHtml(archived.length, showArchived);
@@ -166,15 +169,15 @@ bindArchivedHead();
 return;
 }
 sessionsVisible = Math.min(Math.max(sessionsVisible, SESSIONS_PAGE), all.length);
-const activeRendered = Math.min(sessionsVisible, active.length);
+const activeRendered = Math.min(sessionsVisible, activeAll.length);
 let html = sessionRowsHtml(all, 0, activeRendered);
 // 折叠头只在「活跃段已渲染完」时出现（它插在活跃段末尾）；深滚动场景由 loadMoreSessions 在跨界处补插
-const showHead = archived.length > 0 && sessionsVisible >= active.length;
+const showHead = archived.length > 0 && sessionsVisible >= activeAll.length;
 if (showHead) {
 html += headHtml;
 if (showArchived) {
-const from = active.length;
-const to = active.length + Math.max(0, sessionsVisible - activeRendered);
+const from = activeAll.length;
+const to = activeAll.length + Math.max(0, sessionsVisible - activeRendered);
 html += sessionRowsHtml(all, from, to);
 }
 }
@@ -204,8 +207,8 @@ head.dataset.bound = "1";
 const toggle = () => {
 archivedOpen = !archivedOpen;
 if (archivedOpen) {
-const { active } = sessionGroups();
-sessionsVisible = Math.max(sessionsVisible, active.length + SESSIONS_PAGE);
+const { starred, active } = sessionGroups();
+sessionsVisible = Math.max(sessionsVisible, starred.length + active.length + SESSIONS_PAGE);
 }
 renderSessionsPanel();
 };
@@ -220,15 +223,16 @@ if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); }
 function loadMoreSessions() {
 const box = $("#sessions-list");
 if (!box) return;
-const { active, archived } = sessionGroups();
+const { starred, active, archived } = sessionGroups();
 const showArchived = archivedOpen || !!sessionsFilter;
-const all = showArchived ? [...active, ...archived] : active;
+const activeAll = [...starred, ...active];
+const all = showArchived ? [...activeAll, ...archived] : activeAll;
 if (sessionsVisible >= all.length) return;
 if (box.scrollHeight - box.scrollTop - box.clientHeight > SESSIONS_MORE_PX) return;
 const from = sessionsVisible;
 sessionsVisible = Math.min(from + SESSIONS_PAGE, all.length);
 box.querySelector(".sessions-more")?.remove();
-const activeCount = active.length;
+const activeCount = activeAll.length;
 const headNeeded = showArchived && archived.length > 0
 && sessionsVisible >= activeCount && !box.querySelector(".sessions-archived-head");
 let html = "";
@@ -282,13 +286,20 @@ return `<div class="session-row confirming" ${attrs}>
 // 消息数是懒加载明细：索引回包时还没有（空着），计数回包后 patchSessionCounts 原位补进 .session-count
 const cnt = sessionCountText(s);
 const isArchived = s.archived === true;
+const isStarred = s.starred === true;
 const tools = isArchived
 ? `<span class="codicon codicon-edit session-rename" title="${S.pnRename}"></span>
+<span class="codicon codicon-star-full session-star starred" title="${S.pnUnstar}"></span>
 <span class="codicon codicon-discard session-unarchive" title="${S.pnUnarchive}"></span>`
+: isStarred
+? `<span class="codicon codicon-edit session-rename" title="${S.pnRename}"></span>
+<span class="codicon codicon-star-full session-star starred" title="${S.pnUnstar}"></span>
+<span class="codicon codicon-trash session-delete" title="${S.pnDelete}"></span>`
 : `<span class="codicon codicon-edit session-rename" title="${S.pnRename}"></span>
+<span class="codicon codicon-star session-star" title="${S.pnStar}"></span>
 <span class="codicon codicon-archive session-archive" title="${S.pnArchive}"></span>
 <span class="codicon codicon-trash session-delete" title="${S.pnDelete}"></span>`;
-return `<div class="session-row${isArchived ? " archived" : ""}" ${attrs}>
+return `<div class="session-row${isArchived ? " archived" : ""}${isStarred ? " starred" : ""}" ${attrs}>
 <span class="session-title">${escapeHtml(title)}</span>
 <span class="session-tools">${tools}</span>
 <span class="session-meta">${escapeHtml(relTime(s.updatedAt))}<span class="session-count" style="display:${cnt ? "" : "none"}">${escapeHtml(cnt)}</span></span>
@@ -348,7 +359,7 @@ function onSessionRowClick(e) {
 const el = e.currentTarget;
 const s = sessionList()[Number(el.dataset.i)];
 if (!s || String(s.sessionId) !== el.dataset.id) return; // 清单已变、下标对不上：不动作（下一次重绘后恢复），防误操作别的会话
-const tool = e.target.closest(".session-rename, .session-archive, .session-unarchive, .session-delete, .session-del-ok, .session-del-cancel");
+const tool = e.target.closest(".session-rename, .session-star, .session-archive, .session-unarchive, .session-delete, .session-del-ok, .session-del-cancel");
 if (tool?.classList.contains("session-rename")) {
 editingSessionId = s.sessionId;
 renderSessionsPanel();
@@ -364,6 +375,11 @@ return;
 }
 if (tool?.classList.contains("session-unarchive")) {
 vscode.postMessage({ type: "archiveSession", id: s.sessionId, archived: false });
+return;
+}
+if (tool?.classList.contains("session-star")) {
+// 收藏/取消收藏：只发标记写（state.starred，不动 updatedAt），列表刷新由 host sendSessions 推送。
+vscode.postMessage({ type: "starSession", id: s.sessionId, starred: s.starred !== true });
 return;
 }
 if (tool?.classList.contains("session-delete")) {

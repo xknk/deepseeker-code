@@ -89,6 +89,7 @@ const STRINGS: Record<UiLocale, Record<string, any>> = {
     bookmarkSaved: (n: number) => `🔖 已收藏（共 ${n} 条）——动作面板 Bookmarks 组一键插入输入框。`,
     forkFail: (msg: string) => `分叉失败：${msg}`,
     renameFail: (msg: string) => `重命名失败：${msg}`,
+    starFail: (msg: string) => `收藏失败：${msg}`,
     deleteFail: (msg: string) => `删除失败：${msg}`,
     diffNoSnapshot:
       "DeepSeeker-Code：该修改的「修改前」快照不可用（历史会话回放 / 窗口重载后失效），请查看聊天内的对比视图。",
@@ -214,6 +215,7 @@ const STRINGS: Record<UiLocale, Record<string, any>> = {
     bookmarkSaved: (n: number) => `🔖 Saved (${n} total) — insert from the Bookmarks group in the action panel.`,
     forkFail: (msg: string) => `Fork failed: ${msg}`,
     renameFail: (msg: string) => `Rename failed: ${msg}`,
+    starFail: (msg: string) => `Star failed: ${msg}`,
     deleteFail: (msg: string) => `Delete failed: ${msg}`,
     diffNoSnapshot:
       'DeepSeeker-Code: the "before" snapshot for this edit is unavailable (history replay / window reload invalidates it) — use the inline diff in the chat instead.',

@@ -365,6 +365,8 @@ export type SessionSummary = {
     projectRoot?: string;
     /** 归档标记（state.archived === true；缺省/undefined = 未归档）。归档会话在历史抽屉收进折叠段，不改时间序。 */
     archived?: boolean;
+    /** 收藏标记（state.starred === true；缺省/undefined = 未收藏）。收藏会话在历史抽屉活跃段置顶，不改时间序。 */
+    starred?: boolean;
 };
 
 /**
@@ -440,6 +442,7 @@ export const listSessions = async (): Promise<SessionSummary[]> => {
             preview: clipPreview(preview),
             projectRoot: typeof state?.projectRoot === "string" ? state.projectRoot : undefined,
             archived: state?.archived === true,
+            starred: state?.starred === true,
         });
     }
     // 按 updatedAt 降序（最新在前）；无时间者沉底
@@ -539,6 +542,7 @@ export const listSessionIndex = async (): Promise<SessionIndexItem[]> => {
                     preview,
                     projectRoot: typeof state?.projectRoot === "string" ? state.projectRoot : undefined,
                     archived: state?.archived === true,
+                    starred: state?.starred === true,
                 });
             } catch { /* 单个会话解析失败 → 跳过，不阻断其余 */ }
         }
@@ -651,6 +655,28 @@ export const setSessionArchived = async (sessionId: string, archived: boolean): 
         }
         if (archived) store.archived = true;
         else delete store.archived;
+        await writeStore(sessionId, store);
+    });
+};
+
+/**
+ * 收藏 / 取消收藏会话：标记写入 <id>.state.json 的 starred 字段。写路径与 setSessionArchived 同款
+ * （会话写锁串行化），且同样刻意【不动 updatedAt】——收藏只改历史抽屉的置顶分组（活跃段内置顶，
+ * 同段仍按原 updatedAt 降序），收藏动作本身不改变会话的时间序。
+ * 取消收藏时 delete 掉字段而非写 false：state.json 保持最小，缺省即未收藏。
+ */
+export const setSessionStarred = async (sessionId: string, starred: boolean): Promise<void> => {
+    assertSafeSessionId(sessionId); // 路径穿越硬守
+    return withStoreLock(sessionId, async () => {
+        const store = await readStore(sessionId);
+        if (typeof store.updatedAt !== "string" || typeof store.createAt !== "string") {
+            let dirIso = "";
+            try { dirIso = (await fs.stat(getSessionsDirPath(sessionId))).mtime.toISOString(); } catch { /* 目录缺失则用当下 */ }
+            if (typeof store.updatedAt !== "string") store.updatedAt = dirIso || new Date().toISOString();
+            if (typeof store.createAt !== "string") store.createAt = dirIso || store.updatedAt;
+        }
+        if (starred) store.starred = true;
+        else delete store.starred;
         await writeStore(sessionId, store);
     });
 };

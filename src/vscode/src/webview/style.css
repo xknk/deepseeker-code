@@ -2104,14 +2104,16 @@ body {
   color: var(--vscode-foreground);
 }
 
-/* 行操作图标（✏️ 重命名 / 📥 归档 / ↩ 取消归档 / 🗑️ 删除）：随 .session-tools 在行 hover 时浮现 */
-.session-rename, .session-delete, .session-archive, .session-unarchive {
+/* 行操作图标（✏️ 重命名 / ⭐ 收藏 / 📥 归档 / ↩ 取消归档 / 🗑️ 删除）：随 .session-tools 在行 hover 时浮现 */
+.session-rename, .session-delete, .session-archive, .session-unarchive, .session-star {
   cursor: pointer;
   padding: 2px 4px;
   border-radius: 3px;
   font-size: 14px;
 }
 .session-rename:hover { color: var(--fg); background: var(--hover); }
+.session-star:hover { color: var(--fg); background: var(--hover); }
+.session-star.starred { color: var(--vscode-editorWarning-foreground, #cca700); }
 .session-archive:hover { color: var(--fg); background: var(--hover); }
 .session-unarchive:hover { color: var(--fg); background: var(--hover); }
 .session-delete:hover { color: var(--error); background: color-mix(in srgb, var(--error) 12%, transparent); }

@@ -19,7 +19,7 @@ import { ShadowWatchdog, shadowEnabled } from "@/agent/shadowWatchdog.ts";
 import { runBashDirect, formatBashEntry, recordBashEntry } from "@/commands/bashDirect.ts";
 import { getActiveWorkspaceRoot } from "@/tool/guard.ts";
 import { planFilePath } from "@/agent/planMode.ts";   // ★ 卡 4（2026-12-30）：自动模式提示里的方案文件路径（core 单一实现）
-import { getOrCreateSessionId, readStore, renameSession as persistRenameSession, deleteSession as persistDeleteSession, setSessionArchived as persistSetSessionArchived, listSessionIndex, countSessionMessages, sessionExists, getTranscriptPath, type SessionIndexItem } from "@/session/store.ts";
+import { getOrCreateSessionId, readStore, renameSession as persistRenameSession, deleteSession as persistDeleteSession, setSessionArchived as persistSetSessionArchived, setSessionStarred as persistSetSessionStarred, listSessionIndex, countSessionMessages, sessionExists, getTranscriptPath, type SessionIndexItem } from "@/session/store.ts";
 import { clearSessionPermissionRules } from "@/tool/permissions.ts";
 import { readTranscriptLines, isEventLine } from "@/session/transcript.ts";
 import { conversationToMarkdown, suggestExportFileName } from "@/session/exportMarkdown.ts";
@@ -773,6 +773,12 @@ export class ChatHost {
    *  归档当前活动会话不清屏不清 id——会话照常可续聊，只是列表里收进折叠段；刷新由调用方 sendSessions 推送。 */
   async archiveSession(id: string, archived: boolean): Promise<void> {
     await persistSetSessionArchived(id, archived);
+  }
+
+  /** 收藏 / 取消收藏会话：标记写 state.starred（历史抽屉活跃段置顶分组用）。
+   *  收藏当前活动会话不清屏不清 id——会话照常可续聊；刷新由调用方 sendSessions 推送。 */
+  async starSession(id: string, starred: boolean): Promise<void> {
+    await persistSetSessionStarred(id, starred);
   }
 
   /** 删除会话：递归删文件夹；若删的正是当前活动会话则置空 + 清屏，避免下次 submit 复活同 id 空会话。

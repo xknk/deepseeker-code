@@ -616,23 +616,15 @@ const revealTab = (context: vscode.ExtensionContext): ChatTab => {
   return createTab(context);
 };
 
-/** 页签脏判定：已有会话（transcript 存在）或正在生成 → 新会话应开新页签而非原地清屏。 */
-const isTabDirty = (tab: ChatTab): boolean => tab.host.activeSessionId != null || tab.host.isBusy;
-
 /**
  * 新会话（统一入口，webview「新会话」按钮 //new 与命令面板共用）：
- * ★ 对齐 Claude Code——已有对话的 Tab 开**新页签**跑新会话，旧对话原样保留、可切回续聊；
- *   空白 Tab（无会话且空闲）原地复用清屏，避免点几次就堆几个空页签。
+ * ★ 恒开新页签（2026-12-31 用户拍板，字面语义）：不管当前页签有没有内容/是否空闲，一律新页签跑新会话，
+ *   当前页签现场原样保留、可切回续聊（不再有「空白页签原地清屏复用」的分支）。
  */
 const startNewSession = async (context: vscode.ExtensionContext, tab: ChatTab): Promise<void> => {
   cleanImageTmp(); // 清理上一会话的图片上传临时文件
-  if (isTabDirty(tab)) {
-    createTab(context, tab.panel.viewColumn ?? undefined); // 新页签（聚焦），旧 Tab 现场不动
-    deliverTo(tab, { type: "info", text: makeT(() => tab.host.currentLocale)("newSessionNewTab") });
-    return;
-  }
-  await tab.host.newSession();
-  postState(tab);
+  createTab(context, tab.panel.viewColumn ?? undefined); // 恒开新页签（聚焦），旧 Tab 现场不动
+  deliverTo(tab, { type: "info", text: makeT(() => tab.host.currentLocale)("newSessionNewTab") });
 };
 
 // —— webview → host ——
@@ -1036,6 +1028,14 @@ const handleMessage = (tab: ChatTab, msg: Record<string, unknown>): void => {
       void (async () => {
         try { await h.archiveSession(String(msg.id ?? ""), msg.archived === true); }
         catch (e) { void vscode.window.showErrorMessage(t("renameFail")(e instanceof Error ? e.message : String(e))); }
+        finally { sendSessions(tab); }
+      })();
+      break;
+    case "starSession":
+      // ★ 历史抽屉置顶：收藏/取消收藏只改 state.starred 标记（不动 updatedAt），列表刷新由 sendSessions 推送
+      void (async () => {
+        try { await h.starSession(String(msg.id ?? ""), msg.starred === true); }
+        catch (e) { void vscode.window.showErrorMessage(t("starFail")(e instanceof Error ? e.message : String(e))); }
         finally { sendSessions(tab); }
       })();
       break;

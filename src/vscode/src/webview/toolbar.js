@@ -23,7 +23,7 @@ tb.innerHTML = `
 <div class="brand"><span class="logo codicon codicon-sparkle"></span> <span class="brand-name">DeepSeeker-Code</span> <span id="busy-dot" class="dot"></span></div>
 <button id="btn-project-root" title="${S.tbRootBtn}" class="project-root"><span class="codicon codicon-root-folder"></span><span id="project-root-name">…</span></button>
 <div class="actions">
-<button id="btn-new" title="${S.tbNew}" class="icon-btn"><span class="codicon codicon-comment-discussion"></span></button>
+<button id="btn-new" title="${S.tbNew}" class="icon-btn"><span class="codicon codicon-new-file"></span></button>
 <button id="btn-sessions" title="${S.tbSessions}" class="icon-btn"><span class="codicon codicon-history"></span></button>
 <button id="btn-fork" title="${S.tbFork}" class="icon-btn"><span class="codicon codicon-gist-fork"></span></button>
 </div>`;
