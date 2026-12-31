@@ -83,10 +83,56 @@ export const resetActiveProvider = (): void => {
     _active = deepseekProvider;
 };
 
+/** 限流形态识别（2026-12-31 #29 卡 1）：与 truncate.ts isRateLimitFailure 同口径的本地副本——
+ *  刻意不 import truncate（model ↔ truncate 已有反向依赖，再加正向即成环）；宽匹配有意
+ *  （各网关错误体格式不一，见 truncate 侧注释），此处参与控制流（决定是否跨厂降级）。 */
+const isRateLimitLikeFailure = (e: unknown): boolean => {
+    const status = (e as { status?: unknown })?.status;
+    return status === 429 || /\b429\b|rate[ _-]?limit|\brpm\b/i.test(String((e as Error)?.message ?? ""));
+};
+
+/**
+ * 摘要备厂解析（2026-12-31 #29 卡 1）：另一内置厂且其 key 在 env（在场判定口径与
+ * providerRoute.crossProviderSelectableModels 同款）。replay / 非内置厂（测试注入）恒 undefined——
+ * 回放打真 API 是红线，假 provider 无备份语义。env DEEP_SEEK_AUX_CROSS_FALLBACK=0 关闭降级（逃生通道惯例）。
+ * 导出供测试直测解析逻辑（不经真实 summarize 调用）。
+ */
+export const resolveAuxBackupProvider = (): LLMProvider | undefined => {
+    if (process.env.DEEP_SEEK_AUX_CROSS_FALLBACK === "0") return undefined;
+    const id = activeProvider.id;
+    if (id === "deepseek" && process.env.ZHIPU_API_KEY) return zhipuProvider;
+    if (id === "zhipu" && process.env.DEEP_SEEK_API_KEY) return deepseekProvider;
+    return undefined;
+};
+
+/** 测试缝（对齐 setActiveProvider/resetActiveProvider 惯例）：覆写备厂解析以注入假 provider
+ *  断言降级行为；传 undefined 复位默认解析。env 开关只在默认解析内生效（测试注入不受其门控）。 */
+let auxBackupOverride: (() => LLMProvider | undefined) | undefined;
+export const setAuxBackupResolverForTests = (fn?: () => LLMProvider | undefined): void => {
+    auxBackupOverride = fn;
+};
+
 /** 非流式摘要（向后兼容 re-export）：truncate.ts 上下文压缩继续从此导入，签名不变。
- *  动态委托 activeProvider（回放模式下压缩摘要同样确定性、不打真 API）。 */
-export const chatWithModelWithSummary: typeof deepseekProvider.summarize = (messages, tools, opts) =>
-    activeProvider.summarize(messages, tools, opts);
+ *  动态委托 activeProvider（回放模式下压缩摘要同样确定性、不打真 API）。
+ *  ★ aux 跨厂降级（2026-12-31 #29 卡 1）：首选厂失败时换另一内置厂重试一次——402/欠费/网络类
+ *    key 级失败同厂换模型无解，只有跨厂能活（当日 4926c804 实证：默认厂蚂蚁 402，摘要三连败熔断，
+ *    第一次失败到熔断间 7 分钟白跑 ~140 轮、占该 run token 76%）。成功即走既有成功路径（失败计数
+ *    经既有链清零）；备厂再失败原样冒泡，失败计数 → 熔断链不变。
+ *    不降级的三态：用户中止（signal.aborted）；限流形态（换厂无意义且可能同因，保 truncate 侧
+ *    429 自愈指引）；无备厂（replay / 测试厂 / 未配对方 key / env 开关关）。
+ *    计价注：降级期间 onAuxUsage 仍按主厂 aux 价目折算（回调签名不带模型），估算偏差接受（方案文档 §二）。 */
+export const chatWithModelWithSummary: typeof deepseekProvider.summarize = async (messages, tools, opts) => {
+    try {
+        return await activeProvider.summarize(messages, tools, opts);
+    } catch (e) {
+        if (opts?.signal?.aborted) throw e;
+        if (isRateLimitLikeFailure(e)) throw e;
+        const backup = (auxBackupOverride ?? resolveAuxBackupProvider)();
+        if (!backup) throw e;
+        console.warn(`⚠️ 摘要辅助模型调用失败（${String((e as Error)?.message ?? e).slice(0, 160)}），降级用 ${backup.id}/${backup.auxModel} 重试一次`);
+        return backup.summarize(messages, tools, opts);
+    }
+};
 
 /** 工具调用风险分类器（向后兼容 re-export）：autoPermission.ts 继续从此导入。
  *  动态委托 activeProvider（回放模式默认裁决 'safe'，harness 回归免审批）。
