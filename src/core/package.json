@@ -8,7 +8,7 @@
   "private": true,
   "scripts": {
     "dev": "tsx ./src/serve/index.ts",
-    "test": "node --import tsx --test tests/*.test.ts",
+    "test": "node --import tsx --import ./tests/ascii-stdout.mjs --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [],
