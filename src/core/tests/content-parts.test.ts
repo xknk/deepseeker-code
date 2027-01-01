@@ -113,7 +113,10 @@ describe("toIngestContents（ingest 双视图：wire=模型所见 / archive=入�
             assert.equal(typeof r.wire, "string");
             assert.match(r.wire as string, /^看图/);
             assert.match(r.wire as string, /DEEP_SEEK_VISION/);
-            assert.match(r.wire as string, /图像识别/);
+            // ★ #27 借眼睛（2027-01-01）：不再引导「可配置图像识别 MCP」（本机通常没有）——
+            //   改为告知框架层自动借视觉模型转述（每次必走，不靠模型自己想起来调）
+            assert.match(r.wire as string, /自动借视觉模型/);
+            assert.doesNotMatch(r.wire as string, /图像识别/);
             assert.doesNotMatch(r.wire as string, /data:/);
         } finally {
             delete process.env.DEEP_SEEK_VISION;
@@ -130,7 +133,8 @@ describe("toIngestContents（ingest 双视图：wire=模型所见 / archive=入�
             assert.equal(typeof r.wire, "string");
             assert.match(r.wire as string, /shot\.png → d:\\w\\\.deepseeker-code\\tmp\\a\.png/);
             assert.doesNotMatch(r.wire as string, /bare\.png →/);
-            assert.match(r.wire as string, /图像识别/);
+            assert.match(r.wire as string, /自动借视觉模型/);   // #27：转述自动接手提示替代 MCP 读图线索
+            assert.doesNotMatch(r.wire as string, /图像识别/);
             // archive 原件不受路径影响（仍含两张图的 parts）
             assert.equal(imageUrlsOf(r.archive).length, 2);
         } finally {

@@ -121,6 +121,21 @@ export const atomicWriteJSON = async (file: string, value: unknown): Promise<voi
     }
 };
 
+/**
+ * 原子写文本（tmp + rename，与 atomicWriteJSON 同款惯法；#27 借眼睛 transcript 整文件重写用）。
+ * 调用方负责确保目标目录已存在。
+ */
+export const atomicWriteText = async (file: string, text: string): Promise<void> => {
+    const tmpPath = `${file}.${Date.now()}.tmp`;
+    try {
+        await fs.writeFile(tmpPath, text, "utf-8");
+        await renameWithRetry(tmpPath, file);
+    } catch (e) {
+        try { await fs.unlink(tmpPath); } catch { /* tmp 已不在，忽略 */ }
+        throw e;
+    }
+};
+
 // ============ 并发信号量（workflow 并行编排共用）============
 /**
  * 轻量异步信号量（计数信号量）：限制同时进行的异步任务数量。

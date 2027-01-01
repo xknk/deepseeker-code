@@ -11,6 +11,7 @@
 import OpenAI from "openai";
 import { activeProvider } from "@/llm/model.ts";
 import { peekVisionCapability } from "@/llm/visionCapability.ts";
+import { VISION_RELAY_PREFIX } from "@/agent/visionRelay.ts";
 
 /** 入站图片附件（webview/HTTP 随 UnifiedInboundMessage.attachments 携带）。 */
 export interface InboundAttachment {
@@ -60,10 +61,11 @@ export const imageUrlsOf = (content: unknown): string[] => {
 export const hasImagePart = (content: unknown): boolean => imageUrlsOf(content).length > 0;
 
 /**
- * 视觉降级占位文案（全局唯一，两处共用）：
- * - toIngestContents 的入站降级尾注（vision 关闭时 wire 带此说明）；
- * - streamInference 的「400 自学习降级」重试分支（乐观直发被端点拒绝后折叠 image part）。
+ * 视觉降级占位文案（全局唯一，多处共用）：
+ * - streamInference 的「400 自学习降级」重试分支（乐观直发被端点拒绝后折叠 image part）；
+ * - content.ts enforceVisionGate 的历史重建折叠。
  * 「图片未送达」前缀为测试断言锚点，勿改。
+ * ★ #27 借眼睛后：消息若已带转述 part，折叠文本用转述全文替代本占位（collapseToText）。
  */
 export const VISION_DEGRADE_NOTE =
     "[图片未送达：当前模型不支持图片输入，系统已自动改用文本方式；原图仍在会话归档中，如需分析图片内容可配置图像识别工具读取存档路径，或由用户重新提供]";
@@ -135,8 +137,9 @@ export const toWireUserContent = (text: string, attachments?: InboundAttachment[
  * - archive = toWireUserContent(text, attachments) —— 入站原件（含 image parts），落 transcript：
  *   供历史回放还原缩略图 / 会话列表预览 / 日后换 vision 模型复见；坏图的跳过原因也留在原件文本里。
  * - wire = 模型所见，喂 buildContextMessages：vision 开启时与 archive 同引用（行为与单轨制一致）；
- *   vision 关闭时降级为纯 string——原文 + 指引性尾注（当前模型无视觉；已落盘路径可经图像识别
- *   MCP 工具读取理解），绝不给非 vision 端点发 parts。
+ *   vision 关闭时降级为纯 string——原文 + 指引性尾注（当前模型无视觉；框架层会自动借眼睛转述，
+ *   转述文本随后按 ⟦DSC:VISION_RELAY⟧ part 塞回本消息——#27 借眼睛），绝不给非 vision 端点发 parts。
+ *   ★ #27：尾注不再引导「可配置图像识别 MCP」（本机通常没有；转述已由框架层自动接手）。
  * - modelId：生效模型名（调用方传 per-agent/会话覆盖，缺省回退全局 MODEL_NAME），供 vision 自动判定。
  * 无附件时两者均为原 string 引用（「今天行为零变化」的延续点）。
  */
@@ -154,12 +157,57 @@ export const toIngestContents = (
         .map((a) => (typeof a?.path === "string" && a.path ? `  ${a?.name || "image"} → ${a.path}` : ""))
         .filter(Boolean);
     const relay = paths.length
-        ? `图片已存工作区：\n${paths.join("\n")}\n若已配置图像识别 MCP 工具，可读取上述路径理解图片内容。`
-        : "若消息中包含图片文件路径且已配置图像识别 MCP 工具，可读取该路径理解图片。";
+        ? `图片已存工作区：\n${paths.join("\n")}\n系统将自动借视觉模型把图片转述为文字（无需人工配置）。`
+        : "系统将自动借视觉模型把图片转述为文字（无需人工配置）。";
     return {
         wire: `${text}\n\n🖼 收到图片附件（${names}）：当前模型不支持图片输入（视觉能力已按端点实测自动判定；可切换 vision 模型或设 DEEP_SEEK_VISION=1 强开）；${relay}`,
         archive,
     };
+};
+
+// ———— ⟦DSC:VISION_RELAY⟧ 转述 part 读写（#27 卡 B wire 形态；纯函数，不含网络） ————
+
+/** 判定 text part 是否转述 part（唯一判据=前缀；与其余消费者共享同一识别口径）。 */
+export const isRelayPart = (p: any): boolean => p?.type === "text" && typeof p?.text === "string" && p.text.startsWith(VISION_RELAY_PREFIX);
+
+/** 消息 content 是否已携带转述 part（string content 恒 false）。 */
+export const hasRelayPart = (content: unknown): boolean => Array.isArray(content) && content.some(isRelayPart);
+
+/**
+ * 报出消息 content 里全部转述 part 的文本（剥前缀；无则 ""）。
+ * 折叠/摘要消费方用它把图的内容带进纯文本视图——转述本身就是消息文本的一部分。
+ */
+export const relayTextsOf = (content: unknown): string => {
+    if (!Array.isArray(content)) return "";
+    return (content as any[]).filter(isRelayPart).map((p) => p.text.slice(VISION_RELAY_PREFIX.length).replace(/^\s*/, "")).join("\n");
+};
+
+/** 报出全部转述 part（浅拷贝新数组；无转述返回原引用零开销——发送侧「vision 模型抠转述」用）。 */
+export const stripRelayParts = (m: any): any => {
+    if (!m || !Array.isArray(m.content) || !hasRelayPart(m.content)) return m;
+    return { ...m, content: m.content.filter((p: any) => !isRelayPart(p)) };
+};
+
+/**
+ * 转述文本构造成带标记的 text part：`⟦DSC:VISION_RELAY⟧（已由 <eye> 读取）\n<全文>`。
+ * 纯数据（不写 transcript、不发网络）；落盘与内存注入由调用方（400 分支 / 入站点）做。
+ */
+export const makeRelayPart = (eye: string, text: string): WirePart => ({
+    type: "text",
+    text: `${VISION_RELAY_PREFIX}（已由 ${eye} 读取）\n${text}`,
+});
+
+/**
+ * 把转述 part 追加进既有消息（塞回原消息，卡 B 拍板①——不新开消息）：
+ * - string content → 升级 parts 数组（text part 在首位、转述殿后——无图降级路径的落盘形态）；
+ * - parts content → 转述追加在末尾（图片 part 之后）；
+ * - 已带同款转述（幂等保护）或转述空文本 → 原引用直通。
+ */
+export const appendRelayPart = (m: any, eye: string, text: string): any => {
+    if (!m || !text) return m;
+    if (Array.isArray(m.content) && hasRelayPart(m.content)) return m; // 幂等：已有转述不重复塞
+    if (Array.isArray(m.content)) return { ...m, content: [...m.content, makeRelayPart(eye, text)] };
+    return { ...m, content: [{ type: "text", text: String(m.content ?? "") }, makeRelayPart(eye, text)] };
 };
 
 /**
@@ -189,7 +237,8 @@ export const replaceImageParts = (m: any, note: string): any => {
 export const collapseToText = (m: any, imageNote?: string): any => {
     if (!m || !Array.isArray(m.content)) return m;
     const text = msgText(m.content);
-    if (imageNote && hasImagePart(m.content)) {
+    // ★ #27：已带转述 part 时图片内容已在 msgText 拼接结果里——不再追加 imageNote 占位（转述优先）
+    if (imageNote && hasImagePart(m.content) && !hasRelayPart(m.content)) {
         return { ...m, content: text ? `${text} ${imageNote}` : imageNote };
     }
     return { ...m, content: text };

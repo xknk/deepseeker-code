@@ -99,12 +99,14 @@ export const createRunLedger = (opts: {
         budgetSpentYuan += yuan; // E2 预算圈同轮入账（落盘分账、预算并账）
     };
 
-    /** 辅助模型 usage 入账 + 观察者转发：按 auxModel 当时单价折算入落盘辅助账 + 预算圈。
+    /** 辅助模型 usage 入账 + 观察者转发：按【model ?? auxModel】当时单价折算入落盘辅助账 + 预算圈。
      *  usage 缺省（流式无统计）或 AUX 无价 → 不计、不阻断；但观察者仍无条件转发——转发丢一轮 =
-     *  宿主统计静默缺数；观察者抛错只吞不传（旁路观察者绝不击垮主链路）。 */
-    const reportAuxUsage: AuxUsageReporter = (usage, kind) => {
+     *  宿主统计静默缺数；观察者抛错只吞不传（旁路观察者绝不击垮主链路）。
+     *  ★ #27 借眼睛：第三参 model = 眼睛模型（可能与 AUX 不同厂，计价键必须带实际模型——跨厂路由）；
+     *  compact/classify 不传回退 activeProvider.auxModel（原语义，零变化）。 */
+    const reportAuxUsage: AuxUsageReporter = (usage, kind, model) => {
         if (usage) {
-            const cost = calcCostYuan(activeProvider.auxModel, { promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens, cachedTokens: usage.cached_tokens });   // ★ 智谱接入（方案 §1 收口 4，2026-12-21）：auxModel=辅助链实际模型，zhipu 下不再按 deepseek 价记账
+            const cost = calcCostYuan(model ?? activeProvider.auxModel, { promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens, cachedTokens: usage.cached_tokens });   // ★ 智谱接入（方案 §1 收口 4，2026-12-21）：auxModel=辅助链实际模型，zhipu 下不再按 deepseek 价记账；#27 vision 传眼睛模型
             if (cost != null && Number.isFinite(cost) && cost > 0) {
                 auxCostYuanAcc += cost;
                 budgetSpentYuan += cost; // E2 预算圈同轮入账（落盘分账、预算并账）

@@ -13,7 +13,7 @@
  *     （transcript 永远 append-only）。
  */
 import { cleanMsg, groupUnits, Msg } from "./contextCore.ts";
-import { hasImagePart, replaceImageParts, isVisionEnabled, collapseToText, VISION_DEGRADE_NOTE, msgText } from "./contentParts.ts";
+import { hasImagePart, replaceImageParts, isVisionEnabled, collapseToText, VISION_DEGRADE_NOTE, msgText, hasRelayPart, stripRelayParts } from "./contentParts.ts";
 import { readTranscriptLines, isEventLine } from "./transcript.ts";
 import { getRollingState } from "./store.ts";
 import { appConfig, resolveModelWindow } from "@/config/index.ts";
@@ -484,10 +484,16 @@ export const decayOldToolResults = (msgs: Msg[], opts?: HandoffKeepOptions): Msg
  *  内存视图操作（transcript 原件不动）；无数组消息零开销直通；vision 开启时整体直通。
  *  判定按「本轮生效模型」（modelId 覆盖 || env 显式 || 全局 MODEL_NAME 自动推断）——会话中途
  *  换模型（vision-exp ↔ flash）下一轮立即按新模型能力重建，无需重启。
+ *  ★ #27 借眼睛互斥取舍（卡 B）：两态互斥，永不重复送——
+ *   - 生效模型看不了图：折叠全部 parts（collapseToText；已带转述 part 的消息转述文本天然进拼接、
+ *     不追加 imageNote 占位）→ 盲模型拿到「文字版」；
+ *   - 生效模型能看图：保留图片、抠掉带 ⟦DSC:VISION_RELAY⟧ 前缀的 text part（模型能亲眼看，
+ *     转述是冗余还占 token）。
+ *   存量消息（无转述 part）两条路都与改造前逐字节一致。
  */
 const enforceVisionGate = (msgs: Msg[], modelId?: string): Msg[] => isVisionEnabled(modelId)
-    ? msgs
-    : msgs.map((m) => collapseToText(m, VISION_DEGRADE_NOTE) as Msg);
+    ? msgs.map(stripRelayParts)   // vision 开：保图抠转述（互斥另一半；无转述零变化直通）
+    : msgs.map((m) => collapseToText(m, VISION_DEGRADE_NOTE) as Msg);   // vision 关：折叠（转述保留）
 
 /**
  * 跨会话构建发给模型的上下文视图：

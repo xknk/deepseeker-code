@@ -41,14 +41,17 @@ export type ThinkingLevel = "off" | "high" | "max";
 export type PermissionMode = "default" | "auto";
 
 /**
- * 辅助模型（AUX_MODEL_NAME）用量上报回调（成本信任链 P0-2）：压缩摘要（kind='compact'）与
- * 风险分类器（kind='classify'）的 aux 调用经此回传 runAgent，按 AUX_MODEL_NAME 单价折算汇入
- * 账本辅助账（runLedger）→ receipt/usageLog 落盘 + 预算圈。usage 缺省时回调仍触发，计价侧容错跳过
- * （缺失不计、不阻断）。单价取 run 当时 AUX 价目表；无价（calcCostYuan=null）同样跳过。
+ * 辅助模型（AUX_MODEL_NAME）用量上报回调（成本信任链 P0-2）：压缩摘要（kind='compact'）、
+ * 风险分类器（kind='classify'）与借眼睛转述（kind='vision'，#27）的 aux 调用经此回传 runAgent，
+ * 按【第三参 model ?? AUX_MODEL_NAME】单价折算汇入账本辅助账（runLedger）→ receipt/usageLog 落盘
+ * + 预算圈。usage 缺省时回调仍触发，计价侧容错跳过（缺失不计、不阻断）。无价（calcCostYuan=null）同样跳过。
+ * ★ 第三参 model（#27 可选，现有调用点零改动）：vision 转述走眼睛模型——可能与 AUX 不同厂，
+ *   计价键必须带实际模型（跨厂路由）；compact/classify 不传回退 activeProvider.auxModel（原语义）。
  */
 export type AuxUsageReporter = (
     usage: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; cached_tokens?: number } | undefined | null,
-    kind: "compact" | "classify",
+    kind: "compact" | "classify" | "vision",
+    model?: string,
 ) => void;
 
 export interface RunAgentOptions {
@@ -240,4 +243,8 @@ export type AgentEvent =
     /** inbox steering：回合边界认领了运行中排队的补充输入（已注入上下文并落盘；texts 仅供前端提示，勿重复渲染）。 */
     | { type: 'inbox.claimed'; texts: string[] }
     /** 视觉自学习降级：当前模型不支持图片输入，本轮已自动折叠为文本占位重试（能力已记住，后续直接按文本发送）。 */
-    | { type: 'vision.downgraded'; model: string };
+    | { type: 'vision.downgraded'; model: string }
+    /** ★ #27 借眼睛：开始批量转述（成功无事件——转述文本自身作为消息文本可见）。 */
+    | { type: 'vision.relay.start'; eye: string; n: number }
+    /** ★ #27 借眼睛：转述失败（failKind 分流：config=结构性没眼睛 / call=运行时失败），两类都必须有 UI 行（失败不静默）。 */
+    | { type: 'vision.relay.failed'; failKind: 'config' | 'call'; reason: string; model: string };

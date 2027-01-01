@@ -80,7 +80,9 @@ describe("§1 收口：MODEL_NAME 泄漏点全量换 provider 字段（源码扫
         assert.match(ins, /t\("dbgModels"\)\(activeProvider\.fallbackModel, activeProvider\.auxModel \?\? t\("dbgAuxNone"\)\)/);
         assert.match(ins, /provider: \$\{activeProvider\.id\}/);
         const rl = readRepo("src/agent/runLedger.ts");
-        assert.match(rl, /calcCostYuan\(activeProvider\.auxModel, /);
+        // ★ #27 借眼睛（2027-01-01）：第三参 model 可覆盖计价键（vision 转述按眼睛模型跨厂计价）；
+        //   缺省回退 activeProvider.auxModel 原语义——扫描锚点随之放宽为 `model ?? activeProvider.auxModel`。
+        assert.match(rl, /calcCostYuan\(model \?\? activeProvider\.auxModel, /);
         assert.doesNotMatch(rl, /calcCostYuan\(AUX_MODEL_NAME, /, "AUX_MODEL_NAME 计价已移除（zhipu 下按 deepseek 价记账的旧路径）");
     });
 

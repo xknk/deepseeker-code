@@ -9,7 +9,7 @@
 import fs from "fs/promises";
 import OpenAI from "openai";
 import { ensureSessionsDir, getTranscriptPath } from "./store.ts";
-import { createUUID } from "@/common/index.ts";
+import { createUUID, atomicWriteText } from "@/common/index.ts";
 import { appConfig } from "@/config/index.ts";
 
 // ———— 事件行类型（事件日志化） ————
@@ -213,6 +213,37 @@ export const appendMessage = async (entry: MessageWithId): Promise<boolean> => {
         return false; // D5 二轮：吞错但如实回报成败
     }
 }
+
+/**
+ * ★ #27 借眼睛（卡 B）：更新既有消息行的 content（转述 part 追加进原行——不新开消息、不加新字段）。
+ * 读-改-写整文件（rewind 已有整文件重写先例；transcript 主体仍 append-only，本函数是唯一例外，
+ * 调用方仅限转述成功后一次）。找不到目标行 / 已含同款转述（幂等）→ 原样返回不写。
+ * 失败吞错告警（转述仍已在内存消息里生效，落盘失败只影响重启后的回放与续跑复用）。
+ * ★ 写后必须 resetAppendSizeWatermark(p)：整文件重写使 append 水位失效（复用 rewind 的失效原语）。
+ */
+export const updateMessageContent = async (sessionId: string, msgId: string, content: unknown): Promise<boolean> => {
+    try {
+        const p = getTranscriptPath(sessionId);
+        const raw = await fs.readFile(p, "utf-8");
+        const lines = raw.split("\n");
+        let idx = lines.findIndex((l) => {
+            if (!l.trim()) return false;
+            try { return JSON.parse(l)?.id === msgId; } catch { return false; }
+        });
+        if (idx < 0) return false;
+        let obj: any;
+        try { obj = JSON.parse(lines[idx]); } catch { return false; }
+        obj.content = content;
+        lines[idx] = JSON.stringify(obj);
+        const text = lines.join("\n");
+        await atomicWriteText(p, text);
+        resetAppendSizeWatermark(p);
+        return true;
+    } catch (e) {
+        console.warn(`⚠️ [transcript] 转述落盘失败（内存已生效，重启后回放/续跑无转述）:`, e);
+        return false;
+    }
+};
 
 /**
  * 批量追加多条消息（P2-2 落盘合批）：open('a') 一次、逐条 handle.appendFile、finally close——
