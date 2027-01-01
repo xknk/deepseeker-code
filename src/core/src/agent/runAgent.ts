@@ -191,7 +191,7 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
     const MAX_AGENT_ROUNDS = 500;
     // ★ 首轮 PLAN_FIRST nudge 入参：「当前轮」user prompt（仅顶层 agent；subagent 不引导自主进计划模式）+ 当前 planMode。
     //   looksComplex 命中即在首轮注入「先调 enter_plan_mode 规划」引导，配合 systemPrompt 强提示扭转从不进计划模式的问题。
-    //   （★ #28 卡 3：firstPrompt 计算已上移至 :136 前——provenance 清理要用它判「是否用户新消息」，
+    //   （★ #28 卡 3：firstPrompt 计算已上移至 depth===0 的 provenance 清理点之前——清理要用它判「是否用户新消息」，
     //   此处沿用同一份值，不再重复计算。）
     // ★ 成本账本（成本信任链 D2/E1/E2/P0-2/P1-5/Q12 全部账目）：五本账 + 预算圈 + 子 run 成本中继收拢于
     //   runLedger.ts（分账/并账关系、flush 基数=子树完整口径、精度红线论证见其文件头）。预算仅主 run 且
