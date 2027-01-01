@@ -124,10 +124,11 @@ export const appConfig = {
      *  DeepSeek API（loader 首次接入时 console 提示一次）。外部条目只读：memory_save/delete 拒 ext- 前缀。 */
     memoryExternal: false,
     /** VERIFY_UNPROVEN 三档（T1 nudge 计量配套，2026-11-13）：off=不判定 / dry=只记录 would_fire（不推轮）/
-     *  on=真拦（final 时推一轮）。默认 dry（T1 阶段只收数据）；是否切 on 由 §5 Gate 决策矩阵裁定——
-     *  dry 跑满一周后按 would_fire 率（fired/(fired+verified+disclaimed)）与免责吃掉比例定，勿提前拍脑袋。 */
+     *  on=真拦（final 时推一轮）。默认 on（2027-01-01 Gate 裁决转正——样本期自 11-19 装机起算，32 条事件：
+     *  fired 16 / verified 16 / disclaimed 0，would_fire 率 50.0% ≥10% 且免责 0.0% <50%，照 §5 决策矩阵切 on；
+     *  裁决记录见 .ai-docs/机制台账.md VERIFY 行）。env 显式 dry/off 仍可退回观察/关闭档。 */
     verifyFenceMode: (process.env.DEEP_SEEK_VERIFY_FENCE === 'off' ? 'off'
-        : process.env.DEEP_SEEK_VERIFY_FENCE === 'on' ? 'on' : 'dry') as 'off' | 'dry' | 'on',
+        : process.env.DEEP_SEEK_VERIFY_FENCE === 'dry' ? 'dry' : 'on') as 'off' | 'dry' | 'on',
     /** ★ 只读空转熔断（2026-12-21「压缩后丢任务→只读空转」事故治理，卡 C）：零进展（无自家写工具/委派类
      *  成功回执）区间内第 2 次成功压缩 → 强提醒（核对任务锚 + 限期收尾）；强提醒后 10 轮仍无进展 →
      *  轮边界强制交还（stopReason='limit'）。仅主循环（depth=0）、非计划模式生效。

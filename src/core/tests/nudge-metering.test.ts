@@ -101,22 +101,28 @@ describe("nudge.injected 计量（runAgent 端到端）", () => {
     });
 
     it("dry 档 VERIFY：write_file 真改代码 → final 无验证 → :424 恰发一条 injected:false（fired）", async () => {
-        assert.equal(appConfig.verifyFenceMode, "dry", "本文件 env 未设 DEEP_SEEK_VERIFY_FENCE，默认 dry");
-        const { captured, yielded } = await drive(
-            makeScriptedProvider([
-                { toolCalls: [{ name: "write_file", args: { path: "a.ts", content: "export const x = 1;\n" } }] },
-                { content: "已完成，改动如下。" },
-            ]),
-            "改一下 a.ts",
-        );
-        const evts = nudgeEvents(captured);
-        assert.equal(evts.length, 1, `dry 档 fired 必须恰发一条（:424 出口），实际 ${evts.length}`);
-        assert.equal(evts[0]!.metadata.fence, "VERIFY_UNPROVEN");
-        assert.equal(evts[0]!.metadata.injected, false, "dry 档不推轮");
-        assert.equal(evts[0]!.metadata.disposition, "fired");
-        // 真实工具链路证明：write_file 的 ok:true 结局确实经 onToolOutcome 武装了调度器（否则不会有 VERIFY 事件）
-        const finalEvt = yielded.find((e) => e?.type === "final");
-        assert.ok(finalEvt, "dry 档记账后放行收尾（不 continue）");
+        assert.equal(appConfig.verifyFenceMode, "on", "默认档已 Gate 裁决转正（2027-01-01，机制台账 VERIFY 行）");
+        const prev = appConfig.verifyFenceMode;
+        appConfig.verifyFenceMode = "dry"; // 本用例专测 dry 记账形态（would_fire 不推轮），显式设档
+        try {
+            const { captured, yielded } = await drive(
+                makeScriptedProvider([
+                    { toolCalls: [{ name: "write_file", args: { path: "a.ts", content: "export const x = 1;\n" } }] },
+                    { content: "已完成，改动如下。" },
+                ]),
+                "改一下 a.ts",
+            );
+            const evts = nudgeEvents(captured);
+            assert.equal(evts.length, 1, `dry 档 fired 必须恰发一条（:424 出口），实际 ${evts.length}`);
+            assert.equal(evts[0]!.metadata.fence, "VERIFY_UNPROVEN");
+            assert.equal(evts[0]!.metadata.injected, false, "dry 档不推轮");
+            assert.equal(evts[0]!.metadata.disposition, "fired");
+            // 真实工具链路证明：write_file 的 ok:true 结局确实经 onToolOutcome 武装了调度器（否则不会有 VERIFY 事件）
+            const finalEvt = yielded.find((e) => e?.type === "final");
+            assert.ok(finalEvt, "dry 档记账后放行收尾（不 continue）");
+        } finally {
+            appConfig.verifyFenceMode = prev;
+        }
     });
 
     it("off 档：全场景零 nudge.injected 事件（判定全关，§2.4 用例 8 事件层）", async () => {

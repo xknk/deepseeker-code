@@ -7,7 +7,8 @@
  *
  *   四类 nudge 均走 ephemeral 尾部副本（推理时附加，不进 message 数组/transcript/压缩 → 保 message[0] 前缀稳定，
  *   DeepSeek 隐式缓存跨轮命中）：
- *   - VERIFY_UNPROVEN（T1，2026-11-13）：「改过代码 + 无成功验证 + 未交代」判据，默认 dry 档只记账不推轮
+ *   - VERIFY_UNPROVEN（T1，2026-11-13）：「改过代码 + 无成功验证 + 未交代」判据，默认 on 档真拦推轮
+ *     （2027-01-01 Gate 裁决转正，此前 dry 档只记账不推轮）
  *     （DEEP_SEEK_VERIFY_FENCE=on 真拦 / off 全关）；走执行后 outcome 回调武装（noteToolOutcome），详见下方常量区。
  *   - PLAN_FIRST：首轮规划引导——顶层非计划模式下，用户首条 prompt 疑似非平凡实现任务时，引导先调 enter_plan_mode 规划（仅首轮一次）。
  *   - PHANTOM：空 content 守护（空包/纯崩溃）——既无实质文本又无 tool_calls 时注入重试（上限 PHANTOM_RETRY_MAX）。
@@ -104,8 +105,8 @@ const TODO_INCOMPLETE_MAX = 1;       // 整个 run 最多推 1 次（与 EARLY_F
 
 // —— 「改过代码但未验证」判据（VERIFY_UNPROVEN，T1 dry-run，施工单 2026-11-13 §2.2②）——
 //   语义最弱的第 5 类 interceptFinal 判定：本 run 改过代码文件（ok===true 的写工具、代码扩展名），
-//   收尾时既没有成功的验证命令、文案也没交代验证情况 → 记一次 hit。默认 dry 档只记账不推轮
-//   （would_fire 数据收一周后由 Gate 决策矩阵裁定是否切 on）；off 档完全不判定。
+//   收尾时既没有成功的验证命令、文案也没交代验证情况 → 记一次 hit。默认 on 档真拦推轮
+//   （2027-01-01 Gate 裁决转正：would_fire 率 50.0%、免责 0.0%，照 §5 决策矩阵切；dry 档保留可 env 显式回退）；off 档完全不判定。
 //   ★ 已知漏洞故意留着（§2.3 原文）：isVerifyCommand 对 `echo "test"` 这类假命令同样放行——
 //     方向是「宁多认、少拦」（与降噪目标一致，代价是多放过一些应拦场景），不是 bug，勿顺手收紧。
 const VERIFY_FENCE = "⟦DSC:VERIFY_UNPROVEN⟧";
