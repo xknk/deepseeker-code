@@ -44,12 +44,16 @@ delete process.env.ZHIPU_AUX_MODEL;
 //   桩漏接绝不外呼，且请求打哪家可从 URL 端口直接判（⑤ 分流判据）
 delete process.env.DEEP_SEEK_PROVIDER;
 process.env.DEEP_SEEK_API_URL = "http://127.0.0.1:9";
+// ★ #27 借眼睛：本文件钉路由行为基线（出站请求数逐次断言）——400/1210 贴图用例若开转述，眼睛调用
+//   会打到同一 fetch 桩把计数冲爆（借眼睛行为由 vision-relay.test.ts 专钉），此处硬关。
+process.env.DEEP_SEEK_VISION_RELAY = "0";
 process.env.ZHIPU_API_KEY = "test-zhipu-key";
 process.env.ZHIPU_API_URL = "http://127.0.0.1:10";
 
 const TEARDOWN_ENV_KEYS = [
     "DEEPSEEKER_CODE_DATA_DIR", "WORKSPACE_ROOT", "DEEP_SEEK_PROVIDER",
     "ZHIPU_API_KEY", "ZHIPU_API_URL", "DEEP_SEEK_API_URL", "DEEP_SEEK_API_KEY",
+    "DEEP_SEEK_VISION_RELAY",
 ];
 after(() => {
     for (const k of TEARDOWN_ENV_KEYS) delete process.env[k];

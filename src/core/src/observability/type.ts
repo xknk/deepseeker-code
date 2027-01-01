@@ -28,6 +28,7 @@ export type TraceEventType =
     | "llm.response"            // LLM 响应：收到大模型的回复（含 Token 消耗等）
     | "llm.error"               // LLM 调用失败：网络/模型/配置等导致本轮推理未返回
     | "llm.visionDowngraded"    // 视觉自学习降级：端点拒绝图片输入（400）→ 记能力 + 折叠为文本重试
+    | "llm.visionRelay"         // ★ #27 借眼睛：自动转述一批图（metadata: eye/n/ok/failKind/durationMs；入站点与 400 分支共用）
     | "llm.contextDowngraded"   // 上下文超长降级：API 400 context_length_exceeded → 强制压缩后重试本轮（缓存塌方治理 M1，2026-11-04）
     | "context.check"           // 窗口治理判定：仅 decision≠noop 的轮发，压缩/衰减归因数据源（缓存塌方治理 M1，2026-11-04）
     | "context.decay"           // 窗口治理免费衰减生效：老工具结果折叠前后 token 快照（缓存塌方治理 M1，2026-11-04）
@@ -100,6 +101,10 @@ export interface TraceBase {
         // 400 类端点拒绝定位毒消息的地面真值：每条消息 role/tool_calls 配对 id/内容形态与长度/扩展字段，
         // 串接截断 1600。离线用盘上数据重建全 200、活对象才 400 的教训：没有形状指纹只能黑盒猜。
         msgShape?: string;
+        // —— #27 借眼睛（llm.visionRelay 随附，2027-01-01）——
+        eye?: string;                    // 眼睛模型 id（计价/归因）
+        relayN?: number;                 // 本批转述图数（durationMs 复用既有字段）
+        failKind?: 'config' | 'call';    // 失败归类（ok:false 时）
     };
     // 商业级大模型 Agent 上下文可观测性的灵魂计费数据资产
     usage?: {
@@ -181,4 +186,8 @@ export type UIEvent =
     | { type: 'model.plan_override'; model: string; sessionModel: string }
     /** ★ #28 卡 7（2026-12-31）：计划期模型不可用已自动退回会话模型。仅在真的退化时发——
      *  客户端只渲染词表行、不复刻触发判断。 */
-    | { type: 'model.plan_fallback'; planModel: string; sessionModel: string; reasonCode: string };
+    | { type: 'model.plan_fallback'; planModel: string; sessionModel: string; reasonCode: string }
+    /** ★ #27 借眼睛：开始批量转述（成功无事件——转述文本自身作为消息文本可见）。 */
+    | { type: 'vision.relay.start'; eye: string; n: number }
+    /** ★ #27 借眼睛：转述失败（failKind 分流：config=结构性没眼睛 / call=运行时失败），两类都必须有 UI 行（失败不静默）。 */
+    | { type: 'vision.relay.failed'; failKind: 'config' | 'call'; reason: string; model: string };

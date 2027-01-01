@@ -24,6 +24,9 @@ import {
 } from "../guard.ts";
 import { isVisionEnabled, MAX_IMAGE_BYTES } from "@/session/contentParts.ts";
 import { fsT } from "./strings/fsStrings.ts";   // ★ #15 屏显串双语（2026-12-03）：结果/审批串查词表，schema description 保持模型面中文
+import { visionT } from "./strings/visionStrings.ts";   // ★ #27 借眼睛：read_image 转述结果/失败双语串
+import { resolveVisionRelayModel, isVisionRelayEnabled, isSessionRelayBlocked, noteRelayFailure, noteRelaySuccess, relayImage } from "@/agent/visionRelay.ts";
+import { emitTrace } from "@/observability/trace.ts";
 import { isSensitivePath } from "../sensitivePaths.ts";
 import { renameWithRetry } from "@/common/fsRetry.ts";
 import { maskSecretsInContent } from "../privacyMask.ts";
@@ -1057,7 +1060,7 @@ export const fsTools: CustomTool[] = [
             },
             safetyLevel: ToolSafetyLevel.SAFE,
             isSync: true,
-            async execute(args: { path: string }) {
+            async execute(args: { path: string }, ctx: ToolContext) {
                 try {
                     // 与 read_file 同一读入口：跨界读放行、敏感凭证文件硬拒（防把 .env 伪装成图片读出）
                     const absPath = resolveReadablePath(args.path);
@@ -1073,8 +1076,27 @@ export const fsTools: CustomTool[] = [
                         return toolFailure(fsT().imageTooLarge((st.size / 1024 / 1024).toFixed(1), Math.round(MAX_IMAGE_BYTES / 1024 / 1024)));
                     }
 
-                    // vision 关闭时不发无谓的 400 探底：能力闸先拦（乐观直发 + 400 自学习降级仍兜底误判场景）
+                    // vision 关闭时不发无谓的 400 探底：能力闸先拦 → #27 借眼睛：不再直接拒，
+                    //   自动借眼睛转述成文字（成功=content 返回转述文本、不带 images；失败=两新键带原因）。
+                    //   开关关（DEEP_SEEK_VISION_RELAY=0）保持现状行为逐字节不变（imageNoVision 拒）。
                     if (!isVisionEnabled()) {
+                        const bufFail = await fs.readFile(absPath).catch(() => null);
+                        const dataUrlFail = bufFail ? `data:${mime};base64,${bufFail.toString("base64")}` : null;
+                        if (isVisionRelayEnabled() && dataUrlFail && !isSessionRelayBlocked(ctx.sessionId)) {
+                            const eye = resolveVisionRelayModel(ctx.model);
+                            if (eye) {
+                                void emitTrace({ sessionId: ctx.sessionId, eventType: 'llm.visionRelay', metadata: { depth: ctx.depth, ok: true, eye, relayN: 1, model: ctx.model } }).catch(() => { });
+                                const r = await relayImage(eye, dataUrlFail, { signal: ctx.abortSignal, onAuxUsage: ctx.onAuxUsage });
+                                if (r.ok) {
+                                    noteRelaySuccess(ctx.sessionId);
+                                    return { content: visionT().imageRelayedOk(args.path, eye) + r.text, status: 'success' };
+                                }
+                                noteRelayFailure(ctx.sessionId, r.failKind);
+                                return toolFailure(visionT().imageRelayFail(args.path, r.reason));
+                            }
+                            noteRelayFailure(ctx.sessionId, 'config');
+                            return toolFailure(visionT().imageRelayFail(args.path, "no relay-capable model"));
+                        }
                         return toolFailure(fsT().imageNoVision(args.path));
                     }
 

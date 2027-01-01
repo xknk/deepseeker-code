@@ -22,20 +22,27 @@
  */
 import { createHash } from "node:crypto";
 import { Msg } from "@/session/contextCore.ts";
-import { WirePart } from "@/session/contentParts.ts";
+import { WirePart, imageUrlsOf, archivePathOf, hasRelayPart, VISION_RELAY_PREFIX } from "@/session/contentParts.ts";
 import { resolveProviderForModel } from "@/llm/providerRoute.ts";
 import { activeProvider } from "@/llm/model.ts";
 import { peekVisionCapability } from "@/llm/visionCapability.ts";
 import type { ProviderStreamChunk, ProviderUsage } from "@/llm/provider.ts";
 import type { AuxUsageReporter } from "./type.ts";
 
-/** 转述 part 前缀（wire 形态标记，卡 B）：前端画法/折叠/互斥取舍都按它识别。 */
-export const VISION_RELAY_PREFIX = "⟦DSC:VISION_RELAY⟧";
+export { VISION_RELAY_PREFIX };
+
+/** run 级复用 memo：图标识（存档路径 | sha256 前 16 位）→ 转述文本（会话内存态，不落盘）。 */
+export type VisionRelayMemo = Map<string, string>;
 
 /** 每 run 总转述调用封顶（写死不设 env——防误配放大花费，规格 §八.5）。 */
 export const VISION_RELAY_RUN_BUDGET = 5;
 /** 单批并行转述并发上限（规格 §八.7；flash 限频未知，保守起步）。 */
 export const VISION_RELAY_POOL = 3;
+/** 历史图转述上限（卡 C2，拍板②默认 3；env DEEP_SEEK_VISION_RELAY_MAX 可调）。函数形态：调用时读 env。 */
+export const VISION_RELAY_HISTORY_MAX = (): number => {
+    const n = Number(process.env.DEEP_SEEK_VISION_RELAY_MAX);
+    return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 3;
+};
 /** 会话级调用类连败上限：连败 N 次后本会话不再自动读图（防雪崩烧钱，卡 D）。 */
 export const VISION_RELAY_SESSION_FAIL_CAP = 3;
 
@@ -120,8 +127,47 @@ export const relayImage = async (
     return { ok: true, text: trimmed };
 };
 
-/** run 级复用 memo：图标识（存档路径 | sha256 前 16 位）→ 转述文本（会话内存态，不落盘）。 */
-export type VisionRelayMemo = Map<string, string>;
+/** run 级转述状态（runAgent 每 run 建、跨轮共享；streamInference 400 分支消费）。 */
+export type VisionRelayRunState = {
+    /** 图标识 → 转述文本（同 run 不重复花钱）； */
+    memo: VisionRelayMemo;
+    /** run 总调用封顶（写死 5，卡 B 拍板②）； */
+    budget: { left: number };
+    /** 调用类失败后本 run 是否已重试过 1 次（卡 D：每 run 重试 1 次）； */
+    relayRetried: boolean;
+};
+export const createVisionRelayRunState = (): VisionRelayRunState => ({
+    memo: new Map(),
+    budget: { left: VISION_RELAY_RUN_BUDGET },
+    relayRetried: false,
+});
+
+// ———— 会话级封锁（卡 D：配置类本会话不重试；调用类连败 3 次改直接提示）————
+const relayBlockedSessions = new Set<string>();
+const relayCallFailStreak = new Map<string, number>();
+/** 本会话是否已封锁自动读图（三处接线点共用判定）。 */
+export const isSessionRelayBlocked = (sessionId: string): boolean => relayBlockedSessions.has(sessionId);
+/** 记一次失败：配置类→封锁本会话；调用类→连败计数，达 CAP 封锁。 */
+export const noteRelayFailure = (sessionId: string, failKind: "config" | "call"): void => {
+    if (failKind === "config") { relayBlockedSessions.add(sessionId); return; }
+    const n = (relayCallFailStreak.get(sessionId) ?? 0) + 1;
+    relayCallFailStreak.set(sessionId, n);
+    if (n >= VISION_RELAY_SESSION_FAIL_CAP) relayBlockedSessions.add(sessionId);
+};
+/** 记一次成功：清连败与封锁（网络恢复后自动复活）。 */
+export const noteRelaySuccess = (sessionId: string): void => {
+    relayCallFailStreak.delete(sessionId);
+    relayBlockedSessions.delete(sessionId);
+};
+/** 测试复位（进程内存态，沙盒隔离用）。 */
+export const _resetRelaySessionStateForTest = (): void => {
+    relayBlockedSessions.clear();
+    relayCallFailStreak.clear();
+};
+
+/** 配置类失败时给模型的占位（模型面串，中文写死不进词表——防它编，卡 D）。 */
+export const VISION_RELAY_UNKNOWN_NOTE =
+    "[图片存在但内容未知：自动读图未成功（当前没有可用的视觉模型），不要猜测图片内容；如需图片信息请用户直接描述，或换能看图的模型后重试]";
 
 /** 图标识：存档路径优先，无路径按 base64 内容哈希（规格 §八.6）。 */
 export const relayKeyOf = (dataUrl: string, archivePath?: string): string => {
@@ -131,15 +177,15 @@ export const relayKeyOf = (dataUrl: string, archivePath?: string): string => {
 };
 
 /**
- * 并行转述一批图（并发 ≤3，卡 A）：带 memo 复用（命中零调用零花费）、run 预算封顶（超出预算的图
- * 返回调用类失败「超出本轮转述预算」——与真实调用失败同一占位出口）。结果顺序与入参一一对应。
+ * 并行转述一批图（并发 ≤3，卡 A）：带 memo 复用（命中零调用零花费）、预算盒扣减（调用数 > 剩余预算的图
+ * 返回调用类失败「超出本轮转述预算」）。结果顺序与入参一一对应。
  */
 export const relayImagesPool = async (
     items: { dataUrl: string; archivePath?: string }[],
-    opts: { eye: string; memo?: VisionRelayMemo; budgetLeft?: number; signal?: AbortSignal; onAuxUsage?: AuxUsageReporter },
+    opts: { eye: string; memo?: VisionRelayMemo; budget?: { left: number }; signal?: AbortSignal; onAuxUsage?: AuxUsageReporter },
 ): Promise<RelayResult[]> => {
     const memo = opts.memo;
-    let budget = opts.budgetLeft ?? VISION_RELAY_RUN_BUDGET;
+    const budget = opts.budget ?? { left: VISION_RELAY_RUN_BUDGET };
     const results: RelayResult[] = new Array(items.length);
     let cursor = 0;
     const worker = async (): Promise<void> => {
@@ -149,8 +195,8 @@ export const relayImagesPool = async (
             const key = relayKeyOf(dataUrl, archivePath);
             const hit = memo?.get(key);
             if (hit !== undefined) { results[i] = { ok: true, text: hit }; continue; }
-            if (budget <= 0) { results[i] = { ok: false, failKind: "call", reason: "超出本轮转述预算" }; continue; }
-            budget--;
+            if (budget.left <= 0) { results[i] = { ok: false, failKind: "call", reason: "超出本轮转述预算" }; continue; }
+            budget.left--;
             const r = await relayImage(opts.eye, dataUrl, { signal: opts.signal, onAuxUsage: opts.onAuxUsage });
             if (r.ok && memo) memo.set(key, r.text);
             results[i] = r;
@@ -158,4 +204,40 @@ export const relayImagesPool = async (
     };
     await Promise.all(Array.from({ length: Math.min(VISION_RELAY_POOL, Math.max(1, items.length)) }, worker));
     return results;
+};
+
+// ———— 400 降级分支的收集器（卡 C2：本轮全转 + 历史 RELAY_MAX 张）————
+
+/** 一张待转述的图（归属消息引用 + 图 URL + 可用存档路径）。 */
+export type RelayTarget = { msg: any; dataUrl: string; archivePath?: string };
+
+/**
+ * 从消息数组收集转述对象（卡 C2 判定伪码的落地）：
+ * - current：最后一条 user 消息（触发 400 的本轮）里的全部图（用户正等着这个答案）；已带转述 part 的消息跳过；
+ * - historical：更早的含图 user 消息（无转述 part），按新→旧取最近 historyLimit 张（DEEP_SEEK_VISION_RELAY_MAX，默认 3）；
+ *   更早的图不收（发重试后由折叠占位「历史图片未转述」口径落地）。
+ */
+export const collectRelayTargets = (messages: any[], historyLimit: number): { current: RelayTarget[]; historical: RelayTarget[] } => {
+    let lastUserIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i]?.role === "user") { lastUserIdx = i; break; }
+    }
+    const current: RelayTarget[] = [];
+    if (lastUserIdx >= 0 && !hasRelayPart(messages[lastUserIdx]?.content)) {
+        const p = archivePathOf(messages[lastUserIdx]?.content);
+        for (const url of imageUrlsOf(messages[lastUserIdx]?.content)) {
+            current.push({ msg: messages[lastUserIdx], dataUrl: url, archivePath: p });
+        }
+    }
+    const historical: RelayTarget[] = [];
+    for (let i = lastUserIdx - 1; i >= 0 && historical.length < historyLimit; i--) {
+        const m = messages[i];
+        if (m?.role !== "user" || !Array.isArray(m.content) || hasRelayPart(m.content)) continue;
+        const p = archivePathOf(m.content);
+        for (const url of imageUrlsOf(m.content)) {
+            if (historical.length >= historyLimit) break;
+            historical.push({ msg: m, dataUrl: url, archivePath: p });
+        }
+    }
+    return { current, historical };
 };

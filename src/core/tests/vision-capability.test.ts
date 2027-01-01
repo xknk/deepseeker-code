@@ -22,6 +22,7 @@ process.env.DEEP_SEEK_API_KEY ??= "test-key"; // client 构造需要非空 key�
 delete process.env.DEEP_SEEK_PROVIDER;        // 默认 provider = deepseek（fetch 桩测的就是这条路径）
 delete process.env.DEEP_SEEK_VISION;          // 判定链测试前提：env 不抢优先级
 process.env.DEEP_SEEK_API_URL = "http://127.0.0.1:9"; // 本地不可达：桩漏接也绝不外呼真实 API
+process.env.DEEP_SEEK_VISION_RELAY = "0"; // ★ #27 本文件钉「无借眼睛」的降级基线（现状口径：400→折叠重试，stub 恰 2 次）；借眼睛行为由 vision-relay.test.ts 端到端钉
 
 const {
     peekVisionCapability, learnVisionCapability,

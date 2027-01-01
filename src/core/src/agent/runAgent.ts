@@ -17,6 +17,7 @@ import OpenAI from "openai";
 import { statSync } from "node:fs";   // ★ #30：方案文件实况闭包（PLAN_WRAP 触发轮 O(1) 读 size）
 import { appendMessage, appendMessages, appendEvent } from "@/session/transcript.ts";
 import { claimSessionInbox, flushLeftoverToTranscript } from "./inbox.ts";
+import { createVisionRelayRunState } from "./visionRelay.ts";
 import { clearQueuedWake } from "./agentWake.ts";
 import { createUUID } from "@/common/index.ts";
 import { estimateTokens } from "@/session/contextCore.ts";
@@ -367,6 +368,8 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
             // ★ M1（缓存塌方治理，2026-11-04）：本轮窗口治理判定快照——ensureFitsWindow 每轮必经
             //   onWindowCheck 产出（含 noop，全路径覆盖），随下方 streamInference 的 llm.request 落 trace 三值。
             let lastWindowCheck: WindowCheckInfo | undefined;
+            // ★ #27 借眼睛：run 级转述状态（memo/预算盒跨轮共享；每 run 新建，跨 run 不复用预算）
+            const relayState = createVisionRelayRunState();
             // ★ 压缩后 400 恢复重试的快照（2026-12-25「压缩完不干活」韧性）：窗口治理前留一份【结构】快照
             //   （纯引用拷贝，零内容成本）——压缩把 messageArr 重排/裁剪后，若紧随的请求被端点 400 拒
             //   （4955399f 实证：压缩提交成功→请求 12 条消息被拒「messages 参数非法」→170 轮 run 即死），
@@ -454,6 +457,8 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
                 onUIEvent: options.onUIEvent,
                 onAuxUsage: reportAuxUsage,
                 windowCheck: lastWindowCheck,
+                // ★ #27 借眼睛：run 级转述状态（memo + 预算盒跨轮共享；每 run 新建——跨 run 不复用预算）
+                visionRelayState: relayState,
                 // ★ 卡 7（2026-12-31）：计划期模型退化三件套透传（serve 层按 planMode 命中才传；缺省 undefined 全关零变化）。
                 //   onPlanFallback 缺省闭包同步本 run 的 effectiveModel + ledger 计价键（usageLog/provider 解析/
                 //   校准写回全部跟实际模型；退化前 plan 模型零成功 usage，无账目分段污染）。

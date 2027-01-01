@@ -14,8 +14,10 @@ import { getOrCreateSessionId } from "@/session/store.ts"
 import { appendMessage } from "@/session/transcript.ts";
 import { buildContextMessages } from "@/session/content.ts";
 import { Msg } from "@/session/contextCore.ts";
-import { toIngestContents, WirePart } from "@/session/contentParts.ts";
+import { toIngestContents, WirePart, appendRelayPart } from "@/session/contentParts.ts";
 import { ensureVisionCacheLoaded } from "@/llm/visionCapability.ts";
+import { resolveVisionRelayModel, isVisionRelayEnabled, isSessionRelayBlocked, noteRelayFailure, noteRelaySuccess,
+         relayImagesPool, VISION_RELAY_UNKNOWN_NOTE, type RelayResult } from "@/agent/visionRelay.ts";
 import { emitTrace } from "@/observability/trace.ts";
 import { TraceBase, UIEvent } from "@/observability/type.ts";
 import { withAgentTraceScope } from "@/observability/sentryTrace.ts";
@@ -261,13 +263,54 @@ const handleUnifiedChatRun = async (
     // ★ 零配置多模态：vision 判定（toIngestContents 入站降级）前先关掉能力缓存启动竞态窗口。
     await ensureVisionCacheLoaded();
     const { wire: userContent, archive: archiveContent } = toIngestContents(inbound.content, inbound.attachments, effectiveModel);
+    // ★ #27 借眼睛（卡 C1，2027-01-01）：入站已降级（本模型盲 + 带图）→ 框架层自动借眼睛转述，每次必走。
+    //   成功：转述按卡 B 塞回原消息（archive 升级带 ⟦DSC:VISION_RELAY⟧ part 后 appendMessage 落盘；
+    //   wire 纯 string 补拼接转述文本——本轮就能看到）；失败：按卡 D 两类出 UI 行 + 模型面占位。
+    //   开关关 / 会话封锁 / 没眼睛时行为与现状一致（不触发网络）。
+    //   记账：此处在 runLedger 构造之前，无 receipt 辅助账通道——usage 落 trace（llm.visionRelay）归因。
+    let inboundRelayNote: string | null = null;   // 给模型的占位（仅失败时）
+    let ingestArchive: typeof archiveContent = archiveContent;
+    let ingestWire: typeof userContent = userContent;
+    // 本块内 UI 出口（与下方 onUIEvent 常量同款表达式；彼时它还未定义）
+    const relayEmitUI = (evt: UIEvent) => (opts?.onUIEvent ?? ((e: UIEvent) => sseWrite?.(e)))(evt);
+    if (typeof userContent === "string" && userContent !== inbound.content && inbound.attachments?.length
+    && isVisionRelayEnabled() && !isSessionRelayBlocked(sessionId)) {
+    const eye = resolveVisionRelayModel(effectiveModel);
+    const urls = inbound.attachments.filter((a) => /^image\//.test(a?.mime || "") && a.base64).map((a) => ({
+    dataUrl: `data:${a.mime};base64,${a.base64}`,
+    archivePath: a.path,
+    }));
+    if (eye && urls.length > 0) {
+    try { relayEmitUI({ type: 'vision.relay.start', eye, n: urls.length }); } catch { /* UI 旁路 */ }
+    const t0 = Date.now();
+    const results = await relayImagesPool(urls, { eye, memo: new Map(), signal: abortSignal });
+    const oks = results.filter((r) => r.ok) as Extract<RelayResult, { ok: true }>[];
+    const fail = results.find((r) => !r.ok) as Extract<RelayResult, { ok: false }> | undefined;
+    if (oks.length > 0) {
+    noteRelaySuccess(sessionId);
+    const relayText = oks.map((r, i) => `（图 ${i + 1}，已由 ${eye} 读取）\n${r.text}`).join("\n\n");
+    ingestArchive = appendRelayPart(archiveContent as any, eye, oks.map((r) => r.text).join("\n\n"));
+    ingestWire = `${userContent}\n\n${relayText}`;
+    emitTrace({ sessionId, eventType: 'llm.visionRelay', metadata: { depth: 0, ok: true, eye, relayN: urls.length, durationMs: Date.now() - t0, model: effectiveModel } }).catch(() => { });
+    } else if (fail) {
+    noteRelayFailure(sessionId, fail.failKind);
+    emitTrace({ sessionId, eventType: 'llm.visionRelay', metadata: { depth: 0, ok: false, failKind: fail.failKind, eye, relayN: urls.length, durationMs: Date.now() - t0, model: effectiveModel }, payload: { output: fail.reason } }).catch(() => { });
+                    try { relayEmitUI({ type: 'vision.relay.failed', failKind: fail.failKind, reason: fail.reason, model: eye }); } catch { /* UI 旁路 */ }
+    inboundRelayNote = fail.failKind === 'config' ? VISION_RELAY_UNKNOWN_NOTE : null;
+    }
+    } else if (!eye) {
+    noteRelayFailure(sessionId, 'config');
+    try { relayEmitUI({ type: 'vision.relay.failed', failKind: 'config', reason: `no relay-capable model for ${effectiveModel}`, model: effectiveModel }); } catch { /* UI 旁路 */ }
+    inboundRelayNote = VISION_RELAY_UNKNOWN_NOTE;
+    }
+    }
     try {
         // ★ R-1：setup（buildContextMessages / appendMessage 等）原在 runWithSessionContext 的 try 之外，
         //   磁盘 EACCES/EIO 等会逃逸到 createServer 外层 catch（发 eventType:'error' 而非 type:'final'），
         //   致前端永久卡 busy。现统一纳入 try，异常时补发 final。
         const fullMessages: Msg[] = await buildContextMessages(
             sessionId,
-            { role: "user", content: userContent },
+            { role: "user", content: ingestWire },
             sysPrompt,
             effectiveModel, // ★ vision 自动判定与实际请求模型同源（末层 provider 兜底，见上方 effectiveModel 注释）；计划期模型覆盖后（方案 A）
             // ★ 本轮生效的工作窗口（宿主覆写 / eval 旋钮优先，与下方传给 runAgent 的 modelWindow 同一表达式）：
@@ -284,7 +327,11 @@ const handleUnifiedChatRun = async (
         await dispatch('SessionStart', { sessionId, cwd: process.cwd() }).catch(() => { });
         // ★ 清扫泄漏的原子写 .tmp（进程被杀 / 超时熔断残留在项目内的临时文件）。fire-and-forget，绝不阻塞会话启动。
         void sweepStaleAtomicTmp().catch(() => { });
-        await appendMessage({ sessionId, role: 'user', content: archiveContent })
+        await appendMessage({ sessionId, role: 'user', content: ingestArchive })
+        // ★ #27 卡 D：转述失败（配置类）时给模型补「不要猜测」占位消息（紧随入站消息）
+        if (inboundRelayNote) {
+            await appendMessage({ sessionId, role: 'user', content: inboundRelayNote });
+        }
 
         // ★ 本轮是否已流式产出正文（text.delta）。若否，final.text 是压缩超窗/模型 400/中止等「首字符前终结」
         //   路径下唯一的用户可见消息载体——转发时不可清空，否则 CLI 静默无输出（"卡住后再次对话无任何输出"）。

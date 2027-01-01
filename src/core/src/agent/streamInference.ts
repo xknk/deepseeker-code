@@ -24,8 +24,12 @@ import type { ProviderUsage } from "@/llm/provider.ts";
 import { ensureFitsWindow } from "./truncate.ts";
 import { appendMessage } from "@/session/transcript.ts";
 import { estimateTokens } from "@/session/contextCore.ts";
-import { msgText, collapseToText, VISION_DEGRADE_NOTE } from "@/session/contentParts.ts";
+import { msgText, collapseToText, VISION_DEGRADE_NOTE, hasImagePart, appendRelayPart } from "@/session/contentParts.ts";
 import { learnVisionCapability } from "@/llm/visionCapability.ts";
+import { resolveVisionRelayModel, isVisionRelayEnabled, isSessionRelayBlocked, noteRelayFailure, noteRelaySuccess,
+         collectRelayTargets, relayImagesPool, createVisionRelayRunState, VISION_RELAY_UNKNOWN_NOTE,
+         VISION_RELAY_HISTORY_MAX, type VisionRelayRunState, type RelayResult } from "./visionRelay.ts";
+import { updateMessageContent } from "@/session/transcript.ts";
 import { getPlanModelFallbackReason, setPlanModelFallback, planModelPreflightNoKey, reasonCodeOfStatus } from "@/llm/planModelFallback.ts";
 import { PROVIDER_KEY_ENV } from "@/llm/providerEnv.ts";
 import { errCodeOf } from "@/llm/providers/shared/errors.ts";
@@ -191,6 +195,9 @@ export type StreamInferenceContext = {
     planModelOverride?: boolean;
     sessionModel?: string;
     onPlanFallback?: (info: { planModel: string; sessionModel: string; reasonCode: string }) => void;
+    /** ★ #27 借眼睛：run 级转述状态（memo + 预算盒，跨轮共享；runAgent 每 run 建一个注入）。
+     *  缺省首次用时自动建（单轮调用方兼容）；传引用则跨轮/跨调用共享。 */
+    visionRelayState?: VisionRelayRunState;
 };
 
 /**
@@ -212,6 +219,8 @@ const withNudgeTail = (base: Msg[], nudge: { role: string; content: string } | n
  * 三道有限重试（idle stall / API 瞬时 / context_length 降级）均内置；耗尽或不可重试异常 → return error/aborted。
  */
 export const streamInference = async function* (ctx: StreamInferenceContext): AsyncGenerator<AgentEvent, InferenceResult> {
+    // ★ #27 借眼睛：run 级转述状态（memo/预算盒跨轮共享——runAgent 注入同一引用；单轮调用方自动建）
+    let visionRelayState: VisionRelayRunState | undefined = ctx.visionRelayState;
     const { message, nudgeMsg, sessionId, depth, round, startTime, userDecisionSource, llmDecisionSource,
         signal, cleanedToolSchemas, thinkingLevel, events, keepRecentUnits, compactRatio, modelWindow,
         toolsTokens = 0, windowCheck,
@@ -483,19 +492,93 @@ export const streamInference = async function* (ctx: StreamInferenceContext): As
                     chatTrace?.end({ error: streamErr, note: 'context_downgrade' });
                     continue;
                 }
-                // ★ 视觉自学习降级（零配置多模态）：乐观直发图片 → 端点 400 不支持图片输入 →
-                //   按生效模型记住能力（visionCapability）+ 全部 image part 折叠为文本占位 + 立即重试一次。
-                //   前提安全：该 400 从 provider 的 create() 抛出（流开始前），此刻必然 noOutputYet、
-                //   零 chunk 已 yield → 重试对用户完全不可见。最多一次（visionDegradedThisRound）；
-                //   折叠的是 message 数组槽位（ctx 契约：引用共享原地修改主循环可见）→ 本 run 后续工具轮
-                //   不再二次 400；transcript 归档原件（含图）不受影响；下一轮 buildContextMessages 经
-                //   enforceVisionGate 按缓存 false 折叠历史——跨 run 行为自动一致。
+                // ★ 视觉自学习降级（零配置多模态）+ #27 借眼睛（2027-01-01 卡 C2）：乐观直发图片 → 端点 400
+                //   不支持图片输入 → 按生效模型记住能力 + 自动借眼睛把图转述成文字塞回原消息 → 重试一次。
+                //   前提安全不变：该 400 从 provider 的 create() 抛出（流开始前），此刻必然 noOutputYet、
+                //   零 chunk 已 yield → 重试对用户完全不可见。折叠语义不变：折叠的是 message 数组槽位
+                //   （ctx 契约：引用共享原地修改主循环可见）→ 本 run 后续工具轮不再二次 400；transcript
+                //   归档原件（含图）经 appendRelayPart 保留；下一轮 buildContextMessages 经
+                //   enforceVisionGate 按缓存 false 折叠历史（转述文本随消息文本存活，卡 B）。
+                //   切换逻辑（拍板②）：本轮图全部转 + 历史图取最近 RELAY_MAX 张（无转述的）+ 每 run 封顶
+                //   budget.left（写死 5 不设 env）；并发 ≤3；失败分两类（卡 D）：配置类→模型占位防编 +
+                //   本会话封锁；调用类→带原因 UI 行，本 run 重试 1 次，会话连败 3 次封锁。
                 if (routed.isImageUnsupportedError(streamErr) && noOutputYet && !visionDegradedThisRound) {
                     // ★ 卡 7：effModel 已改函数，能力缓存按模型 id 取当前值
                     learnVisionCapability(effModel(), false);   // 内存同步生效（重试前即见），落盘异步
-                    for (let i = 0; i < message.length; i++) message[i] = collapseToText(message[i], VISION_DEGRADE_NOTE) as Msg;
-                    inferenceMessages = withNudgeTail(message, nudgeMsg);   // 重算请求视图（nudge ephemeral 副本）
                     visionDegradedThisRound = true;
+                    const relay = visionRelayState ?? createVisionRelayRunState();
+                    visionRelayState = relay;
+                    const eye = resolveVisionRelayModel(effModel());
+                    if (eye && !isSessionRelayBlocked(sessionId)) {
+                        const { current, historical } = collectRelayTargets(message, VISION_RELAY_HISTORY_MAX());
+                        const targets = [...current, ...historical];
+                        if (targets.length > 0) {
+                            yield { type: 'vision.relay.start', eye, n: targets.length };
+                            console.warn(`🔍 正在借 ${eye} 读图（${targets.length} 张）...`);
+                            const t0 = Date.now();
+                            const results = await relayImagesPool(
+                                targets.map((t) => ({ dataUrl: t.dataUrl, archivePath: t.archivePath })),
+                                { eye, memo: relay.memo, budget: relay.budget, signal, onAuxUsage: ctx.onAuxUsage },
+                            );
+                            // 成功：塞回原消息（内存原地 + transcript 原行更新——转述已算「该消息文本的一部分」，
+                            // 后续轮与下一 run 的 enforceVisionGate 按 wire 能力互斥取舍，不重复转述）
+                            const succeededIdx: number[] = [];
+                            let configFailReason: string | null = null;
+                            let callFailReason: string | null = null;
+                            results.forEach((r, i) => {
+                                if (r.ok) succeededIdx.push(i);
+                                else if (r.failKind === 'config' && !configFailReason) configFailReason = r.reason;
+                                else if (r.failKind === 'call' && !callFailReason) callFailReason = r.reason;
+                            });
+                            // 同一消息多图：成功转述按消息分组合并成一段再挂（appendRelayPart 每消息只挂
+                            // 一个转述 part——逐张调用会因幂等短路丢掉第 2+ 张的文本）
+                            const textsByMsg = new Map<any, string[]>();
+                            for (const i of succeededIdx) {
+                                const arr = textsByMsg.get(targets[i].msg) ?? [];
+                                arr.push((results[i] as any).text);
+                                textsByMsg.set(targets[i].msg, arr);
+                            }
+                            for (const [msg, texts] of textsByMsg) {
+                                const withRelay = appendRelayPart(msg, eye, texts.join("\n\n"));
+                                if (withRelay !== msg && Array.isArray(msg.content)) {
+                                    msg.content = (withRelay as any).content;   // 引用共享：原地写回主循环可见
+                                    if (msg.id) void updateMessageContent(sessionId, msg.id, msg.content);   // fire-and-forget
+                                }
+                            }
+                            if (succeededIdx.length > 0) noteRelaySuccess(sessionId);
+                            // 失败归类（两类都必须有 UI 行——失败不静默；占位/重试策略按卡 D）
+                            if (configFailReason) {
+                                noteRelayFailure(sessionId, 'config');
+                                events({ sessionId, eventType: 'llm.visionRelay', metadata: { depth, ok: false, failKind: 'config', eye, relayN: targets.length, durationMs: Date.now() - t0, model: effModel() }, payload: { output: configFailReason } });
+                                try { ctx.onUIEvent?.({ type: 'vision.relay.failed', failKind: 'config', reason: configFailReason, model: eye }); } catch { /* UI 旁路 */ }
+                            } else if (callFailReason) {
+                                noteRelayFailure(sessionId, 'call');
+                                events({ sessionId, eventType: 'llm.visionRelay', metadata: { depth, ok: false, failKind: 'call', eye, relayN: targets.length, durationMs: Date.now() - t0, model: effModel() }, payload: { output: callFailReason } });
+                                try { ctx.onUIEvent?.({ type: 'vision.relay.failed', failKind: 'call', reason: callFailReason, model: eye }); } catch { /* UI 旁路 */ }
+                            } else {
+                                events({ sessionId, eventType: 'llm.visionRelay', metadata: { depth, ok: true, eye, relayN: targets.length, durationMs: Date.now() - t0, model: effModel() } });
+                            }
+                        }
+                    } else if (!eye) {
+                        // 没有可用眼睛（含开关关之外的结构性缺眼睛）：配置类失败——占位防编 + UI 行 + 本会话封锁。
+                        // 开关关（DEEP_SEEK_VISION_RELAY=0）时 resolveVisionRelayModel 也回 null——但那是「用户主动
+                        // 退出」，行为须与现状逐字节一致：不封锁、不发新 UI 行，只按旧口径折叠。
+                        if (isVisionRelayEnabled()) {
+                            noteRelayFailure(sessionId, 'config');
+                            try { ctx.onUIEvent?.({ type: 'vision.relay.failed', failKind: 'config', reason: `no relay-capable model for ${effModel()}`, model: effModel() }); } catch { /* UI 旁路 */ }
+                        }
+                    }
+                    // 重试 wire：全部 image part 折叠为占位（成功图的转述文本已在 msgText 拼接结果里，
+                    // collapseToText 转述优先不再叠加 VISION_DEGRADE_NOTE；历史图无转述的吃占位「图片未送达」）
+                    for (let i = 0; i < message.length; i++) {
+                        if (isVisionRelayEnabled() && isSessionRelayBlocked(sessionId) && Array.isArray(message[i]?.content) && hasImagePart(message[i].content)) {
+                            // 本会话已封锁（配置类/连败）：图的位置放「内容未知不要猜测」占位（防模型编，卡 D）
+                            message[i] = { ...message[i], content: collapseToText(message[i], VISION_RELAY_UNKNOWN_NOTE).content };
+                        } else {
+                            message[i] = collapseToText(message[i], VISION_DEGRADE_NOTE) as Msg;
+                        }
+                    }
+                    inferenceMessages = withNudgeTail(message, nudgeMsg);   // 重算请求视图（nudge ephemeral 副本）
                     events({
                         sessionId,
                         eventType: 'llm.visionDowngraded',

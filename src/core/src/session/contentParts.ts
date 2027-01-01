@@ -11,7 +11,9 @@
 import OpenAI from "openai";
 import { activeProvider } from "@/llm/model.ts";
 import { peekVisionCapability } from "@/llm/visionCapability.ts";
-import { VISION_RELAY_PREFIX } from "@/agent/visionRelay.ts";
+
+/** 转述 part 前缀（wire 形态标记，卡 B）：真源在此（visionRelay.ts 从本文件导入，避免循环依赖）。 */
+export const VISION_RELAY_PREFIX = "⟦DSC:VISION_RELAY⟧";
 
 /** 入站图片附件（webview/HTTP 随 UnifiedInboundMessage.attachments 携带）。 */
 export interface InboundAttachment {
@@ -130,6 +132,19 @@ export const toWireUserContent = (text: string, attachments?: InboundAttachment[
         ...accepted.map((p): WirePart => ({ type: "image_url", image_url: { url: p.url } })),
     ];
     return parts;
+};
+
+/** 报出 content 首个 image part 对应的存档路径（toWireUserContent 标签行的「存档: <path>」）。
+ *  多图共用首图路径（多图单消息罕见，路径线索用于 memo 复用与 400 收集，误配无害）。 */
+export const archivePathOf = (content: unknown): string | undefined => {
+    if (!Array.isArray(content)) return undefined;
+    for (const p of content as any[]) {
+        if (p?.type === "text" && typeof p.text === "string") {
+            const m = /存档: ([^\]｜\n]+)/.exec(p.text);
+            if (m) return m[1].trim();
+        }
+    }
+    return undefined;
 };
 
 /**
