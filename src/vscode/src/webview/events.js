@@ -221,6 +221,21 @@ switch (evt.type) {
         addInfo(S.evVisionDown(String(evt.model ?? "")));
         break;
       }
+      case "vision.relay.start": {
+        // ★ #27 借眼睛：开始批量转述（成功无事件——转述文本自身作为消息文本可见）
+        flush();
+        addInfo(S.visionRelayReading(String(evt.eye ?? ""), Number(evt.n ?? 0)));
+        break;
+      }
+      case "vision.relay.failed": {
+        // ★ #27 借眼睛：转述失败两类分流（config=没眼睛 / call=运行时失败）；
+        //   辅助模型段宿主侧拿不到（core 事件未带），恒空串
+        flush();
+        addInfo(evt.failKind === "config"
+          ? S.visionRelayNoEye(String(evt.model ?? ""), "")
+          : S.visionRelayCallFailed(String(evt.reason ?? "")));
+        break;
+      }
       case "model.plan_override": {
         // ★ 计划期模型覆盖提示（方案 A §2.6）：core 已完成命令层/env 层解析（单点），前端只渲染
         //   词表行、不复刻回退判断。触发条件（planMode + 已解析 + ≠会话模型）core 侧把关，缺一不来。

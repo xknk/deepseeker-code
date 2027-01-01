@@ -593,6 +593,17 @@ export const useChatState = (initialSessionId?: string, initialPlanMode?: boolea
                 // ★ 零配置多模态自学习：当前模型不支持图片，本轮已自动折叠为文本重试（能力已记住）
                 pushInfo(S.visionDowngraded(String(obj.model ?? "")));
                 break;
+            case "vision.relay.start":
+                // ★ #27 借眼睛：开始批量转述（成功无事件——转述文本自身作为消息文本可见）
+                pushInfo(S.visionRelayReading(String(obj.eye ?? ""), Number(obj.n ?? 0)));
+                break;
+            case "vision.relay.failed":
+                // ★ #27 借眼睛：转述失败两类分流（config=没眼睛 / call=运行时失败）；
+                //   辅助模型段宿主侧拿不到（core 事件未带），恒空串
+                pushInfo(obj.failKind === "config"
+                    ? S.visionRelayNoEye(String(obj.model ?? ""), "")
+                    : S.visionRelayCallFailed(String(obj.reason ?? "")));
+                break;
             default:
                 break;
         }

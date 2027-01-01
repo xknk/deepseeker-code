@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 
 // 跨包走相对路径（本文件在 src/core/tests/，不依赖 test-runner 的 cwd）。
 const { batchT } = await import("../../cli/src/batchStrings.ts");
+const { VISION_STRINGS } = await import("../src/tool/registry/strings/visionStrings.ts");
 
 /** 仓库根（tests → core → src → 根）。 */
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -84,6 +85,13 @@ describe("i18n parity — zh/en 两表键集双向相等", () => {
         const en = Object.keys(batchT("en"));
         assert.ok(zh.length >= 40, `batchStrings ZH 键数异常（${zh.length}）`);
         assertParity("cli/batchStrings.ts", zh, en);
+    });
+
+    it("core visionStrings.ts：zh ↔ en（#27 借眼睛：UI 5 键 + read_image 2 键；两宿主同名键镜像自本表）", () => {
+        const zh = Object.keys(VISION_STRINGS.zh);
+        const en = Object.keys(VISION_STRINGS.en);
+        assert.ok(zh.length >= 7, `visionStrings 键数异常（${zh.length}）`);
+        assertParity("core/visionStrings.ts", zh, en);
     });
 
     it("vscode i18n.ts：STRINGS.zh ↔ STRINGS.en", () => {

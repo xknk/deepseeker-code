@@ -189,6 +189,12 @@ interface StringDict {
     bangHead: (timedOut: boolean, ok: boolean, exitCode: number | null) => string;
     bangNoOutput: string;
     visionDowngraded: (model: string) => string;
+    // —— #27 借眼睛 UI 5 键（与 core visionStrings / webview strings.js 同名同文案镜像）——
+    visionRelayReading: (eye: string, n: number) => string;
+    visionRelayNoEye: (model: string, auxPart: string) => string;
+    visionRelayCallFailed: (reason: string) => string;
+    visionRelayNoEyeAux: (aux: string) => string;
+    visionRelayNoEyeNoAux: () => string;
     planEnterSwitched: (reason: string) => string;
     helpText: (model: string, thinking: string, locale: string) => string;
     /** planModel：/status 的计划期模型行（core resolvePlanModel 解析结果；undefined=命令层/env 层都未设，不显示该行） */
@@ -371,6 +377,11 @@ const STRINGS: Record<Locale, StringDict> = {
         bangHead: (timedOut, ok, exitCode) => timedOut ? "⏱ 超时中止" : ok ? "✅ 退出码 0" : exitCode != null ? `❌ 退出码 ${exitCode}` : "❌ 已中止",
         bangNoOutput: "(无输出)",
         visionDowngraded: (model) => `🖼 模型 ${model} 不支持图片，已自动降级为文本处理（已记住，后续消息直接按文本发送）`,
+        visionRelayReading: (eye, n) => `🔍 正在借 ${eye} 读图（${n} 张）…`,
+        visionRelayNoEye: (model, auxPart) => `⚠️ 图片内容没送进去——当前没有能看图的模型（${model} 不收图${auxPart}），换个能看图的模型或设 DEEP_SEEK_VISION_MODEL`,
+        visionRelayCallFailed: (reason) => `⚠️ 读图失败（${reason}），图片内容没送进去；下轮自动重试一次，连败 3 次后本会话不再自动读图`,
+        visionRelayNoEyeAux: (aux) => `，辅助模型 ${aux} 也不收图`,
+        visionRelayNoEyeNoAux: () => `，也未配置辅助模型`,
         planEnterSwitched: (reason) => `📋 模型请求进入计划模式${reason ? `：${reason}` : ""}，已切换…`,
         helpText: (model, thinking, locale) => [
             "/help · /status · /clear · /exit",
@@ -573,6 +584,11 @@ const STRINGS: Record<Locale, StringDict> = {
         bangHead: (timedOut, ok, exitCode) => timedOut ? "⏱ timed out" : ok ? "✅ exit code 0" : exitCode != null ? `❌ exit code ${exitCode}` : "❌ aborted",
         bangNoOutput: "(no output)",
         visionDowngraded: (model) => `🖼 Model ${model} doesn't support images; downgraded to text this turn (remembered — future messages send as text)`,
+        visionRelayReading: (eye, n) => `🔍 Reading ${n} image(s) via ${eye}…`,
+        visionRelayNoEye: (model, auxPart) => `⚠️ Image content was NOT delivered — no vision-capable model available (${model} rejects images${auxPart}). Switch to a vision model or set DEEP_SEEK_VISION_MODEL`,
+        visionRelayCallFailed: (reason) => `⚠️ Image reading failed (${reason}); content NOT delivered. Auto-retry once next round; after 3 consecutive failures this session stops auto-reading`,
+        visionRelayNoEyeAux: (aux) => `, aux model ${aux} rejects images too`,
+        visionRelayNoEyeNoAux: () => `, no aux model configured`,
         planEnterSwitched: (reason) => `📋 Model requested plan mode${reason ? `: ${reason}` : ""}; switched…`,
         helpText: (model, thinking, locale) => [
             "/help · /status · /clear · /exit",

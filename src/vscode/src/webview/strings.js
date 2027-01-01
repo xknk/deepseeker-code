@@ -208,6 +208,11 @@ const ZH = {
   evUnknownError: "未知错误",
   evDenied: (name) => `🚫 ${name} 被拒绝`,
   evVisionDown: (model) => `🖼 模型 ${model} 不支持图片，已自动降级为文本处理（已记住，后续消息直接按文本发送）`,
+  visionRelayReading: (eye, n) => `🔍 正在借 ${eye} 读图（${n} 张）…`,
+  visionRelayNoEye: (model, auxPart) => `⚠️ 图片内容没送进去——当前没有能看图的模型（${model} 不收图${auxPart}），换个能看图的模型或设 DEEP_SEEK_VISION_MODEL`,
+  visionRelayCallFailed: (reason) => `⚠️ 读图失败（${reason}），图片内容没送进去；下轮自动重试一次，连败 3 次后本会话不再自动读图`,
+  visionRelayNoEyeAux: (aux) => `，辅助模型 ${aux} 也不收图`,
+  visionRelayNoEyeNoAux: () => `，也未配置辅助模型`,
   evSubagent: (t) => `↳ 子agent ${t}`,
   evReceipt: (rounds, costText, hitPct, durText, budgetTruncated, toolText, auxText, subText) =>
     `💰 本次 ${rounds} 轮 · ${costText}${toolText ? ` · ${toolText}` : ""}${auxText ? ` · ${auxText}` : ""}${subText ? ` · ${subText}` : ""} · 缓存命中 ${hitPct}% · ${durText}${budgetTruncated ? " · 预算截断" : ""}`,
@@ -455,6 +460,11 @@ const EN = {
   evUnknownError: "unknown error",
   evDenied: (name) => `🚫 ${name} denied`,
   evVisionDown: (model) => `🖼 Model ${model} doesn't support images; automatically downgraded to text this turn (remembered — later messages go as text directly)`,
+  visionRelayReading: (eye, n) => `🔍 Reading ${n} image(s) via ${eye}…`,
+  visionRelayNoEye: (model, auxPart) => `⚠️ Image content was NOT delivered — no vision-capable model available (${model} rejects images${auxPart}). Switch to a vision model or set DEEP_SEEK_VISION_MODEL`,
+  visionRelayCallFailed: (reason) => `⚠️ Image reading failed (${reason}); content NOT delivered. Auto-retry once next round; after 3 consecutive failures this session stops auto-reading`,
+  visionRelayNoEyeAux: (aux) => `, aux model ${aux} rejects images too`,
+  visionRelayNoEyeNoAux: () => `, no aux model configured`,
   evSubagent: (t) => `↳ subagent ${t}`,
   evReceipt: (rounds, costText, hitPct, durText, budgetTruncated, toolText, auxText, subText) =>
     `💰 Run: ${rounds} turn${rounds > 1 ? "s" : ""} · ${costText}${toolText ? ` · ${toolText}` : ""}${auxText ? ` · ${auxText}` : ""}${subText ? ` · ${subText}` : ""} · cache hit ${hitPct}% · ${durText}${budgetTruncated ? " · budget-capped" : ""}`,
