@@ -741,10 +741,15 @@ const executeTool = async (ctx: ToolCallContext, toolCall: any, state: ToolCallS
             if (collected.status === 'failed') state.errorCategory = collected.errorCategory ?? 'runtime';
             // verifyResult 判定：FAILED 时置结构化失败并前置警告（防模型对报错产生"成功"幻觉）。
             //   ★ #8b：ok 不再依赖「【系统判定」文案前缀——状态由 verdict 直接驱动，文案仅保留提示职责。
+            //   ★ #28 卡 6b（2026-12-31，已拍板①）：verdict.plain=true 时改纯事实前缀——不打「执行失败」
+            //   横幅不加训诫（非零退出码 ≠ 执行失败）；缺哨兵/被杀等「结果不可信」类仍走横幅（plain 缺省）。
             if (matchedTool.function.verifyResult) {
                 const verdict = matchedTool.function.verifyResult(state.result, toolCtx);
                 if (verdict.status === ToolExecutionResultStatus.FAILED) {
-                    state.result = `【系统判定：执行失败】${verdict.summary ?? ''}\n请正视下方输出，不要乐观假设成功。\n\n${state.result}`;
+                    const prefix = verdict.plain
+                        ? `${verdict.summary ?? ''}\n`
+                        : `【系统判定：执行失败】${verdict.summary ?? ''}\n请正视下方输出，不要乐观假设成功。\n\n`;
+                    state.result = `${prefix}${state.result}`;
                     state.resultStatus = 'failed';
                     state.errorCategory = verdict.errorCategory ?? 'unknown';
                 }

@@ -378,11 +378,15 @@ export type CustomTool = OpenAI.Chat.Completions.ChatCompletionTool & {
          * 场景：工具运行完后，由工具底层逻辑直接分析 stdout/stderr，并强行返回状态。
          * 执行层如果收到 FAILED，会在给模型的 ToolResult 中置顶插入一行警告：
          * "【系统判定：执行失败】<verdict.summary>\n请正视下方输出，不要乐观假设成功。"
+         * ★ #28 卡 6b（2026-12-31）：plain=true 时改为纯事实前缀（不打「执行失败」横幅不加训诫）——
+         *   适用「非零退出码 ≠ 执行失败」的事实性失败（命令真的退出非零但成败语义由输出承载）；
+         *   缺省/false 照旧横幅（缺退出码哨兵、进程被杀这类「结果不可信」仍需强提醒）。
          */
         verifyResult?: (rawOutput: string, ctx: ToolContext) => {
             status: ToolExecutionResultStatus;
             errorCategory?: 'syntax' | 'runtime' | 'permission' | 'unknown';
             summary?: string; // 强制喂给模型的第一句大白话结论
+            plain?: boolean;  // ★ #28 卡 6b：true=纯事实呈现（无横幅无训诫），成败状态不变
         };
 
         /* ================= 3.8 多维终端交互与元数据 (UI & Metadata) ================= */

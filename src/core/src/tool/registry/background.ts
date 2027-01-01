@@ -66,6 +66,14 @@ export const resolveWinShell = (): string | null => {
     return _winShellCache;
 };
 
+/** ★ #28 卡 6c（2026-12-31）：shell 起不来自愈的复用口——优先缓存（热路径零开销），传 force 清缓存重探测。
+ *  run_in_background 的 spawn（上方 execute）与 run_command 同步复用：缓存里的 shell 被卸载/娜走后
+ *  无需重启进程。 */
+export const resolveShell = (force = false): string | null => {
+    if (force && process.platform === "win32") _winShellCache = undefined;
+    return resolveWinShell();
+};
+
 interface BgTask {
     taskId: string;
     command: string;
@@ -317,16 +325,26 @@ export const backgroundTools: CustomTool[] = [
                 let proc: any;
                 // ★ 卡 4（评审修复 2026-11-24）：三层凭证剔除——提示行并入首个 yield（runBackgroundTool
                 //   只取首个 yield 作工具结果，不能单独提前 yield，否则 task_id 提取被顶掉）。
+                //   ★ #28 卡 6c：resolveShell(带缓存) + spawn ENOENT 时 force 重探测自愈（与 command.ts 同法）。
                 const scrubbed = scrubCommandEnvEx();
                 const envHint = envDropHint(scrubbed.dropped);
                 const envHintHead = envHint ? `${envHint}\n` : "";
                 try {
-                    proc = spawn(args.command, { shell: isWin ? (resolveWinShell() ?? true) : true, cwd, detached: !isWin, env: scrubbed.env });
+                    proc = spawn(args.command, { shell: isWin ? (resolveShell() ?? true) : true, cwd, detached: !isWin, env: scrubbed.env });
                     proc.unref?.(); // 父进程（agent）不必等待它退出
                 } catch (e: any) {
-                    // ★ #8b：首个 yield 经 runBackgroundTool normalizeYield 结构化透传（对象形态保留 status:'failed'）
-                    yield toolFailure(backgroundT().bgStartFail(e.message));
-                    return;
+                    // ★ #28 卡 6c：与 command.ts 同法自愈——spawn 同步抛 ENOENT 且 win 时清缓存重探测换 shell 重试一次；
+                    //   重试仍抛（大概率 cwd 不存在）或非 ENOENT → 原样结构化失败。
+                    const msg = String(e?.message ?? e);
+                    if (!/ENOENT/i.test(msg) || !isWin) { yield toolFailure(backgroundT().bgStartFail(e.message)); return; }
+                    const healed = resolveShell(true);
+                    try {
+                        proc = spawn(args.command, { shell: healed ?? true, cwd, detached: !isWin, env: scrubbed.env });
+                        proc.unref?.();
+                    } catch (e2: any) {
+                        yield toolFailure(backgroundT().bgStartFail(e2?.message ?? String(e2)));
+                        return;
+                    }
                 }
 
                 const codec: StreamCodec = {

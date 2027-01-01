@@ -8,7 +8,7 @@ import { spawn } from "child_process";
 import { toolFailure, CustomTool, ToolSafetyLevel, ToolExecutionResultStatus, ToolContext } from "../type.ts";
 import { getActiveWorkspaceRoot, resolveSafePath, scrubCommandEnvEx, envDropHint } from "../guard.ts";
 import { maskSecretsInContent } from "../privacyMask.ts";
-import { adoptRunningProcess, killTree, resolveWinShell, makeTaskExitNotifier, StreamCodec } from "./background.ts";
+import { adoptRunningProcess, killTree, resolveShell, makeTaskExitNotifier, StreamCodec } from "./background.ts";
 import { appConfig } from "@/config/index.ts";
 import { commandT } from "./strings/commandStrings.ts";   // ★ #15 屏显串双语（2026-12-03）
 
@@ -51,7 +51,7 @@ export const commandTools: CustomTool[] = [
             // ★ P1-6 声明化收权：shell 执行不进子 agent（爆炸半径最大原语，SUBAGENT_DENYLIST 兜底同判）与挂机批处理
             subagentAllowed: false,
             batchAllowed: false,
-            description: "在工作区执行 shell 命令（短平快的测试 / 构建 / git 等），流式返回 stdout/stderr 并附带退出码。属于高危操作，每次执行都需要用户审批。预计运行数分钟以上的长任务（全量测试 / 大构建 / 大体积安装）请改用 run_in_background 后台执行；若本工具执行过久仍未结束，系统会自动把进程转入后台并返回 task_id（用 get_background_output 查结果、stop_background_task 终止）。",
+            description: "在工作区执行 shell 命令（短平快的测试 / 构建 / git 等），流式返回 stdout/stderr 并附带退出码。属于高危操作，每次执行都需要用户审批。预计运行数分钟以上的长任务（全量测试 / 大构建 / 大体积安装）请改用 run_in_background 后台执行；若本工具执行过久仍未结束，系统会自动把进程转入后台并返回 task_id（用 get_background_output 查结果、stop_background_task 终止）。查文件在不在、搜代码里的文字，用 glob / search_grep 工具，不要用 shell 的 ls、find、grep 去探查——那类命令『没找到』时会以非零退出码结束。",
             parameters: {
                 type: "object",
                 properties: {
@@ -94,7 +94,13 @@ export const commandTools: CustomTool[] = [
                     : code === 255 ? t.exitHint255
                     : (code === 4294967295 || code === -1) ? t.exitHintNeg1
                     : "";
-                return { status: ToolExecutionResultStatus.FAILED, summary: t.exitNonZero(code, hint) };
+                // ★ #28 卡 6b（2026-12-31，已拍板①）：非零退出只报事实——plain=true 让执行层不打「执行失败」横幅
+                //   不加训诫；成败状态、✗、失败事件都不动。summary = 退出码 + hint + 「非零 ≠ 失败」大白话。
+                //   例外：-1 是本工具的中止/杀灭归一码（onAbort / error 事件 / close null），属「结果不可信」类，
+                //   仍带横幅（拍板①两类之一）；其余真实非零退出码走 plain。
+                return code === -1
+                    ? { status: ToolExecutionResultStatus.FAILED, summary: t.exitNonZero(code, hint) }
+                    : { status: ToolExecutionResultStatus.FAILED, summary: `${t.exitNonZero(code, hint)}${t.plainExitNote()}`, plain: true };
             },
             // ★ outputFilter：长构建/测试日志分流——用户看全文，模型只看头尾摘要（省 token，保留 EXIT 哨兵与首尾报错）。
             //   verifyResult 在此之前执行（用完整 raw），退出码判定不受影响；写入 message 后不变，不破坏 DeepSeek 前缀缓存。
@@ -136,14 +142,15 @@ export const commandTools: CustomTool[] = [
                     return;
                 }
                 let proc: any;
+                // ★ 卡 4（评审修复 2026-11-24）：三层凭证剔除 + 提示行——剔除结果以输出首行告知模型/用户
+                //   （只露变量名不露值；确需传入走 DEEPSEEKER_COMMAND_ENV_PASSTHRU 全局名单）。
+                //   ★ #28 卡 6c：resolveShell(带缓存) + spawn 同步抛 ENOENT 时清缓存重探测换 shell 重试一次。
+                const scrubbed = scrubCommandEnvEx();
+                const envHint = envDropHint(scrubbed.dropped);
+                if (envHint) yield `${envHint}\n`;
                 try {
-                    // ★ 卡 4（评审修复 2026-11-24）：三层凭证剔除 + 提示行——剔除结果以输出首行告知模型/用户
-                    //   （只露变量名不露值；确需传入走 DEEPSEEKER_COMMAND_ENV_PASSTHRU 全局名单）。
-                    const scrubbed = scrubCommandEnvEx();
-                    const envHint = envDropHint(scrubbed.dropped);
-                    if (envHint) yield `${envHint}\n`;
                     proc = spawn(args.command, {
-                        shell: isWin ? (resolveWinShell() ?? true) : true, // ★ Win 优先 Git Bash（POSIX）：cmd.exe 缺 head/tail 等，管道缺失命令会退 255
+                        shell: isWin ? (resolveShell() ?? true) : true, // ★ Win 优先 Git Bash（POSIX）：cmd.exe 缺 head/tail 等，管道缺失命令会退 255
                         cwd,
                         detached: !isWin, // 非 Win 下支持整个进程组独立
                         env: scrubbed.env, // ★ 剔除 agent 自身凭证（LLM key / 服务端 token / 搜索 key），防 LLM 经 env/printenv 读取外泄
@@ -156,9 +163,33 @@ export const commandTools: CustomTool[] = [
                         //   pre-check 与 addEventListener 之间全同步无 await，无竞态窗口。
                     });
                 } catch (e: any) {
-                    yield toolFailure(commandT().spawnFail(e?.message ?? String(e))).content;
-                    yield EXIT_SENTINEL(-1); // ★ H-2：启动失败追加失败哨兵，避免 verifyResult 默认判 SUCCESS
-                    return;
+                    // ★ #28 卡 6c（2026-12-31）自愈：spawn 同步抛 ENOENT 的常见根因是缓存里的 shell 路径失效
+                    //   （装/升 Git 挪目录后旧缓存指空）——清缓存重探测一次，找到就换它重起并说明；重试仍抛
+                    //   （大概率 cwd 不存在）→ 按原 root cause 给人话文案。
+                    const msg = String(e?.message ?? e);
+                    if (/ENOENT/i.test(msg) && isWin) {
+                        const healed = resolveShell(true);
+                        if (healed) {
+                            try {
+                                proc = spawn(args.command, { shell: healed, cwd, detached: !isWin, env: scrubbed.env });
+                                yield commandT().spawnShellHealed(healed) + "\n";
+                            } catch (e2: any) {
+                                // 重试仍抛：cwd 不存在的典型形态——按原错误给人话分支
+                                yield toolFailure(commandT().spawnFailGeneric(String(e2?.message ?? e2))).content;
+                                yield EXIT_SENTINEL(-1);
+                                return;
+                            }
+                        } else {
+                            // 系统里真没有 Git Bash：说人话并给三条出路，不再只甩原始报错
+                            yield toolFailure(commandT().spawnShellMiss(msg)).content;
+                            yield EXIT_SENTINEL(-1);
+                            return;
+                        }
+                    } else {
+                        yield toolFailure(commandT().spawnFailGeneric(msg)).content;
+                        yield EXIT_SENTINEL(-1); // ★ H-2：启动失败追加失败哨兵，避免 verifyResult 默认判 SUCCESS
+                        return;
+                    }
                 }
 
                 // 💡 优化 3：【核心升级】引入异步延迟队列桥接器，彻底消灭 16ms 忙轮询
@@ -221,7 +252,10 @@ export const commandTools: CustomTool[] = [
                     notifyNewData();
                 });
                 proc.on("error", (e: Error) => {
-                    queue.push(`\n[spawn error: ${e.message}]`);
+                    // ★ #28 卡 6c：异步 ENOENT（error 事件非 throw）——shell 命令或 cwd 不存在；文案说人话，
+                    //   不再只给 [spawn error: …] 一行原始报错。自愈重试仅覆盖同步抛出路径（异步路径进程
+                    //   已半启动，重 spawn 有副作用风险，保持单次语义）。
+                    queue.push(commandT().asyncError(e?.message ?? String(e)));
                     exitCode = -1;
                     settled = true;
                     notifyNewData();
@@ -255,9 +289,14 @@ export const commandTools: CustomTool[] = [
                 runtimeTimer.unref?.();
 
                 let overLimit = false;
+                // ★ #28 卡 6a（2026-12-31）：超限后继续排空进尾部缓冲（不再杀进程），close 后一次性补
+                //   说明行 + 尾部 + 真实退出码哨兵（旧实现 yield 截断警告后 taskkill 杀进程 + 伪造 -1）。
+                const TAIL_CHARS = 8000;   // 滚动尾部窗口（卡 6a：进程跑到自然结束，尾部的报错高发区必须保得住）
+                let tailBuffer = "";       // 超限后滚动窗口（近似 TAIL_CHARS，行边界裁剪）
                 try {
-                    // 基于条件唤醒的高级流式循环（overLimit/degraded 命中后彻底退出两层循环，避免逐 chunk 重复吐警告 / 反复 onAbort）
-                    while ((!settled || queue.length > 0) && !overLimit && !degraded) {
+                    // 基于条件唤醒的高级流式循环（degraded 命中后彻底退出两层循环，避免逐 chunk 重复吐警告 / 反复 onAbort）
+                    //   ★ 卡 6a：overLimit 不再是循环出口——超限后继续排空（只不 yield），等进程自然结束拿真实退出码
+                    while ((!settled || queue.length > 0) && !degraded) {
                         // ① 排空期间运行时看门狗到期（持续吐日志的 chatty 构建永远进不了空闲分支，靠这里+④兜住）
                         if (degradeDue && !settled) { degraded = true; degradeReason = "runtime"; break; }
                         if (queue.length === 0) {
@@ -274,21 +313,22 @@ export const commandTools: CustomTool[] = [
                         }
 
                         while (queue.length > 0) {
-                            // ④ 降级优先于字符上限：到期即转，时序正确（上限单独命中仍走原杀进程路径）
+                            // ④ 降级优先于字符上限：到期即转，时序正确
                             if (degradeDue && !settled) { degraded = true; degradeReason = "runtime"; break; }
                             const chunk = queue.shift() as string;
-                            totalYieldedChars += chunk.length;
                             fullOutput += chunk;
 
-                            // 💡 优化 5：严格践行最大字符限制阻断，防止巨型依赖树构建日志撑爆大模型上下文
+                            // 💡 优化 5 + ★ 卡 6a：超限后不杀进程——停止转发新内容，改为滚动尾部缓冲，
+                            //    进程照常跑到自然结束（close 后补说明行 + 尾部 + 真实退出码）。
+                            //    降级 seed 语义不变：fullOutput（≤ 转发上限 + 全部尾缓冲）+ 队列，有界。
                             if (totalYieldedChars > maxChars) {
-                                yield commandT().outputCapHit(maxChars);
-                                onAbort(); // 既然日志装不下了，顺便主动掐断子进程执行
-                                settled = true;
-                                overLimit = true; // ★ 命中上限后跳出外层，杜绝重复吐警告
-                                break;
+                                if (!overLimit) { yield commandT().outputCapHit(maxChars); overLimit = true; }
+                                tailBuffer += chunk;
+                                if (tailBuffer.length > TAIL_CHARS + 2000) tailBuffer = tailBuffer.slice(-TAIL_CHARS);
+                            } else {
+                                totalYieldedChars += chunk.length;
+                                yield chunk;
                             }
-                            yield chunk;
                         }
                     }
                     if (degraded) {
@@ -310,9 +350,12 @@ export const commandTools: CustomTool[] = [
                         //   verifyResult 凭尾部 AUTO_BG_NOTICE 哨兵识别「仍在运行」语义不判失败，语义由本消息文本承载
                         yield commandT().autoBgNotice(args.command, why, taskId) + `${AUTO_BG_NOTICE}\n`;
                     } else if (overLimit) {
-                        // ★ 输出被截断视为失败：显式 yield 哨兵 exit:-1，让 verifyResult 判 FAILED，
-                        //   避免模型对超长失败构建/测试产生"成功幻觉"（截断场景恰是失败高发区）
-                        yield EXIT_SENTINEL(-1);
+                        // ★ 卡 6a：进程未被中断、已运行到自然结束——补说明行 + 滚动尾部 + 真实退出码哨兵。
+                        //   旧实现在此 yield 伪造 -1；真实码在末尾，verifyResult 取最后一个哨兵即真值。
+                        if (tailBuffer) yield tailBuffer + "\n";
+                        yield commandT().capTailNote(maxChars, Math.max(0, fullOutput.length - totalYieldedChars));
+                        yield "\n";
+                        yield EXIT_SENTINEL(exitCode ?? -1);
                     } else if (exitCode !== null) {
                         yield EXIT_SENTINEL(exitCode);
                     }
