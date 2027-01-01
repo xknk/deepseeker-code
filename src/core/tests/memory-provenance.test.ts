@@ -22,7 +22,7 @@ const ORIG_CWD = process.cwd();
 process.env.DEEPSEEKER_CODE_DATA_DIR = path.join(TMP_ROOT, "data");
 process.chdir(TMP_ROOT); // project 源 = <TMP_ROOT>/.deepseeker-code/memory，仓库 cwd 不被触碰
 
-const { hasExternalContent, markExternalContent, resetExternalContent } = await import("@/tool/provenance.ts");
+const { hasExternalContent, markExternalContent, resetExternalContent, opensFreshTurn, isSystemContinuation } = await import("@/tool/provenance.ts");
 const { processToolCall } = await import("@/agent/toolExecution.ts");
 const { addSessionPermissionRule, checkPermission } = await import("@/tool/permissions.ts");
 const { memoryTools } = await import("@/tool/registry/memory.ts");
@@ -30,6 +30,7 @@ const { buildScopedAllowRule } = await import("@/tool/permissions.ts");
 const { ToolSafetyLevel } = await import("@/tool/type.ts");
 const { clearMemories } = await import("@/memory/registry.ts");
 const { memoryTools: b3MemoryTools } = await import("@/tool/registry/memory.ts");
+const { AGENT_DONE_SENTINEL } = await import("@/agent/agentWake.ts");   // ★ #28 卡 3：哨兵前缀一致性测试用
 
 after(async () => {
     clearMemories();
@@ -380,5 +381,59 @@ describe("memory_save 审批文案显示内容（评审修复 B3）", () => {
         assert.ok(noLoneSurrogate(detail), "文案无孤立代理（否则下一次 API 请求 400）");
         assert.ok(!detail.includes(emoji), "切缘 emoji 整体舍去（不劈半）");
         assert.match(detail, new RegExp(`下略 ${body.length - 400} 字符`));
+    });
+});
+
+// ==================== ★ #28 卡 3（2026-12-31）：provenance 根会话共享 + 系统续跑不清 ====================
+//
+// 修前两个洞（2273e9bc 会话事故点）：
+//  ① 子代理会话号与父不同键——父跑过命令后，子代理里的 memory_save 门看不见标记（漏拦）；
+//     子跑过命令，父回合的门同样看不见（漏拦）。
+//  ② 唤醒 run 无条件清标记（depth===0 即清）——子代理完成唤醒父会话后，父在本回合跑过命令的
+//     provenance 标记被洗掉，紧接着的 memory_save project 源不再硬拒（注入窗口）。
+// 修后：键统一取根会话号（__sub__ 剥后缀，双向共享）；只有「用户发来的新消息」才开新回合才清。
+describe("provenance 根会话共享与系统续跑不清（#28 卡 3）", () => {
+
+    it("哨兵前缀一致性：agentWake 的 AGENT_DONE_SENTINEL 以 provenance 字面量前缀开头（防漂移）", () => {
+        assert.ok(AGENT_DONE_SENTINEL.startsWith("⟦DSC:AGENT-DONE⟧"), "agentWake 哨兵改措辞时必须同步 provenance.ts 的 AGENT_DONE_PREFIX");
+        assert.equal(isSystemContinuation(AGENT_DONE_SENTINEL), true, "完整哨兵识别为系统续跑");
+    });
+
+    it("根键共享：子代理标记父可见、父标记子可见、嵌套同形、reset 按根清", () => {
+        const root = `prov-root-${Date.now()}`;
+        const sub = `${root}__sub__a`;
+        const subSub = `${sub}__sub__b`;
+        try {
+            markExternalContent(sub);
+            assert.equal(hasExternalContent(root), true, "子标记 → 父可见");
+            assert.equal(hasExternalContent(subSub), true, "嵌套子同形可见");
+            resetExternalContent(root);
+            assert.equal(hasExternalContent(sub), false, "reset 按根清");
+
+            markExternalContent(root);
+            assert.equal(hasExternalContent(subSub), true, "父标记 → 子可见");
+        } finally { resetExternalContent(root); }
+        assert.equal(hasExternalContent(root), false);
+        assert.equal(hasExternalContent(sub), false);
+    });
+
+    it("会话隔离在根键口径下保持：不同根互不可见", () => {
+        const a = `prov-iso-a-${Date.now()}`;
+        const b = `prov-iso-b-${Date.now()}`;
+        try {
+            markExternalContent(`${a}__sub__x`);
+            assert.equal(hasExternalContent(b), false, "不同根隔离");
+            assert.equal(hasExternalContent(`${b}__sub__y`), false);
+        } finally { resetExternalContent(a); }
+    });
+
+    it("opensFreshTurn：仅用户发来的新消息算新回合", () => {
+        assert.equal(opensFreshTurn(0, "帮我修一下登录页"), true, "用户新消息 → 清");
+        assert.equal(opensFreshTurn(0, AGENT_DONE_SENTINEL + "xxx"), false, "唤醒续跑 → 不清");
+        assert.equal(opensFreshTurn(0, ""), false, "空触发文本 → 不清");
+        assert.equal(opensFreshTurn(1, "帮我修一下登录页"), false, "子 run → 不清");
+        assert.equal(opensFreshTurn(2, AGENT_DONE_SENTINEL), false, "嵌套子 + 哨兵 → 不清");
+        assert.equal(isSystemContinuation("普通用户消息"), false);
+        assert.equal(isSystemContinuation(""), false);
     });
 });

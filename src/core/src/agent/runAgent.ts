@@ -27,7 +27,7 @@ import { WRITE_LEDGER_TOOLS, appendWriteLedger } from "@/session/writeLedger.ts"
 import { AgentEvent, RunAgentEvents, RunAgentOptions, WindowCheckInfo } from "./type.ts";
 import { agentT } from "./strings.ts";   // ★ #15 屏显串双语（2026-12-03）
 import { dispatch } from "@/tool/hooks.ts";
-import { resetExternalContent } from "@/tool/provenance.ts";
+import { resetExternalContent, opensFreshTurn } from "@/tool/provenance.ts";
 import { ToolCallContext } from "./toolExecution.ts";
 import { createRepeatBreaker } from "./repeatBreaker.ts";
 import { prepareToolsAndInjections } from "./systemInjections.ts";
@@ -130,10 +130,13 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
     const modelWindow = options.modelWindow; // 最大上下文token
     const signal = options.abortSignal; // 主动停止
     const depth = options.depth ?? 0;
-    // ★ P0-A provenance（评审修复批 2026-11-19）：主 run 启动清上一回合的外部内容标记（回合粒度，
-    //   见 tool/provenance.ts）。子 run（depth>0）不清——并行子代理与父 run 共享 sessionId，
-    //   它们命中的外部内容同属本回合，父回合的 memory_save 门照常生效。
-    if (depth === 0) resetExternalContent(sessionId);
+    // ★ P0-A provenance（评审修复批 2026-11-19）：主 run 启动时若开启新回合，清上一回合的外部内容标记
+    //   （回合粒度，见 tool/provenance.ts）。★ #28 卡 3（2026-12-31）清理条件收紧：只有用户发来的
+    //   新消息才开新回合才清——子 run（depth>0）不清（子代理与父回合共享同一根键的标记）；系统续跑
+    //   （子代理完成唤醒 run，首条 user 消息以 ⟦DSC:AGENT-DONE⟧ 哨兵开头）不清（否则子代理跑过命令
+    //   后唤醒父会话，provenance 门被唤醒悄悄洗掉——git 2273e9bc 会话事故点）；用户发来的新消息照常清。
+    const firstPrompt = resolveFirstPrompt(message, options);
+    if (opensFreshTurn(depth, firstPrompt)) resetExternalContent(sessionId);
     // ★ 工作目录：hook 子进程 cwd / 工具相对路径基准；缺省取 process.cwd()，spawn_agent 透传以保持一致
     const cwd = options.cwd ?? process.cwd();
     const keepRecentUnits = options.keepRecentUnits
@@ -188,7 +191,8 @@ export async function* runAgent(message: OpenAI.Chat.ChatCompletionMessageParam[
     const MAX_AGENT_ROUNDS = 500;
     // ★ 首轮 PLAN_FIRST nudge 入参：「当前轮」user prompt（仅顶层 agent；subagent 不引导自主进计划模式）+ 当前 planMode。
     //   looksComplex 命中即在首轮注入「先调 enter_plan_mode 规划」引导，配合 systemPrompt 强提示扭转从不进计划模式的问题。
-    const firstPrompt = resolveFirstPrompt(message, options);
+    //   （★ #28 卡 3：firstPrompt 计算已上移至 :136 前——provenance 清理要用它判「是否用户新消息」，
+    //   此处沿用同一份值，不再重复计算。）
     // ★ 成本账本（成本信任链 D2/E1/E2/P0-2/P1-5/Q12 全部账目）：五本账 + 预算圈 + 子 run 成本中继收拢于
     //   runLedger.ts（分账/并账关系、flush 基数=子树完整口径、精度红线论证见其文件头）。预算仅主 run 且
     //   >0 时武装——工厂拿不到 depth，调用处收窄（保留 != null 链，NaN/undefined 边界与改前逐字节同判）。
