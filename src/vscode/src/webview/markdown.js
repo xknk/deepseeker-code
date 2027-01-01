@@ -84,6 +84,29 @@ const mdFences = (seg) => {
   return out.join("\n");
 };
 
+// 流式未闭合围栏：从头正向逐行扫描，返回「最后一个尚未闭合的开栏行」之前（含该行）的切点下标；
+//   无未闭合围栏返回 -1。与 mdFences 的解析规则同构：开栏=整行 ≥3 反引号（可带语言名），
+//   闭栏=整行反引号数 ≥ 开栏才闭合；围栏内的行不参与开/闭栏判定（不嵌套、不回溯）。
+const openFenceCut = (src) => {
+  const lines = src.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    const open = t.match(/^(`{3,})([a-z0-9_-]*)$/);
+    if (!open) continue;
+    // 命中整行反引号形态：向前找它的闭栏，找不到=未闭合 → 切点打在该行（压住开栏行及其后正文）
+    let closed = false;
+    let closeAt = -1;
+    for (let j = i + 1; j < lines.length; j++) {
+      const mark = lines[j].trim().match(/^(`{3,})$/);
+      if (mark && mark[1].length >= open[1].length) { closed = true; closeAt = j; break; }
+    }
+    if (!closed) return i;
+    // 已闭合：跳到闭栏行，围栏内的行不参与后续判定（防 "``` 内的 ``` 被当成开栏）
+    i = closeAt;
+  }
+  return -1;
+};
+
 // 流式尾巴压行判定：开栏瞬间只流出半截语言名（如 "````ts" 无换行）——该行还处在「正在变成开栏行」
 // 的中间态，此时画会出现裸反引号闪现；先不画（保留纯文本），等换行或更多内容到了再画。仅流式生效，
 // 收尾重建与非流式渲染不压（row.streaming === false/undefined）。
@@ -94,9 +117,17 @@ const isHalfOpenFenceTail = (src) => {
 
 export const mdToHtml = (src, opts = {}) => {
   if (!src) return "";
-  // 流式尾巴：半截开栏行「先不画」——整行从渲染里掐掉（等完整成行再出现），其余照常
-  // ★ 验收纠偏（2026-12-31）：前缀必须仍走 markdown 规则（递归调自身、不带 streaming），不得 escapeHtml
-  //   整条前缀——那会让已渲染的标题/粗体/代码块在开栏瞬间塌成纯转义文本再弹回（整条消息闪一下）。
+  // ★ 流式未闭合围栏压住（#28 卡 5「流式压住半截标记」）：开栏行已到、闭栏未到期间，开栏行及其后
+  //   已流出的正文一并不画——等闭栏到达整段成形。此前卡 5 落地后流式期每 60ms 整条重渲染：围栏正文
+  //   先被行内规则画成普通文字（卡片外），骨架一成形又翻成代码块卡片（卡片里），用户看到「卡片内外
+  //   同样内容同步更新、收尾只剩卡片」（2026-12-31 实锤）。
+  //   前缀仍走 markdown 规则（递归调自身、不带 streaming）——不得 escapeHtml 整条前缀，那会让已渲染的
+  //   标题/粗体/代码块塌成纯转义文本再弹回（整条消息闪一下）。
+  if (opts.streaming) {
+    const fc = openFenceCut(src);
+    if (fc >= 0) return mdToHtml(src.split("\n").slice(0, fc).join("\n"));
+  }
+  // 流式尾巴：半截开栏行「先不画」——整行从渲染里掐掉（等完整成行再出现），其余照常。
   //   cut 以 \n 结尾（或为空串）→ isHalfOpenFenceTail 不会再命中，无递归风险。
   if (opts.streaming && isHalfOpenFenceTail(src)) {
     const cut = src.slice(0, src.lastIndexOf("\n") + 1);
