@@ -5,8 +5,9 @@
  *  - 成功路径：base64 只进 images 字段，content 文本绝不内联（base64 三不进红线）；
  *  - collectToolResult 对 images 的结构化透传（#8b 收集路径不丢字段）；
  *  - buildImageFollowUpParts：text part 在首位、图片随后的注入消息形态（与入站贴图同构）。
+ *  - #22（2027-01-01）：fixture 挪进模块级 SANDBOX + after 递归清理——此前每轮全量在 Temp 泄 6 个目录。
  */
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -33,7 +34,7 @@ describe("read_image 工具（路线 #10③）", () => {
     });
 
     it("成功路径：images 携带 base64，content 文本不含 base64（三不进红线）", async () => {
-        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-read-image-file-"));
+        const dir = await fs.mkdtemp(path.join(SANDBOX, "file-"));
         const png = path.join(dir, "shot.png");
         const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4, 5, 6, 7, 8]);
         await fs.writeFile(png, bytes);
@@ -55,7 +56,7 @@ describe("read_image 工具（路线 #10③）", () => {
     });
 
     it("扩展名白名单：非图片格式拒收并引导 read_file", async () => {
-        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-read-image-file-"));
+        const dir = await fs.mkdtemp(path.join(SANDBOX, "file-"));
         const txt = path.join(dir, "notes.txt");
         await fs.writeFile(txt, "hello");
         const r = await exec({ path: txt });
@@ -65,7 +66,7 @@ describe("read_image 工具（路线 #10③）", () => {
     });
 
     it("超 8MB 上限拒收", async () => {
-        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-read-image-file-"));
+        const dir = await fs.mkdtemp(path.join(SANDBOX, "file-"));
         const big = path.join(dir, "big.png");
         await fs.writeFile(big, Buffer.alloc(MAX_IMAGE_BYTES + 1, 1));
         const r = await exec({ path: big });
@@ -74,7 +75,7 @@ describe("read_image 工具（路线 #10③）", () => {
     });
 
     it("vision 关闭时不做无谓读取：能力闸先拦并给出开启指引", async () => {
-        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-read-image-file-"));
+        const dir = await fs.mkdtemp(path.join(SANDBOX, "file-"));
         const png = path.join(dir, "shot.png");
         await fs.writeFile(png, Buffer.from([1, 2, 3]));
         const prev = process.env.DEEP_SEEK_VISION;
@@ -90,7 +91,7 @@ describe("read_image 工具（路线 #10③）", () => {
     });
 
     it("文件不存在 / 目录路径明确报错", async () => {
-        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-read-image-file-"));
+        const dir = await fs.mkdtemp(path.join(SANDBOX, "file-"));
         const miss = await exec({ path: path.join(dir, "ghost.png") });
         assert.equal(miss.status, "failed");
         assert.match(miss.content, /不存在/);
@@ -99,7 +100,7 @@ describe("read_image 工具（路线 #10③）", () => {
     });
 
     it("read_file 对图片扩展名转介 read_image（不再吐乱码）", async () => {
-        const dir = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-read-image-file-"));
+        const dir = await fs.mkdtemp(path.join(SANDBOX, "file-"));
         const png = path.join(dir, "shot.png");
         await fs.writeFile(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
         const r = await readFile!.function.execute({ path: png }, {} as any) as any;
@@ -128,4 +129,9 @@ describe("images 字段管道（调度注入的纯函数段）", () => {
         assert.equal((parts[1] as any).image_url.url, "data:image/png;base64,aaa");
         assert.equal((parts[2] as any).image_url.url, "data:image/jpeg;base64,bbb");
     });
+});
+
+// #22 泄漏修复（2027-01-01）：fixture 目录全部收进 SANDBOX，测试收尾递归清理。
+after(async () => {
+    await fs.rm(SANDBOX, { recursive: true, force: true });
 });
