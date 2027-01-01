@@ -67,7 +67,7 @@ const WHITELIST: Record<string, number> = {
     "src/core/src/tool/registry/todo.ts": 4,
     "src/core/src/tool/registry/command.ts": 6,
     "src/core/src/tool/registry/agent.ts": 8,
-    "src/core/src/tool/registry/memory.ts": 40, // 召回/保存引导=模型面（§二不动）
+    "src/core/src/tool/registry/memory.ts": 41, // 召回/保存引导=模型面（§二不动）；40→41（#28 卡 4b）：memory_delete 新增 scope 参数的 schema description 行（scope: 键开头不匹配 description: 排除规则，模型面提示词串）
     "src/core/src/tool/registry/recall.ts": 25, // 召回引导=模型面（§二不动）
     // —— commands / hooks / memory / session ——
     "src/core/src/commands/bashDirect.ts": 0,

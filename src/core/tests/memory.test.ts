@@ -463,3 +463,72 @@ describe("记忆生命周期治理（#9，2026-09-16）", () => {
         assert.equal(getMemoryIndex(), "- **used** (reference) — 画像");
     });
 });
+
+// ==================== ★ #28 卡 4b（2026-12-31）：memory_delete scope 与审批路径 ====================
+//
+// 修前：两源同名（project 覆盖 global）时删除只按注册表单一 file 落盘，另一份同名文件残留且
+// 在册条目消失（幸存者本进程内不可读）；审批卡不含路径——「删的是哪个文件」弹窗里看不到。
+// 修后：加 scope 参数（两源同名时必传）；审批文案带将删路径；定向删后幸存者重注册进运行时注册表。
+const 记忆路径转义 = (p: string): string => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+describe("memory_delete scope 与审批路径（#28 卡 4b）", () => {
+    it("审批文案含将删路径：scope 优先，无 scope 用注册表 file", async () => {
+        await resetState();
+        const t = (memoryTools as any[]).find((x) => x.function.name === "memory_delete");
+        const ra = t.function.requireApproval as (a: any) => string;
+        await save({ name: "path-demo", description: "d", body: "b", project: true });
+        assert.match(ra({ name: "path-demo", scope: "project" }), new RegExp(记忆路径转义(PROJECT_DIR)), "scope=project → 项目源路径");
+        assert.match(ra({ name: "path-demo", scope: "global" }), new RegExp(记忆路径转义(GLOBAL_MEMORY_DIR)), "scope=global → 全局源路径");
+        assert.match(ra({ name: "path-demo" }), /\.md/, "无 scope → 注册表 file 也在文案里");
+    });
+
+    it("两源同名不带 scope → 不删任何文件，报错列出两个路径", async () => {
+        await resetState();
+        await save({ name: "dup", description: "g版", body: "global-body" });
+        await save({ name: "dup", description: "p版", body: "project-body", project: true });
+        const out = await memDelete({ name: "dup" });
+        assert.ok(typeof out !== "string" && out.status === "failed", "结构化失败");
+        assert.match(out.content, /scope/);
+        assert.match(out.content, new RegExp(记忆路径转义(PROJECT_DIR)), "报错含项目源路径");
+        assert.match(out.content, new RegExp(记忆路径转义(GLOBAL_MEMORY_DIR)), "报错含全局源路径");
+        // 两份文件都还在
+        await fs.readFile(path.join(PROJECT_DIR, "dup.md"), "utf-8"); // 不抛即存在
+        await fs.readFile(path.join(GLOBAL_MEMORY_DIR, "dup.md"), "utf-8");
+        assert.ok(getMemory("dup"), "注册表条目保留");
+    });
+
+    it("带 scope 定向删：删对的那份、幸存者仍在册可读、回执带被删路径", async () => {
+        await resetState();
+        await save({ name: "dual", description: "g版", body: "global-body" });
+        await save({ name: "dual", description: "p版", body: "project-body", project: true });
+        const out = await memDelete({ name: "dual", scope: "project" });
+        assert.ok(typeof out === "string" && out.startsWith("✅"), typeof out === "string" ? out : out.content);
+        assert.match(out, new RegExp(记忆路径转义(path.join(PROJECT_DIR, "dual.md"))), "回执带被删路径");
+        await assert.rejects(() => fs.readFile(path.join(PROJECT_DIR, "dual.md"), "utf-8"), undefined as unknown as never, "项目源已删");
+        const kept = await memRead({ name: "dual" });
+        assert.ok(typeof kept === "string" && /global-body/.test(kept), "幸存的 global 版仍在册可读");
+        assert.ok(getMemory("dual")!.source === "global", "注册表条目指向幸存源");
+        // 反向：再删 global
+        const out2 = await memDelete({ name: "dual", scope: "global" });
+        assert.ok(typeof out2 === "string");
+        await assert.rejects(() => fs.readFile(path.join(GLOBAL_MEMORY_DIR, "dual.md"), "utf-8"));
+        assert.equal(getMemory("dual"), undefined, "两份全删后注册表清空");
+    });
+
+    it("单源照旧删；scope 指向不存在源报错；注册表有盘上无 → 仅注销", async () => {
+        await resetState();
+        await save({ name: "solo", description: "d", body: "b" });
+        const out = await memDelete({ name: "solo" });
+        assert.ok(typeof out === "string" && out.startsWith("✅"));
+        assert.equal(getMemory("solo"), undefined);
+
+        const miss = await memDelete({ name: "solo", scope: "project" });
+        assert.ok(typeof miss !== "string" && miss.status === "failed" && /project 源不存在/.test(miss.content));
+
+        // 注册表有、两盘皆无（哑 file）：仅注销注册表
+        registerMemory({ name: "ghost", description: "d", type: "user", body: "b", source: "global", file: "Z:/no/such/file.md" });
+        const ghostOut = await memDelete({ name: "ghost" });
+        assert.ok(typeof ghostOut === "string" && /注册表条目/.test(ghostOut));
+        assert.equal(getMemory("ghost"), undefined);
+    });
+});

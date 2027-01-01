@@ -33,6 +33,7 @@ import { toolFailure, CustomTool, ToolSafetyLevel, ToolContext } from "@/tool/ty
 import { makeTmpPath } from "./fs.ts";
 import { renameWithRetry } from "@/common/fsRetry.ts";
 import { hasExternalContent } from "@/tool/provenance.ts";
+import { parseFrontmatter } from "@/skills/frontmatter.ts";   // ★ #28 卡 4b：幸存者重注册解析 frontmatter
 import { GLOBAL_MEMORY_DIR } from "@/memory/loader.ts";
 import { registerMemory, getMemory, unregisterMemory, listMemories, getMemoryIndex, memoryIndexLine, MEMORY_LIMITS, MemoryType, MemoryManifest } from "@/memory/registry.ts";
 import { recordMemoryUse } from "@/memory/usage.ts";
@@ -281,11 +282,12 @@ export const memoryTools: CustomTool[] = [
         type: "function",
         function: {
             name: "memory_delete",
-            description: "删除指定记忆（删除磁盘文件并从运行时注册表注销，需用户审批）。仅当你确认某条记忆已失效/有误时使用。",
+            description: "删除指定记忆（删除磁盘文件并从运行时注册表注销，需用户审批）。仅当你确认某条记忆已失效/有误时使用。global 与 project 两源同名并存时必须传 scope 指明删哪一份。",
             parameters: {
                 type: "object",
                 properties: {
                     name: { type: "string", description: "要删除的记忆名" },
+                    scope: { type: "string", enum: ["project", "global"], description: "可选。同名记忆在项目源与全局源并存时必传：project=只删项目源那份，global=只删全局源那份；只有一份时不传即可" },
                 },
                 required: ["name"],
             },
@@ -295,16 +297,67 @@ export const memoryTools: CustomTool[] = [
             safetyLevel: ToolSafetyLevel.MUTATION,
             isSync: true,
             primaryArg: "name",
-            requireApproval: (args: any) => `删除持久记忆 **${sanitizeLine(args?.name)}**（跨会话生效，删除后不可恢复）`,
+            // ★ #28 卡 4b（2026-12-31）：审批卡带将删路径——「删的是哪个文件」在弹窗里一眼可核。
+            //   路径优先级：scope 预判 > 注册表实际 file > 两源实况裁决说明。
+            requireApproval: (args: any) => {
+                const name = sanitizeLine(args?.name);
+                const scope = sanitizeLine(args?.scope);
+                const reg = getMemory(name);
+                let target = "路径待定（执行时按两源磁盘实况裁决）";
+                if (scope === "project") target = memoryFilePath(name, true);
+                else if (scope === "global") target = memoryFilePath(name, false);
+                else if (reg) target = reg.file;
+                return `删除持久记忆 **${name}**（${target}；跨会话生效，删除后不可恢复）`;
+            },
             async execute(args: any) {
                 const name = sanitizeLine(args?.name);
                 // 外部记忆桥接只读红线（2026-11-02）：ext- 条目来自其他 agent 的规则/指令文件，本工具不落盘不注销。
                 if (name.startsWith("ext-")) return toolFailure(`[memory_delete] 外部条目只读，请到来源文件处修改（ext- 前缀条目由 loader 从其他 agent 的规则/指令文件只读桥接，删除/修改请直接编辑来源文件后重启进程）。`);
-                const m = getMemory(name);
-                if (!m) return toolFailure(`未找到记忆：${name}（可能已被删除）。`);
-                try { await fs.unlink(m.file); } catch { /* 文件已不在则忽略 */ }
+                // ★ #28 卡 4b（2026-12-31）：两源磁盘实况探测（不依赖注册表——注册表可能只剩 project 覆盖条目）。
+                const [projExists, globExists] = await Promise.all([
+                    fs.stat(memoryFilePath(name, true)).then(() => true).catch(() => false),
+                    fs.stat(memoryFilePath(name, false)).then(() => true).catch(() => false),
+                ]);
+                const scope = sanitizeLine(args?.scope);
+                // 两份同名且未指明删哪份 → 不删任何文件，列出两个路径让模型/用户重选（防盲删）。
+                if (projExists && globExists && scope !== "project" && scope !== "global") {
+                    return toolFailure(`[memory_delete] global 与 project 两源存在同名记忆，不指明 scope 直接删会误删另一份。请传 scope: "project"（只删 ${memoryFilePath(name, true)}）或 scope: "global"（只删 ${memoryFilePath(name, false)}）。`);
+                }
+                const scopeEff = scope === "project" || scope === "global" ? scope : null;
+                if (scopeEff === "project" && !projExists) return toolFailure(`[memory_delete] project 源不存在该记忆：${memoryFilePath(name, true)}。`);
+                if (scopeEff === "global" && !globExists) return toolFailure(`[memory_delete] global 源不存在该记忆：${memoryFilePath(name, false)}。`);
+                if (!projExists && !globExists) {
+                    const m = getMemory(name);
+                    if (!m) return toolFailure(`未找到记忆：${name}（可能已被删除）。`);
+                    // 注册表有、两盘皆无（哑 file / 状态漂移）：仅注销注册表
+                    unregisterMemory(name);
+                    return `✅ 已删除记忆 **${name}** 的注册表条目（磁盘文件本已不在：${m.file}）。`;
+                }
+                if (scopeEff) {
+                    // 定向删一份；幸存的另一份重注册进运行时注册表（unregister 按名注销会把同名条目
+                    // 一起摘掉——盘上还在的幸存者必须立刻补位，否则本进程内 memory_read 找不到它）。
+                    const delPath = memoryFilePath(name, scopeEff === "project");
+                    try { await fs.unlink(delPath); } catch { /* 已不在则忽略 */ }
+                    unregisterMemory(name);
+                    const keepPath = memoryFilePath(name, scopeEff !== "project");
+                    const keepExists = scopeEff === "project" ? globExists : projExists;
+                    let keepNote = "";
+                    if (keepExists) {
+                        try {
+                            const parsed = parseFrontmatter(await fs.readFile(keepPath, "utf-8"));
+                            const fm = parsed?.frontmatter ?? {};
+                            const type = (VALID_TYPES as string[]).includes(String(fm.type)) ? (String(fm.type) as MemoryType) : "reference";
+                            registerMemory({ name, description: String(fm.description ?? ""), type, body: parsed?.body ?? "", source: scopeEff === "project" ? "global" : "project", file: keepPath });
+                            keepNote = `另一源同名文件（${keepPath}）保留在册。`;
+                        } catch { /* 幸存者读取失败：留待下次 loadMemories 重建 */ }
+                    }
+                    return `✅ 已删除记忆 **${name}**（${delPath}）。${keepNote}`;
+                }
+                // 单源：照旧删（删盘 + 注销）
+                const onlyPath = projExists ? memoryFilePath(name, true) : memoryFilePath(name, false);
+                try { await fs.unlink(onlyPath); } catch { /* 文件已不在则忽略 */ }
                 unregisterMemory(name);
-                return `✅ 已删除记忆 **${name}**（${m.file}）。`;
+                return `✅ 已删除记忆 **${name}**（${onlyPath}）。`;
             },
         },
     },
