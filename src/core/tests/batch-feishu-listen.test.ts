@@ -24,6 +24,9 @@ import path from "path";
 const { runFeishuListen, isConfirmPhrase, matchControlWord, matchDelayIntent, nextRunAtISO, isHelloPhrase } = await import("@/batch/feishu/listen.ts");
 const { approvalsDir, writeListenerHeartbeat, listPendingApprovals } = await import("@/batch/feishu/approval.ts");
 
+/** 票号年份与 generateBatchId 同源时钟（真实系统时间，ticket.ts:130）——写死 2026 是跨年定时炸弹（2027-01-01 起两例必红）。 */
+const YEAR = String(new Date().getFullYear());
+
 const withTempBatchDir = async (fn: (dir: string) => Promise<void>): Promise<void> => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "dsc-feishu-listen-test-"));
     process.env.DEEPSEEKER_CODE_BATCH_DIR = dir;
@@ -671,7 +674,7 @@ test("反馈闭环全链：建票即回执（带票号）；回复回执消息=�
             assert.match(ackText, /收到，这就去办/, "回执带受理语义（拟人口径，不露完整票号）");
             const map = await readMap();
             const ticketId = map["om_in1"]!;
-            assert.ok(/^2026\d{4}-[\w-]+$/.test(ticketId), "票号从路由映射表取（回执不再带完整票号）");
+            assert.ok(new RegExp(`^${YEAR}\\d{4}-[\\w-]+$`).test(ticketId), "票号从路由映射表取（回执不再带完整票号）");
             assert.equal(map["om_out_1"], ticketId, "回执消息 id 也路由到票");
 
             // 2. 用户回复那条回执（parent_id=回执消息 id，免 @）→ 并入原票 + 追加回执
@@ -806,7 +809,7 @@ test("B3 闸接线：整句确认语 → 「👍 收到」不开票不登记映�
             await until(async () => {
                 const all = await readJsonMap(path.join(dir, "feishu-msg-map.json"));
                 ticketA = all["om_t1"] ?? "";
-                return /^2026\d{4}-[\w-]+$/.test(ticketA);
+                return new RegExp(`^${YEAR}\\d{4}-[\\w-]+$`).test(ticketA);
             }, "建票路由映射登记", LOOP_BUDGET);
             assert.ok(ticketA, "票号从路由映射表取（回执不再带完整票号）");
             // 票 A 的回执 om_out 序号不硬编码（B3 的「👍 收到」回执也占号）——扫映射表拿实际键
